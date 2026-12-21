@@ -4,12 +4,68 @@ import android.os.Build
 import org.json.JSONArray
 import org.json.JSONObject
 import org.webrtc.PeerConnection
+import java.io.File
+import java.io.FileOutputStream
+import java.io.InputStream
 import java.net.URI
+import java.security.MessageDigest
 import java.util.Locale
+import java.util.zip.ZipFile
 
 /** Small shared WebRTC and network helpers used by both Tone Server and Tone Client. */
 object SharedHelpers {
+    const val MAX_SERVER_APK_BYTES = 60L * 1024L * 1024L
+    const val MAGISK_APK_ENTRY = "system/priv-app/GsmBridge/GsmBridge.apk"
     private val opusFmtpRegex = Regex("a=fmtp:(\\d+) minptime=10;useinbandfec=1")
+
+    fun copyBounded(input: InputStream, outFile: File, maxBytes: Long, digest: MessageDigest? = null): Long {
+        var total = 0L
+        FileOutputStream(outFile).use { out ->
+            val buf = ByteArray(16 * 1024)
+            var n = input.read(buf)
+            while (n >= 0) {
+                if (n > 0) {
+                    total += n
+                    if (total > maxBytes) error("File exceeds limit of ${maxBytes / (1024 * 1024)} MB")
+                    digest?.update(buf, 0, n)
+                    out.write(buf, 0, n)
+                }
+                n = input.read(buf)
+            }
+        }
+        return total
+    }
+
+    /** Accepts either a Tone Server APK or a Magisk ZIP; returns (apkFileToInstall, sha256Hex). */
+    fun extractServerApkAndSha256(
+        pickedFile: File,
+        extractedApkOut: File,
+        maxBytes: Long = MAX_SERVER_APK_BYTES
+    ): Pair<File, String> {
+        val target = ZipFile(pickedFile).use { zf ->
+            val magiskEntry = zf.getEntry(MAGISK_APK_ENTRY)
+            if (magiskEntry != null) {
+                zf.getInputStream(magiskEntry).use { input ->
+                    copyBounded(input, extractedApkOut, maxBytes)
+                }
+                extractedApkOut
+            } else if (zf.getEntry("AndroidManifest.xml") != null) {
+                pickedFile
+            } else {
+                error("File does not look like a Tone Server APK or Magisk ZIP")
+            }
+        }
+        val md = MessageDigest.getInstance("SHA-256")
+        target.inputStream().use { input ->
+            val buf = ByteArray(16 * 1024)
+            var n = input.read(buf)
+            while (n >= 0) {
+                if (n > 0) md.update(buf, 0, n)
+                n = input.read(buf)
+            }
+        }
+        return target to md.digest().joinToString("") { "%02x".format(it) }
+    }
 
     /** Builds a TLS WSS URL for a relay endpoint, allowing ws:// only on exact loopback hosts. */
     fun buildRelayWsUrl(rawBaseUrl: String, path: String): String {

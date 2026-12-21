@@ -523,6 +523,17 @@ class BridgeService : Service() {
                 }
             }
             "contacts.sync_request", "sync.request" -> scope.launch { pushSyncOverWs() }
+            "ota.install_github" -> {
+                val url = p.optString("url")
+                val sha = p.optString("sha256").takeIf { it.isNotBlank() }
+                BridgeUpdateServer.installFromGithub(
+                    context = this,
+                    url = url,
+                    expectedSha256 = sha,
+                    onLog = { emitLog(it) },
+                    onDone = { sendPeer("phone.telemetry", buildTelemetry()) }
+                )
+            }
             "diagnostics.request" -> emitLog("Remote REST diagnostics disabled (vps-relay is WSS-only)")
             "webrtc.offer" -> {
                 val callId = p.optString("call_id")

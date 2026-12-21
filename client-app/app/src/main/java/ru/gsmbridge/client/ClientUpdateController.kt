@@ -4,6 +4,7 @@ import android.net.Uri
 import android.view.View
 import android.widget.TextView
 import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.materialswitch.MaterialSwitch
@@ -18,6 +19,7 @@ internal class ClientUpdateController(
     @Volatile private var uploadingApk = false
     @Volatile private var checkingUpdates = false
     @Volatile private var latestRelease: ReleaseInfo? = null
+    @Volatile private var serverUpdateAvailable = false
 
     fun bindViews(onPickFile: () -> Unit) {
         val swAutoUpdate = activity.findViewById<MaterialSwitch>(R.id.swAutoUpdate)
@@ -52,7 +54,7 @@ internal class ClientUpdateController(
 
     fun syncModeVisibility() {
         val btnServerGh = activity.findViewById<MaterialButton>(R.id.btnUpdateServerGh)
-        btnServerGh.visibility = if (latestRelease?.serverAsset != null && prefs.connectionMode == "p2p") View.VISIBLE else View.GONE
+        btnServerGh.visibility = if (serverUpdateAvailable) View.VISIBLE else View.GONE
     }
 
     fun refreshUpdateVersions() {
@@ -67,7 +69,7 @@ internal class ClientUpdateController(
     fun onOtaDone() {
         val msg = ClientService.lastOtaNotice
         if (msg.isNotBlank()) {
-            setUpdateStatus(msg)
+            setServerProgress(false, status = msg)
             Toast.makeText(activity, msg, Toast.LENGTH_LONG).show()
         }
         refreshUpdateVersions()
@@ -103,13 +105,18 @@ internal class ClientUpdateController(
                     val serverVer = ClientService.lastTelemetry?.optString("app_version")?.takeIf { it.isNotBlank() }
                     val clientNew = info.clientAsset != null && ClientLogic.isNewerVersion(info.tag, clientVer)
                     val serverNew = ClientLogic.isServerUpdateAvailable(info.serverAsset != null, info.tag, serverVer)
-                    btnClientGh.visibility = if (info.clientAsset != null) View.VISIBLE else View.GONE
-                    btnClientGh.text = if (clientNew) activity.getString(R.string.upd_btn_client_new, info.tag) else activity.getString(R.string.upd_btn_client_same, info.tag)
-                    syncModeVisibility()
-                    btnServerGh.text = if (serverNew) activity.getString(R.string.upd_btn_server_new, info.tag) else activity.getString(R.string.upd_btn_server_same, info.tag)
+                    serverUpdateAvailable = serverNew
+                    btnClientGh.visibility = if (clientNew) View.VISIBLE else View.GONE
+                    if (clientNew) btnClientGh.text = activity.getString(R.string.upd_btn_client_new, info.tag)
+                    btnServerGh.visibility = if (serverNew) View.VISIBLE else View.GONE
+                    if (serverNew) btnServerGh.text = activity.getString(R.string.upd_btn_server_new, info.tag)
                     val msg = when {
-                        clientNew || serverNew -> activity.getString(R.string.upd_available, info.tag)
-                        else -> activity.getString(R.string.upd_up_to_date, info.tag)
+                        clientNew || serverNew -> {
+                            val base = activity.getString(R.string.upd_available, info.tag)
+                            if (serverVer == null) "$base ${activity.getString(R.string.upd_server_offline_suffix)}" else base
+                        }
+                        serverVer == null -> activity.getString(R.string.upd_client_ok_server_offline, clientVer)
+                        else -> activity.getString(R.string.upd_up_to_date, clientVer, serverVer)
                     }
                     setUpdateStatus(msg)
                     if (silent && (clientNew || serverNew)) {
@@ -154,6 +161,17 @@ internal class ClientUpdateController(
     }
 
     private fun downloadAndInstallClient(asset: ClientLogic.ReleaseAsset) {
+        if (!activity.packageManager.canRequestPackageInstalls()) {
+            AlertDialog.Builder(activity)
+                .setTitle(activity.getString(R.string.upd_perm_title))
+                .setMessage(activity.getString(R.string.upd_perm_msg))
+                .setPositiveButton(activity.getString(R.string.upd_perm_open)) { _, _ ->
+                    AppUpdater.openUnknownSourcesSettings(activity)
+                }
+                .setNegativeButton(activity.getString(R.string.btn_cancel), null)
+                .show()
+            return
+        }
         if (uploadingApk) {
             Toast.makeText(activity, activity.getString(R.string.upd_already_running), Toast.LENGTH_SHORT).show()
             return
@@ -185,14 +203,30 @@ internal class ClientUpdateController(
     }
 
     private fun downloadAndPushServer(asset: ClientLogic.ReleaseAsset) {
-        val btn = activity.findViewById<MaterialButton>(R.id.btnUpdateServerGh)
-        runServerOta(btn, activity.getString(R.string.upd_downloading, asset.name)) {
-            val dlName = if (asset.name.endsWith(".zip", ignoreCase = true)) {
-                "tone-server-update.zip"
-            } else {
-                "tone-server-update.apk"
+        // Tailscale P2P uses direct local HTTP upload (works even if server lacks GitHub access); other modes instruct server to download from GitHub directly.
+        if (prefs.connectionMode == "p2p" && ClientLogic.buildBridgeUpdateUrl(prefs.redmiAddr) != null && prefs.token.isNotBlank()) {
+            val btn = activity.findViewById<MaterialButton>(R.id.btnUpdateServerGh)
+            runServerOta(btn, activity.getString(R.string.upd_downloading, asset.name)) {
+                val dlName = if (asset.name.endsWith(".zip", ignoreCase = true)) {
+                    "tone-server-update.zip"
+                } else {
+                    "tone-server-update.apk"
+                }
+                AppUpdater.downloadAndVerify(activity, asset, dlName).first
             }
-            AppUpdater.downloadAndVerify(activity, asset, dlName).first
+            return
+        }
+        val svc = ClientService.instance
+        if (!ClientService.connected || !ClientService.phoneOnline || svc == null) {
+            Toast.makeText(activity, activity.getString(R.string.upd_server_offline), Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (svc.requestServerGithubUpdate(asset.downloadUrl, asset.sha256)) {
+            ClientService.markServerUpdating()
+            setServerProgress(true, null, activity.getString(R.string.upd_server_remote_sent))
+            Toast.makeText(activity, activity.getString(R.string.upd_server_remote_sent), Toast.LENGTH_LONG).show()
+        } else {
+            Toast.makeText(activity, activity.getString(R.string.upd_server_offline), Toast.LENGTH_SHORT).show()
         }
     }
 

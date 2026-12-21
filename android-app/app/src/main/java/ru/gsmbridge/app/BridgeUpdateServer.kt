@@ -4,6 +4,9 @@ import android.content.Context
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.content.pm.Signature
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import ru.gsmbridge.shared.SharedHelpers
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -11,8 +14,10 @@ import java.io.FileOutputStream
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.URI
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -26,7 +31,6 @@ class BridgeUpdateServer(
     private val onLog: (String) -> Unit
 ) {
     @Volatile private var running = false
-    private val installing = AtomicBoolean(false)
     private var serverSocket: ServerSocket? = null
 
     fun start() {
@@ -123,7 +127,7 @@ class BridgeUpdateServer(
                         writeJson(s, 400, """{"ok":false,"detail":"sha256_mismatch"}""")
                         return
                     }
-                    val checkErr = verifyPackageAndSignature(apkFile)
+                    val checkErr = verifyPackageAndSignature(context, apkFile)
                     if (checkErr != null) {
                         apkFile.delete()
                         onLog("OTA rejected: $checkErr")
@@ -132,21 +136,9 @@ class BridgeUpdateServer(
                     }
                     onLog("OTA verified (SHA-256 + signature OK), running pm install...")
                     writeJson(s, 200, """{"ok":true,"detail":"installing"}""")
-                    // Delay so HTTP 200 flushes cleanly before pm install restarts this process
-                    val safePath = apkFile.absolutePath.replace("'", "")
-                    val size = apkFile.length()
+                    // Delay so HTTP 200 flushes cleanly before pm install restarts this process.
                     handedOffToInstaller = true
-                    Thread {
-                        try {
-                            runCatching { Thread.sleep(400) }
-                            val (code, out) = RootHelper.exec("cat '$safePath' | pm install -r -d -S $size", 90)
-                            lastOtaStatus = "exit=$code: ${out.take(120)}"
-                            onLog("OTA pm install $lastOtaStatus")
-                        } finally {
-                            runCatching { apkFile.delete() }
-                            installing.set(false)
-                        }
-                    }.start()
+                    runPmInstallAsync(apkFile, delayMs = 400L, onLog = onLog)
                 }.onFailure {
                     runCatching { apkFile.delete() }
                     onLog("OTA err: ${it.message}")
@@ -156,32 +148,6 @@ class BridgeUpdateServer(
                 if (!handedOffToInstaller) installing.set(false)
             }
         }
-    }
-
-    private fun verifyPackageAndSignature(apkFile: File): String? {
-        val pm = context.packageManager
-        @Suppress("DEPRECATION")
-        val flags = PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_SIGNATURES
-        val installed = pm.getPackageInfo(context.packageName, flags)
-        val archive = pm.getPackageArchiveInfo(apkFile.absolutePath, flags) ?: return "invalid_apk"
-        if (archive.packageName != context.packageName) return "package_mismatch"
-        val instSigs = extractCertHashes(installed)
-        val archSigs = extractCertHashes(archive)
-        if (certsMatch(instSigs, archSigs)) return null
-        val i = instSigs.joinToString(",") { it.take(8) }.ifEmpty { "empty" }
-        val a = archSigs.joinToString(",") { it.take(8) }.ifEmpty { "empty" }
-        return "signature_mismatch (installed=$i, apk=$a)"
-    }
-
-    @Suppress("DEPRECATION")
-    private fun extractCertHashes(info: PackageInfo): Set<String> =
-        certHashes(info.signingInfo?.apkContentsSigners).ifEmpty { certHashes(info.signatures) }
-
-    private fun certHashes(sigs: Array<Signature>?): Set<String> {
-        if (sigs.isNullOrEmpty()) return emptySet()
-        return sigs.map { sig ->
-            MessageDigest.getInstance("SHA-256").digest(sig.toByteArray()).joinToString("") { "%02x".format(it) }
-        }.toSet()
     }
 
     private fun readHeaders(bis: BufferedInputStream): String? {
@@ -219,10 +185,136 @@ class BridgeUpdateServer(
 
     companion object {
         @Volatile var lastOtaStatus: String = ""
-        private const val MAX_APK_BYTES = 60L * 1024L * 1024L
+        private val installing = AtomicBoolean(false)
+        private const val MAX_APK_BYTES = SharedHelpers.MAX_SERVER_APK_BYTES
+        private const val ALLOWED_GH_PATH_PREFIX = "/mklkn/tone/releases/download/"
         private val SHA256_REGEX = Regex("^[0-9a-f]{64}$")
+        private val ghHttp by lazy {
+            OkHttpClient.Builder()
+                .connectTimeout(15, TimeUnit.SECONDS)
+                .readTimeout(180, TimeUnit.SECONDS)
+                .followSslRedirects(false)
+                .build()
+        }
 
         internal fun certsMatch(installed: Set<String>, candidate: Set<String>): Boolean =
             installed.isNotEmpty() && installed == candidate
+
+        internal fun isAllowedGithubAssetUrl(raw: String): Boolean {
+            val uri = runCatching { URI(raw.trim()) }.getOrNull() ?: return false
+            if (!"https".equals(uri.scheme, ignoreCase = true)) return false
+            if (!"github.com".equals(uri.host, ignoreCase = true)) return false
+            if (uri.rawUserInfo != null) return false
+            val path = uri.rawPath.orEmpty()
+            return path.startsWith(ALLOWED_GH_PATH_PREFIX) && !path.contains("..")
+        }
+
+        /** Downloads an official mklkn/tone release asset directly over HTTPS and installs it via pm install. */
+        fun installFromGithub(
+            context: Context,
+            url: String,
+            expectedSha256: String?,
+            onLog: (String) -> Unit,
+            onDone: () -> Unit
+        ) {
+            val fail: (String) -> Unit = { reason ->
+                lastOtaStatus = "exit=1: ${reason.take(120)}"
+                onLog("GitHub OTA failed: $reason")
+                onDone()
+            }
+            if (!isAllowedGithubAssetUrl(url)) {
+                fail("disallowed_url")
+                return
+            }
+            val cleanSha = expectedSha256?.trim()?.lowercase().orEmpty()
+            if (cleanSha.isNotEmpty() && !SHA256_REGEX.matches(cleanSha)) {
+                fail("invalid_sha256")
+                return
+            }
+            if (!installing.compareAndSet(false, true)) {
+                onLog("GitHub OTA skipped: update_in_progress")
+                return
+            }
+            Thread {
+                var handedOff = false
+                val dir = File(context.cacheDir, "ota").apply { mkdirs() }
+                val rawFile = File(dir, "gh_download.bin")
+                val apkFile = File(dir, "bridge_update.apk")
+                try {
+                    runCatching {
+                        if (rawFile.exists()) rawFile.delete()
+                        if (apkFile.exists()) apkFile.delete()
+                        onLog("GitHub OTA downloading asset...")
+                        val req = Request.Builder().url(url).header("User-Agent", "ToneServer-Updater").build()
+                        val md = MessageDigest.getInstance("SHA-256")
+                        ghHttp.newCall(req).execute().use { resp ->
+                            if (!resp.isSuccessful) error("http_${resp.code}")
+                            if (!resp.request.url.isHttps) error("non_https_redirect")
+                            val stream = resp.body?.byteStream() ?: error("empty_body")
+                            SharedHelpers.copyBounded(stream, rawFile, MAX_APK_BYTES, md)
+                        }
+                        val dlSha = md.digest().joinToString("") { "%02x".format(it) }
+                        if (cleanSha.isNotEmpty() && dlSha != cleanSha) error("sha256_mismatch")
+                        val (pickedApk, _) = SharedHelpers.extractServerApkAndSha256(rawFile, apkFile, MAX_APK_BYTES)
+                        val targetApk = if (pickedApk == apkFile) apkFile else pickedApk.also { it.copyTo(apkFile, overwrite = true) }
+                        val checkErr = verifyPackageAndSignature(context, targetApk)
+                        if (checkErr != null) error(checkErr)
+                        onLog("GitHub OTA verified (SHA-256 + signature OK), running pm install...")
+                        handedOff = true
+                        rawFile.delete()
+                        runPmInstallAsync(apkFile, delayMs = 200L, onLog = onLog, onDone = onDone)
+                    }.onFailure { err ->
+                        rawFile.delete()
+                        apkFile.delete()
+                        fail(err.message ?: "download_error")
+                    }
+                } finally {
+                    if (!handedOff) installing.set(false)
+                }
+            }.start()
+        }
+
+        private fun runPmInstallAsync(apkFile: File, delayMs: Long, onLog: (String) -> Unit, onDone: (() -> Unit)? = null) {
+            val safePath = apkFile.absolutePath.replace("'", "")
+            val size = apkFile.length()
+            Thread {
+                try {
+                    if (delayMs > 0L) runCatching { Thread.sleep(delayMs) }
+                    val (code, out) = RootHelper.exec("cat '$safePath' | pm install -r -d -S $size", 90)
+                    lastOtaStatus = "exit=$code: ${out.take(120)}"
+                    onLog("OTA pm install $lastOtaStatus")
+                    onDone?.invoke()
+                } finally {
+                    runCatching { apkFile.delete() }
+                    installing.set(false)
+                }
+            }.start()
+        }
+
+        private fun verifyPackageAndSignature(context: Context, apkFile: File): String? {
+            val pm = context.packageManager
+            @Suppress("DEPRECATION")
+            val flags = PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_SIGNATURES
+            val installed = pm.getPackageInfo(context.packageName, flags)
+            val archive = pm.getPackageArchiveInfo(apkFile.absolutePath, flags) ?: return "invalid_apk"
+            if (archive.packageName != context.packageName) return "package_mismatch"
+            val instSigs = extractCertHashes(installed)
+            val archSigs = extractCertHashes(archive)
+            if (certsMatch(instSigs, archSigs)) return null
+            val i = instSigs.joinToString(",") { it.take(8) }.ifEmpty { "empty" }
+            val a = archSigs.joinToString(",") { it.take(8) }.ifEmpty { "empty" }
+            return "signature_mismatch (installed=$i, apk=$a)"
+        }
+
+        @Suppress("DEPRECATION")
+        private fun extractCertHashes(info: PackageInfo): Set<String> =
+            certHashes(info.signingInfo?.apkContentsSigners).ifEmpty { certHashes(info.signatures) }
+
+        private fun certHashes(sigs: Array<Signature>?): Set<String> {
+            if (sigs.isNullOrEmpty()) return emptySet()
+            return sigs.map { sig ->
+                MessageDigest.getInstance("SHA-256").digest(sig.toByteArray()).joinToString("") { "%02x".format(it) }
+            }.toSet()
+        }
     }
 }

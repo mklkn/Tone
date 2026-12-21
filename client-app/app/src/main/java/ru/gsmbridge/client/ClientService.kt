@@ -817,6 +817,12 @@ class ClientService : Service() {
 
     fun requestSync() { send("sync.request", JSONObject()) }
 
+    fun requestServerGithubUpdate(url: String, sha256: String?): Boolean {
+        val payload = JSONObject().put("url", url)
+        if (!sha256.isNullOrBlank()) payload.put("sha256", sha256)
+        return send("ota.install_github", payload)
+    }
+
     fun updateRoutingMode(mode: String) {
         prefs.routingMode = mode
         send("settings.updated", JSONObject().put("routing_mode", mode))

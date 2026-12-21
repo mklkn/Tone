@@ -14,12 +14,10 @@ import okio.BufferedSink
 import org.json.JSONObject
 import ru.gsmbridge.shared.SharedHelpers
 import java.io.File
-import java.io.FileOutputStream
 import java.net.InetAddress
 import java.net.URI
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
-import java.util.zip.ZipFile
 
 data class ReleaseInfo(
     val tag: String,
@@ -31,63 +29,21 @@ data class ReleaseInfo(
 object AppUpdater {
     const val DEFAULT_GITHUB_REPO = "mklkn/tone"
     const val AUTO_CHECK_INTERVAL_MS = 12 * 3600_000L
-    const val MAX_SERVER_APK_BYTES = 60L * 1024L * 1024L
-    private const val MAGISK_APK_ENTRY = "system/priv-app/GsmBridge/GsmBridge.apk"
+    const val MAX_SERVER_APK_BYTES = SharedHelpers.MAX_SERVER_APK_BYTES
 
     /** Accepts either a Tone Server APK or a Magisk ZIP; returns (apkFileToUpload, sha256Hex). */
     fun extractServerApkAndSha256(
         pickedFile: File,
         extractedApkOut: File,
         maxBytes: Long = MAX_SERVER_APK_BYTES
-    ): Pair<File, String> {
-        val target = ZipFile(pickedFile).use { zf ->
-            val magiskEntry = zf.getEntry(MAGISK_APK_ENTRY)
-            if (magiskEntry != null) {
-                zf.getInputStream(magiskEntry).use { input ->
-                    copyBounded(input, extractedApkOut, maxBytes)
-                }
-                extractedApkOut
-            } else if (zf.getEntry("AndroidManifest.xml") != null) {
-                pickedFile
-            } else {
-                error("File does not look like a Tone Server APK or Magisk ZIP")
-            }
-        }
-        val md = MessageDigest.getInstance("SHA-256")
-        target.inputStream().use { input ->
-            val buf = ByteArray(16 * 1024)
-            var n = input.read(buf)
-            while (n >= 0) {
-                if (n > 0) md.update(buf, 0, n)
-                n = input.read(buf)
-            }
-        }
-        val sha256 = md.digest().joinToString("") { "%02x".format(it) }
-        return target to sha256
-    }
+    ): Pair<File, String> = SharedHelpers.extractServerApkAndSha256(pickedFile, extractedApkOut, maxBytes)
 
     internal fun copyBounded(
         input: java.io.InputStream,
         outFile: File,
         maxBytes: Long,
         digest: MessageDigest? = null
-    ): Long {
-        var total = 0L
-        FileOutputStream(outFile).use { out ->
-            val buf = ByteArray(16 * 1024)
-            var n = input.read(buf)
-            while (n >= 0) {
-                if (n > 0) {
-                    total += n
-                    if (total > maxBytes) error("File exceeds limit of ${maxBytes / (1024 * 1024)} MB")
-                    digest?.update(buf, 0, n)
-                    out.write(buf, 0, n)
-                }
-                n = input.read(buf)
-            }
-        }
-        return total
-    }
+    ): Long = SharedHelpers.copyBounded(input, outFile, maxBytes, digest)
 
     private val apiHttp = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -202,16 +158,20 @@ object AppUpdater {
         }
     }
 
+    fun openUnknownSourcesSettings(context: Context) {
+        runCatching {
+            context.startActivity(
+                Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
+                    data = Uri.parse("package:${context.packageName}")
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            )
+        }
+    }
+
     fun launchClientInstall(context: Context, apkFile: File): Boolean {
         if (!context.packageManager.canRequestPackageInstalls()) {
-            runCatching {
-                context.startActivity(
-                    Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
-                        data = Uri.parse("package:${context.packageName}")
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    }
-                )
-            }
+            openUnknownSourcesSettings(context)
             return false
         }
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)

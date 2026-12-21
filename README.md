@@ -165,6 +165,10 @@ keyPassword=your-key-password
 | `docs/` | [Пример установки на Redmi Note 8 Pro](docs/EXAMPLE_REDMI_NOTE8PRO_RU.md) |
 | `LICENSE` | Лицензия [MIT + Commons Clause v1.0](LICENSE) (продажа запрещена) |
 
+### Поддержка автора
+
+Если **Tone** оказался полезен, поддержать разработку можно криптовалютой — все реквизиты собраны в [DONATE.md](DONATE.md).
+
 ---
 
 <a id="english"></a>
@@ -286,3 +290,7 @@ To sign release builds, create a gitignored `keystore.properties` in the repo ro
 | `assets/icons/` | Vector icon SVG sources |
 | `docs/` | [Redmi Note 8 Pro flashing example (RU)](docs/EXAMPLE_REDMI_NOTE8PRO_RU.md) |
 | `LICENSE` | [MIT + Commons Clause v1.0](LICENSE) (no commercial sale) |
+
+### Support
+
+If you find **Tone** useful, you can support development with crypto — all addresses are listed in [DONATE.md](DONATE.md).

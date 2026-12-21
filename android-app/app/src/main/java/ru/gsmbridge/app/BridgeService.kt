@@ -55,7 +55,6 @@ class BridgeService : Service() {
         const val NOTIF_ID = 1001
         const val ACTION_SMS_INCOMING = "ru.gsmbridge.app.ACTION_SMS_INCOMING"
         const val ACTION_SYNC_NOW = "ru.gsmbridge.app.ACTION_SYNC_NOW"
-        const val APP_VERSION = "1.0.0"
         private const val RECONNECT_DELAY_MS = 5_000L
         private const val MAX_PENDING_SMS = 50
 
@@ -858,7 +857,7 @@ class BridgeService : Service() {
         val rssi = nc?.signalStrength?.takeIf { wifiOk && it != Int.MIN_VALUE && it in -127..-1 }
 
         return JSONObject().apply {
-            put("app_version", APP_VERSION)
+            put("app_version", runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull() ?: "?")
             put("audio_backend", if (SharedHelpers.isMediaTekHal()) "mtk_webrtc_incall" else "aosp_webrtc_incall")
             put("battery_pct", bPct)
             put("is_charging", bCharging)

@@ -6,10 +6,13 @@
 
 **🇷🇺 [Русский](#русский) &nbsp;|&nbsp; EN [English](#english)**
 
-![Version](https://img.shields.io/badge/release-v1.0.0-0D7E3C)
+![Version](https://img.shields.io/badge/release-v1.0.2-0D7E3C)
 ![License](https://img.shields.io/badge/license-MIT%20%2B%20Commons%20Clause-blue)
 ![Server](https://img.shields.io/badge/Tone%20Server-Android%2010%2B%20(Magisk)-182031)
 ![Client](https://img.shields.io/badge/Tone%20Client-Android%2010%E2%80%9315-182031)
+
+<br /><br />
+<img src="assets/screenshots/tone_client_dialer.jpg" width="260" alt="Tone Client screenshot" />
 
 </div>
 

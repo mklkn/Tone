@@ -31,7 +31,6 @@ import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
@@ -121,10 +120,8 @@ class MainActivity : AppCompatActivity() {
         dialSimSlot = IntBox(ClientLogic.resolveSelectedSim(prefs.defaultSimSlot, prefs.activeSimSlots))
         smsSimSlot = dialSimSlot.v
 
-        if (!prefs.setupCompleted) {
+        if (savedInstanceState == null && (!prefs.setupCompleted || SetupActivity.needsSetup(this))) {
             startActivity(Intent(this, SetupActivity::class.java))
-        } else {
-            requestPerms()
         }
         setupBottomNav()
         setupDialer()
@@ -1093,11 +1090,6 @@ class MainActivity : AppCompatActivity() {
         root.addView(title); root.addView(et); root.addView(btn); root.addView(tvHistory)
         dlg.setContentView(root)
         dlg.show()
-    }
-
-    private fun requestPerms() {
-        val missing = SetupActivity.requiredPermissions().filter { ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED }
-        if (missing.isNotEmpty()) ActivityCompat.requestPermissions(this, missing.toTypedArray(), 300)
     }
 
     override fun onDestroy() {

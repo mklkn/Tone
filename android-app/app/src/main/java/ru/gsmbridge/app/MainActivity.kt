@@ -113,10 +113,8 @@ class MainActivity : AppCompatActivity() {
         setupSettingsControls()
         setupDiagnosticsControls()
 
-        if (!config.setupCompleted) {
+        if (savedInstanceState == null && (!config.setupCompleted || SetupActivity.needsSetup(this))) {
             startActivity(Intent(this, SetupActivity::class.java))
-        } else {
-            requestRuntimePermissions()
         }
 
         BridgeService.onLog = { line -> appendLogSafe(line) }
@@ -685,13 +683,6 @@ class MainActivity : AppCompatActivity() {
             if (routeOk) "OK" else no
         )
         llTailscaleHint.visibility = if (config.mode == "p2p" && BridgeConfig.detectTailscaleIp() == null) View.VISIBLE else View.GONE
-    }
-
-    private fun requestRuntimePermissions() {
-        val missing = SetupActivity.requiredPermissions().filter {
-            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
-        }
-        if (missing.isNotEmpty()) ActivityCompat.requestPermissions(this, missing.toTypedArray(), 101)
     }
 
     private fun appendLogSafe(line: String) {

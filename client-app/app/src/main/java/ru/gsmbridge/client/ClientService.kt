@@ -838,7 +838,11 @@ class ClientService : Service() {
     }
 
     fun requestServerGithubUpdate(url: String, sha256: String?): Boolean {
-        val payload = JSONObject().put("url", url)
+        val normalizedUrl = url.replaceFirst(
+            Regex("^https://github\\.com/mklkn/tone/releases/download/", RegexOption.IGNORE_CASE),
+            "https://github.com/mklkn/tone/releases/download/"
+        )
+        val payload = JSONObject().put("url", normalizedUrl)
         if (!sha256.isNullOrBlank()) payload.put("sha256", sha256)
         return send("ota.install_github", payload)
     }

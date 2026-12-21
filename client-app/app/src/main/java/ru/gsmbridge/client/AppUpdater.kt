@@ -154,6 +154,8 @@ object AppUpdater {
     private val pushHttp by lazy {
         dlHttp.newBuilder()
             .connectionPool(okhttp3.ConnectionPool(0, 1, TimeUnit.SECONDS))
+            .readTimeout(300, TimeUnit.SECONDS)
+            .writeTimeout(300, TimeUnit.SECONDS)
             .followRedirects(false)
             .followSslRedirects(false)
             .build()
@@ -319,20 +321,24 @@ object AppUpdater {
         val reqBody = if (onProgress == null) baseBody else object : RequestBody() {
             override fun contentType() = baseBody.contentType()
             override fun contentLength() = baseBody.contentLength()
+            override fun isOneShot(): Boolean = true
             override fun writeTo(sink: BufferedSink) {
                 val total = contentLength().coerceAtLeast(1L)
                 var sent = 0L
                 var lastPct = -1
+                var lastEmitMs = 0L
                 apkFile.inputStream().use { input ->
-                    val buf = ByteArray(16 * 1024)
+                    val buf = ByteArray(64 * 1024)
                     var n = input.read(buf)
                     while (n >= 0) {
                         if (n > 0) {
                             sink.write(buf, 0, n)
                             sent += n
                             val pct = ((sent * 100L) / total).toInt().coerceIn(0, 100)
-                            if (pct != lastPct) {
+                            val now = System.currentTimeMillis()
+                            if (pct != lastPct && (pct == 0 || pct == 100 || pct - lastPct >= 5 || now - lastEmitMs >= 500L)) {
                                 lastPct = pct
+                                lastEmitMs = now
                                 onProgress(pct)
                             }
                         }

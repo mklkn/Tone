@@ -231,7 +231,19 @@ internal class ClientUpdateController(
     private fun downloadAndPushServer(asset: ClientLogic.ReleaseAsset) {
         val appCtx = activity.applicationContext
         val notifTitle = appCtx.getString(R.string.upd_notif_server)
-        // Tailscale P2P uses direct local HTTP upload (works even if server lacks GitHub access); other modes instruct server to download from GitHub directly.
+        // Prefer direct GitHub download on the server (avoids slow 16 MB phone-to-phone Tailscale/DERP uploads).
+        val svc = ClientService.instance
+        if (ClientService.connected && ClientService.phoneOnline && svc != null) {
+            if (svc.requestServerGithubUpdate(asset.downloadUrl, asset.sha256)) {
+                ClientService.markServerUpdating()
+                val msg = appCtx.getString(R.string.upd_server_remote_sent)
+                setServerProgress(true, null, msg)
+                AppUpdater.showUpdateNotification(appCtx, notifTitle, msg, progress = -1)
+                Toast.makeText(activity, msg, Toast.LENGTH_LONG).show()
+                return
+            }
+        }
+        // Fallback: if the WS channel is offline but Tailscale P2P HTTP OTA is configured, push via port 8766.
         if (AppUpdater.isP2pOtaReady(prefs)) {
             val btn = activity.findViewById<MaterialButton>(R.id.btnUpdateServerGh)
             runServerOta(btn, appCtx.getString(R.string.upd_downloading, asset.name)) {
@@ -246,20 +258,7 @@ internal class ClientUpdateController(
             }
             return
         }
-        val svc = ClientService.instance
-        if (!ClientService.connected || !ClientService.phoneOnline || svc == null) {
-            Toast.makeText(activity, activity.getString(R.string.upd_server_offline), Toast.LENGTH_SHORT).show()
-            return
-        }
-        if (svc.requestServerGithubUpdate(asset.downloadUrl, asset.sha256)) {
-            ClientService.markServerUpdating()
-            val msg = appCtx.getString(R.string.upd_server_remote_sent)
-            setServerProgress(true, null, msg)
-            AppUpdater.showUpdateNotification(appCtx, notifTitle, msg, progress = -1)
-            Toast.makeText(activity, msg, Toast.LENGTH_LONG).show()
-        } else {
-            Toast.makeText(activity, activity.getString(R.string.upd_server_offline), Toast.LENGTH_SHORT).show()
-        }
+        Toast.makeText(activity, activity.getString(R.string.upd_server_offline), Toast.LENGTH_SHORT).show()
     }
 
     fun uploadBridgeApk(uri: Uri) {

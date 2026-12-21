@@ -167,6 +167,12 @@ class SetupActivity : AppCompatActivity() {
             return capOk && routeOk
         }
 
+        fun needsSetup(context: Context): Boolean =
+            !hasAllRuntimePermissions(context) ||
+                !isBatteryUnrestricted(context) ||
+                !isDefaultDialer(context) ||
+                !hasPrivAppAudioPerms(context)
+
         fun styleChecklistButton(button: MaterialButton, done: Boolean, doneLabel: String, todoLabel: String) {
             val ctx = button.context
             SetupUi.styleChecklistButton(

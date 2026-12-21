@@ -156,7 +156,7 @@
     <string name="upd_avail_notif_body">Нажмите, чтобы обновить: %1$s</string>
     <string name="upd_check_err">Ошибка проверки: %1$s</string>
     <string name="upd_uploading_pct">Загрузка на сервер: %1$d%%</string>
-    <string name="upd_verifying_installing">Проверка и установка на сервере…</string>
+    <string name="upd_verifying_installing">Ожидание приёма и установки на сервере…</string>
     <string name="upd_already_running">Обновление уже выполняется…</string>
     <string name="upd_downloading">Скачивание %1$s…</string>
     <string name="upd_downloading_pct">Скачивание: %1$d%%</string>

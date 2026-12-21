@@ -111,21 +111,35 @@ class BridgeUpdateServer(
             try {
                 runCatching {
                     if (apkFile.exists()) apkFile.delete()
+                    val startMs = System.currentTimeMillis()
+                    onLog("OTA receiving ${len / 1024} KB from $remoteIp...")
+                    showOtaNotification(context, "Receiving update: 0%", progress = 0)
                     val md = MessageDigest.getInstance("SHA-256")
                     var remaining = len
-                    val buf = ByteArray(16 * 1024)
-                    FileOutputStream(apkFile).use { fos ->
+                    var received = 0L
+                    var lastPct = 0
+                    val buf = ByteArray(64 * 1024)
+                    java.io.BufferedOutputStream(FileOutputStream(apkFile), 64 * 1024).use { fos ->
                         while (remaining > 0L) {
                             val n = bis.read(buf, 0, minOf(buf.size.toLong(), remaining).toInt())
                             if (n < 0) error("truncated_upload")
                             md.update(buf, 0, n)
                             fos.write(buf, 0, n)
                             remaining -= n
+                            received += n
+                            val pct = ((received * 100L) / len).toInt().coerceIn(0, 100)
+                            if (pct == 100 || pct - lastPct >= 5) {
+                                lastPct = pct
+                                showOtaNotification(context, "Receiving update: $pct%", progress = pct)
+                            }
                         }
                     }
+                    onLog("OTA received in ${System.currentTimeMillis() - startMs}ms, verifying...")
+                    showOtaNotification(context, "Verifying update…", progress = -1)
                     val actualSha = md.digest().joinToString("") { "%02x".format(it) }
                     if (actualSha != expectedSha) {
                         apkFile.delete()
+                        showOtaNotification(context, "OTA failed: sha256_mismatch", progress = null, ongoing = false)
                         writeJson(s, 400, """{"ok":false,"detail":"sha256_mismatch"}""")
                         return
                     }
@@ -133,6 +147,7 @@ class BridgeUpdateServer(
                     if (checkErr != null) {
                         apkFile.delete()
                         onLog("OTA rejected: $checkErr")
+                        showOtaNotification(context, "OTA rejected: $checkErr", progress = null, ongoing = false)
                         writeJson(s, 403, """{"ok":false,"detail":"$checkErr"}""")
                         return
                     }
@@ -144,6 +159,7 @@ class BridgeUpdateServer(
                 }.onFailure {
                     runCatching { apkFile.delete() }
                     onLog("OTA err: ${it.message}")
+                    showOtaNotification(context, "OTA failed: ${it.message ?: "server_error"}", progress = null, ongoing = false)
                     runCatching { writeJson(s, 500, """{"ok":false,"detail":"server_error"}""") }
                 }
             } finally {

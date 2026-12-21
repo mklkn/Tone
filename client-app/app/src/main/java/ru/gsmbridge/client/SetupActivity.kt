@@ -152,6 +152,16 @@ class SetupActivity : AppCompatActivity() {
         fun isBatteryUnrestricted(context: Context): Boolean =
             context.getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(context.packageName) == true
 
+        fun needsSetup(context: Context): Boolean {
+            if (!hasAllRuntimePermissions(context)) return true
+            if (!Settings.canDrawOverlays(context)) return true
+            if (!isBatteryUnrestricted(context)) return true
+            if (Build.VERSION.SDK_INT >= 34 && context.getSystemService(NotificationManager::class.java)?.canUseFullScreenIntent() != true) {
+                return true
+            }
+            return false
+        }
+
         fun styleChecklistButton(button: MaterialButton, done: Boolean, doneLabel: String, todoLabel: String) {
             val ctx = button.context
             SetupUi.styleChecklistButton(

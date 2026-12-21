@@ -156,7 +156,7 @@
     <string name="upd_avail_notif_body">Tap to update: %1$s</string>
     <string name="upd_check_err">Check failed: %1$s</string>
     <string name="upd_uploading_pct">Uploading to server: %1$d%%</string>
-    <string name="upd_verifying_installing">Verifying and installing on server…</string>
+    <string name="upd_verifying_installing">Waiting for server to receive and install…</string>
     <string name="upd_already_running">Update already in progress…</string>
     <string name="upd_downloading">Downloading %1$s…</string>
     <string name="upd_downloading_pct">Downloading: %1$d%%</string>

@@ -18,7 +18,7 @@ class SmsReceiver : BroadcastReceiver() {
         val body = msgs.joinToString("") { it.displayMessageBody ?: "" }
         val ts = msgs[0].timestampMillis
         val subId = intent.getIntExtra("subscription", intent.getIntExtra("android.telephony.extra.SUBSCRIPTION_INDEX", -1))
-        val slot = if (subId >= 0) DualSimManager(context).getSlotForSubscriptionId(subId) else 0
+        val slot = DualSimManager(context).getSlotForSubscriptionId(subId)
 
         val svcIntent = Intent(context, BridgeService::class.java).apply {
             action = BridgeService.ACTION_SMS_INCOMING

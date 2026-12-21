@@ -49,7 +49,7 @@ class SmsThreadActivity : AppCompatActivity() {
         findViewById<TextView>(R.id.tvThreadTitle).text = name ?: address
         val sub = findViewById<TextView>(R.id.tvThreadSub)
         sub.text = "${if (name != null) "$address · " else ""}${prefs.formatSimShort(simSlot)}"
-        sub.setTextColor(ContextCompat.getColor(this, if (simSlot == 1) R.color.sim2 else R.color.sim1))
+        sub.setTextColor(ContextCompat.getColor(this, simColors(simSlot).first))
 
         findViewById<ImageButton>(R.id.btnThreadBack).setOnClickListener { finish() }
         findViewById<ImageButton>(R.id.btnThreadCall).setOnClickListener {
@@ -124,7 +124,10 @@ class SmsThreadActivity : AppCompatActivity() {
 
     private fun reload() {
         dbExec.execute {
-            db.markThreadRead(simSlot, address)
+            val (readIds, maxTs) = db.markThreadRead(simSlot, address)
+            if (maxTs > 0L) {
+                ClientService.instance?.markSmsRead(readIds, simSlot, address, maxTs)
+            }
             val items = db.listSmsThread(simSlot, address)
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread

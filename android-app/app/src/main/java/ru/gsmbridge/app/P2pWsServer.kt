@@ -13,7 +13,7 @@ import java.util.concurrent.CopyOnWriteArraySet
 
 /**
  * Lightweight RFC 6455 WebSocket server embedded in Tone Server for direct Tailscale P2P.
- * Speaks the exact same JSON envelope as VPS_INTEGRATION_SPEC.md section 6.
+ * Speaks a JSON envelope {type, id, ts, payload} compatible with VPS/Cloudflare/MQTT relays.
  */
 class P2pWsServer(
     port: Int,

@@ -130,7 +130,7 @@ class IncomingCallActivity : AppCompatActivity() {
             }
         }
         tvSim.text = simLabel
-        tvSim.setTextColor(ContextCompat.getColor(this, if (slot == 1) R.color.sim2 else R.color.sim1))
+        tvSim.setTextColor(ContextCompat.getColor(this, simColors(slot).first))
 
         val num = ClientService.activeCallNumber
         val contact = ClientService.activeCallContact

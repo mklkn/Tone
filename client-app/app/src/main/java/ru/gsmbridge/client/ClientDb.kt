@@ -202,13 +202,39 @@ class ClientDb(context: Context) : SQLiteOpenHelper(context, "gsm_client.db", nu
         writableDatabase.delete("sms", "sim_slot = ? AND address = ?", arrayOf(simSlot.toString(), address))
     }
 
-    fun markThreadRead(simSlot: Int, address: String) {
-        writableDatabase.update(
-            "sms",
-            ContentValues().apply { put("is_read", 1) },
-            "sim_slot = ? AND address = ? AND is_read = 0",
-            arrayOf(simSlot.toString(), address)
-        )
+    /** Marks unread SMS in a thread as read locally; returns (canonical android:* IDs, maxTs of newly-read rows). */
+    fun markThreadRead(simSlot: Int, address: String): Pair<List<String>, Long> {
+        val db = writableDatabase
+        val readIds = mutableListOf<String>()
+        var maxTs = 0L
+        var hadUnread = false
+        db.beginTransaction()
+        try {
+            db.rawQuery(
+                "SELECT external_id, ts FROM sms WHERE sim_slot = ? AND address = ? AND is_read = 0",
+                arrayOf(simSlot.toString(), address)
+            ).use { c ->
+                while (c.moveToNext()) {
+                    hadUnread = true
+                    val id = c.getString(0)
+                    val ts = c.getLong(1)
+                    if (id.startsWith("android:")) readIds.add(id)
+                    if (ts > maxTs) maxTs = ts
+                }
+            }
+            if (hadUnread) {
+                db.update(
+                    "sms",
+                    ContentValues().apply { put("is_read", 1) },
+                    "sim_slot = ? AND address = ? AND is_read = 0",
+                    arrayOf(simSlot.toString(), address)
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        return readIds to maxTs
     }
 
     fun countUnreadSms(simSlot: Int? = null): Int {
@@ -219,6 +245,29 @@ class ClientDb(context: Context) : SQLiteOpenHelper(context, "gsm_client.db", nu
         }
         val args = if (simSlot != null) arrayOf(simSlot.toString()) else emptyArray()
         return readableDatabase.rawQuery(sql, args).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+    }
+
+    fun countUnreadSmsBySlot(): Map<Int, Int> {
+        val out = mutableMapOf<Int, Int>()
+        readableDatabase.rawQuery(
+            "SELECT sim_slot, COUNT(*) FROM sms WHERE is_read = 0 GROUP BY sim_slot",
+            emptyArray()
+        ).use { c ->
+            while (c.moveToNext()) out[c.getInt(0)] = c.getInt(1)
+        }
+        return out
+    }
+
+    fun listSmsSimSlots(): List<Int> = listDistinctSimSlots("sms")
+
+    fun listCallSimSlots(): List<Int> = listDistinctSimSlots("calls")
+
+    private fun listDistinctSimSlots(table: String): List<Int> {
+        val out = mutableListOf<Int>()
+        readableDatabase.rawQuery("SELECT DISTINCT sim_slot FROM $table ORDER BY sim_slot", emptyArray()).use { c ->
+            while (c.moveToNext()) out.add(c.getInt(0))
+        }
+        return out
     }
 
     fun listSmsThreads(simSlot: Int, limit: Int = 100): List<JSONObject> {

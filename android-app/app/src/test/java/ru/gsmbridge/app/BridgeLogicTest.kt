@@ -36,6 +36,30 @@ class BridgeLogicTest {
         assertEquals(1, DualSimManager.matchSlotIndex("8970209876543210F", subs))
         assertEquals(0, DualSimManager.matchSlotIndex("unknown", subs))
         assertEquals(0, DualSimManager.matchSlotIndex("", subs))
+
+        val quadSubs = listOf(
+            Triple(0, 10, "8970100000000001"),
+            Triple(1, 11, "8970100000000002"),
+            Triple(2, 12, "8970100000000003"),
+            Triple(3, 13, "8970100000000004")
+        )
+        assertEquals(2, DualSimManager.matchSlotIndex("12", quadSubs))
+        assertEquals(3, DualSimManager.matchSlotIndex("tel:sub=13", quadSubs))
+        assertEquals(3, DualSimManager.matchSlotIndex("8970100000000004F", quadSubs))
+        // Ambiguous truncated 12-char prefix shared by all 4 SIMs must fall back rather than pick wrong match
+        assertEquals(0, DualSimManager.matchSlotIndex("897010000000", quadSubs))
+        val uniquePrefixSubs = listOf(
+            Triple(0, 10, "8970101111110001"),
+            Triple(1, 11, "8970202222220002"),
+            Triple(2, 12, "8970303333330003")
+        )
+        assertEquals(2, DualSimManager.matchSlotIndex("897030333333", uniquePrefixSubs))
+
+        // Single SIM physically inserted into slot 2 (index 1) should not fall back to phantom slot 0
+        val slot1Only = listOf(Triple(1, 5, "8970100000000005"))
+        assertEquals(1, DualSimManager.matchSlotIndex("unknown", slot1Only))
+        assertEquals(1, DualSimManager.matchSlotIndex("", slot1Only))
+        assertEquals(1, DualSimManager.matchSlotIndex("897010000000", quadSubs.drop(1)))
     }
 
     @Test
@@ -67,10 +91,21 @@ class BridgeLogicTest {
     @Test
     fun isAllowedGithubAssetUrl_allowsOnlyOfficialReleaseAssets() {
         assertTrue(BridgeUpdateServer.isAllowedGithubAssetUrl("https://github.com/mklkn/tone/releases/download/v1.0.1/tone-server-privapp-v1.0.1.zip"))
+        assertTrue(BridgeUpdateServer.isAllowedGithubAssetUrl("https://github.com/mklkn/Tone/releases/download/v1.0.1/tone-server-privapp-v1.0.1.zip"))
         assertFalse(BridgeUpdateServer.isAllowedGithubAssetUrl("http://github.com/mklkn/tone/releases/download/v1.0.1/a.apk"))
         assertFalse(BridgeUpdateServer.isAllowedGithubAssetUrl("https://evil.com/mklkn/tone/releases/download/v1.0.1/a.apk"))
         assertFalse(BridgeUpdateServer.isAllowedGithubAssetUrl("https://github.com@evil.com/mklkn/tone/releases/download/v1.0.1/a.apk"))
         assertFalse(BridgeUpdateServer.isAllowedGithubAssetUrl("https://github.com/other/tone/releases/download/v1.0.1/a.apk"))
         assertFalse(BridgeUpdateServer.isAllowedGithubAssetUrl("https://github.com/mklkn/tone/releases/download/../other/a.apk"))
+    }
+
+    @Test
+    fun mergeReadSmsIds_filtersDeduplicatesAndCapsNewestFirst() {
+        val merged = BridgeConfig.mergeReadSmsIds(
+            existing = listOf("android:2", "android:10", "live:ignored", "bad"),
+            added = listOf("android:5", "android:10", "client:abc", "android:99"),
+            maxSize = 3
+        )
+        assertEquals(listOf("android:99", "android:10", "android:5"), merged)
     }
 }

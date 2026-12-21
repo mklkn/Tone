@@ -17,7 +17,6 @@ internal class ClientUpdateController(
     private val prefs: ClientPrefs
 ) {
     @Volatile private var uploadingApk = false
-    @Volatile private var checkingUpdates = false
     @Volatile private var latestRelease: ReleaseInfo? = null
     @Volatile private var serverUpdateAvailable = false
 
@@ -44,7 +43,7 @@ internal class ClientUpdateController(
             downloadAndPushServer(asset)
         }
         btnUpdateBridge.setOnClickListener {
-            if (prefs.connectionMode != "p2p" || ClientLogic.buildBridgeUpdateUrl(prefs.redmiAddr) == null || prefs.token.isBlank()) {
+            if (!AppUpdater.isP2pOtaReady(prefs)) {
                 Toast.makeText(activity, activity.getString(R.string.upd_need_p2p), Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
@@ -85,26 +84,27 @@ internal class ClientUpdateController(
 
     private fun checkGithubUpdates(silent: Boolean) {
         val repo = AppUpdater.DEFAULT_GITHUB_REPO
-        if (checkingUpdates) return
-        checkingUpdates = true
+        if (!AppUpdater.checkInFlight.compareAndSet(false, true)) return
         val btnCheck = activity.findViewById<MaterialButton>(R.id.btnCheckUpdates)
         val btnClientGh = activity.findViewById<MaterialButton>(R.id.btnUpdateClientGh)
         val btnServerGh = activity.findViewById<MaterialButton>(R.id.btnUpdateServerGh)
         btnCheck.isEnabled = false
         if (!silent) setUpdateStatus(activity.getString(R.string.upd_checking, repo))
         Thread {
-            val res = runCatching { AppUpdater.fetchLatestRelease(repo) }
-            checkingUpdates = false
+            val res = try {
+                runCatching { AppUpdater.fetchLatestRelease(repo) }
+            } finally {
+                AppUpdater.checkInFlight.set(false)
+            }
             activity.runOnUiThread {
                 if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
                 btnCheck.isEnabled = true
                 res.onSuccess { info ->
-                    prefs.lastUpdateCheckMs = System.currentTimeMillis()
-                    latestRelease = info
                     val clientVer = AppUpdater.installedVersionName(activity)
                     val serverVer = ClientService.lastTelemetry?.optString("app_version")?.takeIf { it.isNotBlank() }
-                    val clientNew = info.clientAsset != null && ClientLogic.isNewerVersion(info.tag, clientVer)
-                    val serverNew = ClientLogic.isServerUpdateAvailable(info.serverAsset != null, info.tag, serverVer)
+                    if (serverVer != null) prefs.lastUpdateCheckMs = System.currentTimeMillis()
+                    latestRelease = info
+                    val (clientNew, serverNew) = AppUpdater.evaluateTargets(info, clientVer, serverVer)
                     serverUpdateAvailable = serverNew
                     btnClientGh.visibility = if (clientNew) View.VISIBLE else View.GONE
                     if (clientNew) btnClientGh.text = activity.getString(R.string.upd_btn_client_new, info.tag)
@@ -120,7 +120,7 @@ internal class ClientUpdateController(
                     }
                     setUpdateStatus(msg)
                     if (silent && (clientNew || serverNew)) {
-                        Toast.makeText(activity, activity.getString(R.string.upd_auto_toast, info.tag), Toast.LENGTH_LONG).show()
+                        AppUpdater.notifyUpdateAvailableIfNew(activity.applicationContext, prefs, info.tag, clientNew, serverNew)
                     }
                 }.onFailure { err ->
                     if (!silent) setUpdateStatus(activity.getString(R.string.upd_check_err, err.message ?: "?"))
@@ -154,10 +154,27 @@ internal class ClientUpdateController(
         }
     }
 
-    private fun serverUploadProgress(pct: Int) = activity.runOnUiThread {
-        if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
-        if (pct < 100) setServerProgress(true, pct, activity.getString(R.string.upd_uploading_pct, pct))
-        else setServerProgress(true, null, activity.getString(R.string.upd_verifying_installing))
+    private fun serverUploadProgress(pct: Int) {
+        val appCtx = activity.applicationContext
+        val title = appCtx.getString(R.string.upd_notif_server)
+        val status = if (pct < 100) appCtx.getString(R.string.upd_uploading_pct, pct)
+        else appCtx.getString(R.string.upd_verifying_installing)
+        AppUpdater.showUpdateNotification(appCtx, title, status, progress = if (pct < 100) pct else -1)
+        activity.runOnUiThread {
+            if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+            setServerProgress(true, if (pct < 100) pct else null, status)
+        }
+    }
+
+    private fun downloadProgress(notifTitleRes: Int, assetName: String, pct: Int) {
+        val appCtx = activity.applicationContext
+        val status = if (pct < 0) appCtx.getString(R.string.upd_downloading, assetName)
+        else appCtx.getString(R.string.upd_downloading_pct, pct)
+        AppUpdater.showUpdateNotification(appCtx, appCtx.getString(notifTitleRes), status, progress = pct)
+        activity.runOnUiThread {
+            if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+            setServerProgress(true, if (pct < 0) null else pct, status)
+        }
     }
 
     private fun downloadAndInstallClient(asset: ClientLogic.ReleaseAsset) {
@@ -177,42 +194,55 @@ internal class ClientUpdateController(
             return
         }
         uploadingApk = true
+        val appCtx = activity.applicationContext
+        val notifTitle = appCtx.getString(R.string.upd_notif_client)
         val btn = activity.findViewById<MaterialButton>(R.id.btnUpdateClientGh)
         btn.isEnabled = false
-        setUpdateStatus(activity.getString(R.string.upd_downloading, asset.name))
+        val startStatus = appCtx.getString(R.string.upd_downloading, asset.name)
+        setServerProgress(true, null, startStatus)
+        AppUpdater.showUpdateNotification(appCtx, notifTitle, startStatus, progress = -1)
         Thread {
             val res = try {
-                runCatching { AppUpdater.downloadAndVerify(activity, asset, "tone-client-update.apk").first }
+                runCatching {
+                    AppUpdater.downloadAndVerify(appCtx, asset, "tone-client-update.apk") { pct ->
+                        downloadProgress(R.string.upd_notif_client, asset.name, pct)
+                    }.first
+                }
             } finally {
                 uploadingApk = false
             }
+            val finalMsg = res.fold(
+                onSuccess = { file ->
+                    val launched = AppUpdater.launchClientInstall(appCtx, file)
+                    if (launched) appCtx.getString(R.string.upd_installer_opened, asset.name)
+                    else appCtx.getString(R.string.upd_allow_unknown)
+                },
+                onFailure = { err -> appCtx.getString(R.string.upd_client_err, err.message ?: "?") }
+            )
+            AppUpdater.showUpdateNotification(appCtx, notifTitle, finalMsg, progress = null, ongoing = false)
             activity.runOnUiThread {
                 if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
                 btn.isEnabled = true
-                res.onSuccess { file ->
-                    val launched = AppUpdater.launchClientInstall(activity, file)
-                    setUpdateStatus(
-                        if (launched) activity.getString(R.string.upd_installer_opened, asset.name)
-                        else activity.getString(R.string.upd_allow_unknown)
-                    )
-                }.onFailure { err ->
-                    setUpdateStatus(activity.getString(R.string.upd_client_err, err.message ?: "?"))
-                }
+                setServerProgress(false, status = finalMsg)
             }
         }.start()
     }
 
     private fun downloadAndPushServer(asset: ClientLogic.ReleaseAsset) {
+        val appCtx = activity.applicationContext
+        val notifTitle = appCtx.getString(R.string.upd_notif_server)
         // Tailscale P2P uses direct local HTTP upload (works even if server lacks GitHub access); other modes instruct server to download from GitHub directly.
-        if (prefs.connectionMode == "p2p" && ClientLogic.buildBridgeUpdateUrl(prefs.redmiAddr) != null && prefs.token.isNotBlank()) {
+        if (AppUpdater.isP2pOtaReady(prefs)) {
             val btn = activity.findViewById<MaterialButton>(R.id.btnUpdateServerGh)
-            runServerOta(btn, activity.getString(R.string.upd_downloading, asset.name)) {
+            runServerOta(btn, appCtx.getString(R.string.upd_downloading, asset.name)) {
                 val dlName = if (asset.name.endsWith(".zip", ignoreCase = true)) {
                     "tone-server-update.zip"
                 } else {
                     "tone-server-update.apk"
                 }
-                AppUpdater.downloadAndVerify(activity, asset, dlName).first
+                AppUpdater.downloadAndVerify(appCtx, asset, dlName) { pct ->
+                    downloadProgress(R.string.upd_notif_server, asset.name, pct)
+                }.first
             }
             return
         }
@@ -223,8 +253,10 @@ internal class ClientUpdateController(
         }
         if (svc.requestServerGithubUpdate(asset.downloadUrl, asset.sha256)) {
             ClientService.markServerUpdating()
-            setServerProgress(true, null, activity.getString(R.string.upd_server_remote_sent))
-            Toast.makeText(activity, activity.getString(R.string.upd_server_remote_sent), Toast.LENGTH_LONG).show()
+            val msg = appCtx.getString(R.string.upd_server_remote_sent)
+            setServerProgress(true, null, msg)
+            AppUpdater.showUpdateNotification(appCtx, notifTitle, msg, progress = -1)
+            Toast.makeText(activity, msg, Toast.LENGTH_LONG).show()
         } else {
             Toast.makeText(activity, activity.getString(R.string.upd_server_offline), Toast.LENGTH_SHORT).show()
         }
@@ -242,7 +274,7 @@ internal class ClientUpdateController(
     }
 
     private fun runServerOta(triggerBtn: MaterialButton, initialStatus: String, prepareFile: () -> File) {
-        if (prefs.connectionMode != "p2p" || ClientLogic.buildBridgeUpdateUrl(prefs.redmiAddr) == null || prefs.token.isBlank()) {
+        if (!AppUpdater.isP2pOtaReady(prefs)) {
             Toast.makeText(activity, activity.getString(R.string.upd_need_p2p), Toast.LENGTH_SHORT).show()
             return
         }
@@ -252,24 +284,34 @@ internal class ClientUpdateController(
         }
         uploadingApk = true
         triggerBtn.isEnabled = false
+        val appCtx = activity.applicationContext
+        val notifTitle = appCtx.getString(R.string.upd_notif_server)
         val logView = activity.findViewById<TextView>(R.id.tvClientLog)
         setServerProgress(true, null, initialStatus)
+        AppUpdater.showUpdateNotification(appCtx, notifTitle, initialStatus, progress = -1)
         Thread {
             var rawTmp: File? = null
-            val extractedTmp = File(activity.cacheDir, "tone-server-update-extracted.apk")
+            val extractedTmp = File(appCtx.cacheDir, "tone-server-update-extracted.apk")
+            var stage = "prepare"
+            var ok = false
             val msg = try {
                 runCatching {
                     val file = prepareFile().also { rawTmp = it }
+                    stage = "extract"
+                    AppUpdater.showUpdateNotification(appCtx, notifTitle, appCtx.getString(R.string.upd_preparing), progress = -1)
                     val (apkFile, sha256) = AppUpdater.extractServerApkAndSha256(file, extractedTmp)
+                    stage = "upload"
                     AppUpdater.pushServerApk(prefs.redmiAddr, prefs.token, apkFile, sha256, onProgress = ::serverUploadProgress)
                     ClientService.markServerUpdating()
-                    activity.getString(R.string.upd_server_rebooting)
-                }.getOrElse { activity.getString(R.string.upd_server_err, it.message ?: "?") }
+                    ok = true
+                    appCtx.getString(R.string.upd_server_rebooting)
+                }.getOrElse { appCtx.getString(R.string.upd_server_err, "[$stage] ${it.message ?: "?"}") }
             } finally {
                 runCatching { rawTmp?.delete() }
                 runCatching { extractedTmp.delete() }
                 uploadingApk = false
             }
+            AppUpdater.showUpdateNotification(appCtx, notifTitle, msg, progress = if (ok) -1 else null, ongoing = ok)
             activity.runOnUiThread {
                 if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
                 triggerBtn.isEnabled = true

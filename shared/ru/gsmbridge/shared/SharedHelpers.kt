@@ -18,8 +18,17 @@ object SharedHelpers {
     const val MAGISK_APK_ENTRY = "system/priv-app/GsmBridge/GsmBridge.apk"
     private val opusFmtpRegex = Regex("a=fmtp:(\\d+) minptime=10;useinbandfec=1")
 
-    fun copyBounded(input: InputStream, outFile: File, maxBytes: Long, digest: MessageDigest? = null): Long {
+    fun copyBounded(
+        input: InputStream,
+        outFile: File,
+        maxBytes: Long,
+        digest: MessageDigest? = null,
+        totalBytes: Long = -1L,
+        onProgress: ((percent: Int) -> Unit)? = null
+    ): Long {
         var total = 0L
+        var lastPct = Int.MIN_VALUE
+        if (onProgress != null && totalBytes <= 0L) onProgress(-1)
         FileOutputStream(outFile).use { out ->
             val buf = ByteArray(16 * 1024)
             var n = input.read(buf)
@@ -29,6 +38,13 @@ object SharedHelpers {
                     if (total > maxBytes) error("File exceeds limit of ${maxBytes / (1024 * 1024)} MB")
                     digest?.update(buf, 0, n)
                     out.write(buf, 0, n)
+                    if (onProgress != null && totalBytes > 0L) {
+                        val pct = ((total * 100L) / totalBytes).toInt().coerceIn(0, 100)
+                        if (pct != lastPct) {
+                            lastPct = pct
+                            onProgress(pct)
+                        }
+                    }
                 }
                 n = input.read(buf)
             }

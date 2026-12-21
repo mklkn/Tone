@@ -198,6 +198,7 @@ class ClientService : Service() {
     @Volatile private var lastOfflineAlertMs = 0L
     @Volatile private var lastBatteryAlertMs = 0L
     @Volatile private var lastTempAlertMs = 0L
+    @Volatile private var lastAutoUpdateAttemptMs = 0L
     @Volatile private var offlineSinceMs = 0L
     private var ringtone: Ringtone? = null
     private var vibrator: Vibrator? = null
@@ -481,6 +482,13 @@ class ClientService : Service() {
                             serverUpdatingUntilMs = 0L
                             serverRestartObserved = false
                             lastOtaNotice = msg
+                            AppUpdater.showUpdateNotification(
+                                this,
+                                getString(R.string.upd_notif_server),
+                                msg,
+                                progress = null,
+                                ongoing = false
+                            )
                             log(msg)
                             notifyEvent("ota_done")
                         }
@@ -817,6 +825,18 @@ class ClientService : Service() {
 
     fun requestSync() { send("sync.request", JSONObject()) }
 
+    fun markSmsRead(ids: List<String>, simSlot: Int, address: String, upToTs: Long) {
+        if (ids.isEmpty() && upToTs <= 0L) return
+        val arr = org.json.JSONArray()
+        for (id in ids) arr.put(id)
+        send("sms.mark_read", JSONObject().apply {
+            put("ids", arr)
+            put("sim_slot", simSlot)
+            put("address", address)
+            put("up_to_ts", upToTs)
+        })
+    }
+
     fun requestServerGithubUpdate(url: String, sha256: String?): Boolean {
         val payload = JSONObject().put("url", url)
         if (!sha256.isNullOrBlank()) payload.put("sha256", sha256)
@@ -981,7 +1001,29 @@ class ClientService : Service() {
                             showHealthAlert(NOTIF_ALERT_OFFLINE, getString(R.string.alert_offline_title), hint)
                         }
                     }
+                    maybeCheckUpdatesInBackground(now)
                 }
+            }
+        }
+    }
+
+    private fun maybeCheckUpdatesInBackground(nowMs: Long) {
+        if (!prefs.autoUpdateEnabled) return
+        if (nowMs - prefs.lastUpdateCheckMs < AppUpdater.AUTO_CHECK_INTERVAL_MS) return
+        if (nowMs - lastAutoUpdateAttemptMs < 30 * 60_000L) return
+        if (!AppUpdater.checkInFlight.compareAndSet(false, true)) return
+        lastAutoUpdateAttemptMs = nowMs
+        scope.launch {
+            try {
+                val info = runCatching { AppUpdater.fetchLatestRelease() }.getOrNull() ?: return@launch
+                val clientVer = AppUpdater.installedVersionName(this@ClientService)
+                val serverVer = lastTelemetry?.optString("app_version")?.takeIf { it.isNotBlank() }
+                // Only cache the 12h check timestamp once the server version is also known.
+                if (serverVer != null) prefs.lastUpdateCheckMs = System.currentTimeMillis()
+                val targets = AppUpdater.evaluateTargets(info, clientVer, serverVer)
+                AppUpdater.notifyUpdateAvailableIfNew(this@ClientService, prefs, info.tag, targets.clientNew, targets.serverNew)
+            } finally {
+                AppUpdater.checkInFlight.set(false)
             }
         }
     }

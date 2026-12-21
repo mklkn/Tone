@@ -61,17 +61,46 @@
 - **Проверка совместимости новой модели за 10 секунд:** откройте `Tone Server` во время обычного звонка и нажмите кнопки **`Тест RX (3с)`**, **`Тест TX (2/3)`** и **`Тест тишины (DL_Mute)`** — они сразу покажут, доступны ли `VOICE_DOWNLINK` и `TYPE_TELEPHONY` в вашей прошивке.
 - *Ограничение:* работа на живом сервере с Android 11–15 и не-MediaTek SoC пока не проверялась на реальном устройстве — на некоторых прошивках вендор ограничивает захват `VOICE_DOWNLINK` или вывод в `TYPE_TELEPHONY`.
 
-### Быстрый старт
+### Быстрый старт (с нуля)
 
-1. **Tone Server (серверный телефон):**
-   - Скачайте **`tone-server-privapp-v1.0.0.zip`** из раздела **Releases** (пример прошивки Magisk для Redmi Note 8 Pro: [docs/EXAMPLE_REDMI_NOTE8PRO_RU.md](docs/EXAMPLE_REDMI_NOTE8PRO_RU.md)).
-   - Прошейте архив в **Magisk → Модули → Установить из хранилища** и перезагрузите телефон.
-   - Пройдите мастер настройки (строка **Magisk priv-app** должна быть зелёной), выберите режим подключения, нажмите **«Запустить мост»** → **«Показать QR-код (5 мин)»**.
-2. **Tone Client (основной телефон):**
-   - Установите **`tone-client.apk`** из **Releases** и пройдите мастер настройки (микрофон, уведомления, Bluetooth, поверх приложений, полноэкранные звонки, батарея без ограничений).
-   - На вкладке **Настройки** нажмите **«Сканировать QR-код»** — соединение настроится автоматически.
-3. **Обновления с GitHub Releases:**
-   - В `Tone Client → Настройки → Обновления` уже подключён репозиторий `mklkn/tone` по умолчанию (при желании можно включить автопроверку). Поддерживаются `.apk` для клиента и `.apk` / Magisk `.zip` для сервера.
+#### Шаг 1 — Установите `Tone Server` на второй телефон (с Magisk)
+1. Скачайте **`tone-server-privapp-vX.Y.Z.zip`** из раздела **[Releases](https://github.com/mklkn/tone/releases/latest)** *(пример прошивки Magisk на Redmi Note 8 Pro: [docs/EXAMPLE_REDMI_NOTE8PRO_RU.md](docs/EXAMPLE_REDMI_NOTE8PRO_RU.md))*.
+2. Откройте **Magisk → Модули → Установить из хранилища**, выберите скачанный `.zip` и перезагрузите телефон.
+3. Запустите **Tone Server** и пройдите все зелёные кнопки мастера настройки (разрешения, автозапуск, батарея без ограничений, звонилка по умолчанию).
+4. На главной вкладке **`Сервер`** убедитесь, что строка **«✓ Аудио звонков: готово»** зелёная.
+
+#### Шаг 2 — Установите `Tone Client` на основной телефон (без root)
+1. Скачайте **`tone-client.apk`** из раздела **[Releases](https://github.com/mklkn/tone/releases)** и установите.
+2. Откройте приложение и включите все пункты мастера (микрофон, уведомления, Bluetooth, поверх приложений, полноэкранные звонки, батарея без ограничений).
+
+#### Шаг 3 — Выберите и настройте один из 4 способов связи
+
+**3A. Tailscale P2P *(рекомендуется — проще и стабильнее всего)***
+1. Установите приложение **Tailscale** (Google Play) на **оба** телефона и войдите в **один и тот же** аккаунт (бесплатно).
+2. Включите VPN в Tailscale на обоих телефонах — убедитесь, что на обоих появился адрес `100.x.x.x`.
+3. На **Tone Server** (режим *Tailscale P2P* выбран по умолчанию) нажмите **«Запустить сервер»**, затем **«Показать QR-код (5 мин)»**.
+4. На **Tone Client → Настройки** нажмите **«Сканировать QR-код»** и наведите камеру на экран сервера — всё сохранится и подключится само.
+
+**3B. Cloudflare Workers + TURN *(без Tailscale и без ПК)***
+1. На **Tone Server → Настройки** выберите **Cloudflare Workers (E2E + TURN)** → **«Сгенерировать секрет»** → **«Инструкция ?»** (или откройте подробный гайд [cf-relay/README.md](cf-relay/README.md)).
+2. Создайте бесплатный Worker прямо из браузера телефона по кнопке *Deploy to Cloudflare*, вставьте `PHONE_TOKEN` (и по желанию TURN-ключи).
+3. Вставьте URL Worker в **Tone Server** → **«Сохранить и применить»** → **«Запустить сервер»** → **«Показать QR-код (5 мин)»** → отсканируйте в **Tone Client**.
+
+**3C. MQTT + E2E *(без Tailscale, без VPS и без аккаунтов)***
+1. На **Tone Server → Настройки** выберите **Без Tailscale (MQTT + E2E)**.
+2. Поля брокера и TURN можно оставить **пустыми** (автоматически используются бесплатные EMQX и резерв HiveMQ; для звонков через строгий 4G можно указать свой TURN).
+3. Нажмите **«Сохранить и применить»** → вкладка **`Сервер`** → **«Запустить сервер»** → **«Показать QR-код (5 мин)»**.
+4. На **Tone Client → Настройки** нажмите **«Сканировать QR-код»** — готово.
+
+**3D. Свой VPS *(если нужен собственный сервер-посредник)***
+1. На вашем Linux VPS с доменом и Docker выполните пошаговую установку из [vps-relay/README.md](vps-relay/README.md) (4 команды: скачать файлы → сгенерировать токены → заполнить `.env` с подсказками → `docker compose up -d --build`).
+2. На **Tone Server → Настройки** выберите **Свой VPS**, введите `https://ваш-домен`, раскройте *«Дополнительно: токен доступа вручную»*, вставьте `PHONE_TOKEN` → **«Сохранить и применить»** → **«Запустить сервер»**.
+3. На **Tone Client → Настройки** выберите **VPS**, введите `https://ваш-домен` (или отсканируйте QR) и вставьте `BRIDGE_WEB_TOKEN` → **«Сохранить и подключить»**.
+
+#### Шаг 4 — Обновления
+- Репозиторий **`mklkn/tone`** уже встроен в **Tone Client → Настройки → Обновления** (поддерживаются `.apk` и Magisk `.zip`).
+- При включении тумблера **«Автообновление с GitHub»** приложение проверяет новые релизы **каждые 12 часов** в фоне и присылает push-уведомление. Прогресс скачивания, загрузки и установки также отображается в шторке.
+- Обновление `Tone Server` с GitHub работает во **всех 4 режимах**.
 
 ### Сборка из исходников и подпись релиза
 
@@ -128,7 +157,7 @@ keyPassword=your-key-password
 | `cf-relay/` | Cloudflare Worker + SQLite DO + Realtime TURN ([README](cf-relay/README.md)) |
 | `vps-relay/` | Headless FastAPI + WSS релей ([README](vps-relay/README.md)) |
 | `assets/icons/` | Векторные исходники иконок |
-| `docs/` | [Пример установки на Redmi Note 8 Pro](docs/EXAMPLE_REDMI_NOTE8PRO_RU.md), [спецификация VPS-протокола](docs/VPS_INTEGRATION_SPEC.md) |
+| `docs/` | [Пример установки на Redmi Note 8 Pro](docs/EXAMPLE_REDMI_NOTE8PRO_RU.md) |
 | `LICENSE` | Лицензия [MIT + Commons Clause v1.0](LICENSE) (продажа запрещена) |
 
 ---
@@ -179,17 +208,42 @@ keyPassword=your-key-password
 - **Test any phone in 10 seconds:** during a normal cellular call, use the three built-in buttons in `Tone Server` — **`Тест RX (3с)`**, **`Тест TX (2/3)`**, and **`Тест тишины (DL_Mute)`** — to confirm `VOICE_DOWNLINK` and `TYPE_TELEPHONY` routing work on your firmware.
 - *Disclaimer:* server operation on live Android 11–15 and non-MediaTek hardware has not yet been field-tested; some OEM ROMs restrict `VOICE_DOWNLINK` capture or `TYPE_TELEPHONY` playback.
 
-### Quick Start
+### Quick Start (from scratch)
 
-1. **Tone Server (server phone):**
-   - Download **`tone-server-privapp-v1.0.0.zip`** from **Releases** (see [docs/EXAMPLE_REDMI_NOTE8PRO_RU.md](docs/EXAMPLE_REDMI_NOTE8PRO_RU.md) for a Redmi Note 8 Pro flashing example).
-   - Flash in **Magisk → Modules → Install from storage** and reboot.
-   - Complete the setup wizard (verify **Magisk priv-app** is green), pick a transport mode, tap **Start Bridge** → **Show QR (5 min)**.
-2. **Tone Client (main phone):**
-   - Install **`tone-client.apk`** from **Releases** and complete the setup wizard.
-   - Go to **Settings → Scan QR** to pair in one step.
-3. **GitHub Releases auto-update:**
-   - **Settings → Updates** checks `mklkn/tone` by default (optional auto-check on launch and every 12 h). Supports `.apk` for Client and `.apk` / Magisk `.zip` for Server.
+#### Step 1 — Install `Tone Server` on the spare rooted phone (Magisk)
+1. Download **`tone-server-privapp-vX.Y.Z.zip`** from **[Releases](https://github.com/mklkn/tone/releases/latest)** *(Redmi Note 8 Pro example in Russian: [docs/EXAMPLE_REDMI_NOTE8PRO_RU.md](docs/EXAMPLE_REDMI_NOTE8PRO_RU.md))*.
+2. Open **Magisk → Modules → Install from storage**, select the `.zip`, and reboot.
+3. Open **Tone Server** and complete the setup wizard (permissions, autostart, unrestricted battery, default dialer).
+4. On the **`Server`** tab verify the green badge **“✓ Call audio: ready”**.
+
+#### Step 2 — Install `Tone Client` on your main phone (no root)
+1. Download and install **`tone-client.apk`** from **[Releases](https://github.com/mklkn/tone/releases)**.
+2. Complete the setup wizard (microphone, notifications, Bluetooth, overlays, full-screen calls, unrestricted battery).
+
+#### Step 3 — Pick & set up one transport mode
+
+**3A. Tailscale P2P *(recommended — simplest & most reliable)***
+1. Install **Tailscale** (Google Play) on **both** phones and sign into the **same** account.
+2. Turn Tailscale VPN ON on both devices and confirm each shows a `100.x.x.x` IP.
+3. On **Tone Server** (*Tailscale P2P* is default), tap **Start server** → **Show QR code (5 min)**.
+4. On **Tone Client → Settings**, tap **Scan QR** and scan the server screen.
+
+**3B. Cloudflare Workers + TURN *(no Tailscale, no PC)***
+1. Follow the phone-browser deploy steps in [cf-relay/README.md](cf-relay/README.md) (or tap **Guide ?** in Tone Server).
+2. Paste the Worker URL and `PHONE_TOKEN` into **Tone Server** → **Save & apply** → **Start server** → **Show QR code (5 min)** → scan in **Tone Client**.
+
+**3C. MQTT + E2E *(no Tailscale, no VPS, no accounts)***
+1. On **Tone Server → Settings**, choose **No Tailscale (MQTT + E2E)** (leave broker/TURN blank for public EMQX + HiveMQ fallback; optionally add your own TURN for strict 4G).
+2. Tap **Save & apply** → **`Server`** tab → **Start server** → **Show QR code (5 min)** → scan in **Tone Client**.
+
+**3D. Self-hosted VPS**
+1. Follow the 4-command Docker setup in [vps-relay/README.md](vps-relay/README.md) (download files → generate tokens → edit commented `.env` → `docker compose up -d --build`).
+2. Enter `https://your-domain` and `PHONE_TOKEN` on **Tone Server** (under *Advanced: manual access token*), then `https://your-domain` + `BRIDGE_WEB_TOKEN` on **Tone Client**.
+
+#### Step 4 — Updates
+- **`mklkn/tone`** is built into **Tone Client → Settings → Updates** (supports `.apk` and Magisk `.zip`).
+- With **Auto-check GitHub** enabled, `Tone Client` checks every **12 hours** in the background and sends a push notification when a newer version is available. Download, upload, and install progress also appear in the notification shade.
+- Updating `Tone Server` from GitHub works in **all 4 modes**.
 
 ### Building from Source & Release Signing
 
@@ -225,5 +279,5 @@ To sign release builds, create a gitignored `keystore.properties` in the repo ro
 | `cf-relay/` | Cloudflare Worker + SQLite DO + Realtime TURN ([README](cf-relay/README.md)) |
 | `vps-relay/` | Headless FastAPI + WSS relay ([README](vps-relay/README.md)) |
 | `assets/icons/` | Vector icon SVG sources |
-| `docs/` | [Redmi Note 8 Pro flashing example (RU)](docs/EXAMPLE_REDMI_NOTE8PRO_RU.md), [VPS protocol spec (RU)](docs/VPS_INTEGRATION_SPEC.md) |
+| `docs/` | [Redmi Note 8 Pro flashing example (RU)](docs/EXAMPLE_REDMI_NOTE8PRO_RU.md) |
 | `LICENSE` | [MIT + Commons Clause v1.0](LICENSE) (no commercial sale) |

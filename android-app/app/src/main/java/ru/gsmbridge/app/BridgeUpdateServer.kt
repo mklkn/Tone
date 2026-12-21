@@ -1,9 +1,11 @@
 package ru.gsmbridge.app
 
+import android.app.NotificationManager
 import android.content.Context
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.content.pm.Signature
+import androidx.core.app.NotificationCompat
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import ru.gsmbridge.shared.SharedHelpers
@@ -138,7 +140,7 @@ class BridgeUpdateServer(
                     writeJson(s, 200, """{"ok":true,"detail":"installing"}""")
                     // Delay so HTTP 200 flushes cleanly before pm install restarts this process.
                     handedOffToInstaller = true
-                    runPmInstallAsync(apkFile, delayMs = 400L, onLog = onLog)
+                    runPmInstallAsync(context, apkFile, delayMs = 400L, onLog = onLog)
                 }.onFailure {
                     runCatching { apkFile.delete() }
                     onLog("OTA err: ${it.message}")
@@ -181,13 +183,32 @@ class BridgeUpdateServer(
             write(bytes)
             flush()
         }
+        // Send a graceful TCP FIN so the client finishes reading the response body before close.
+        runCatching { sock.shutdownOutput() }
     }
 
     companion object {
         @Volatile var lastOtaStatus: String = ""
+        private const val NOTIF_OTA = 1002
         private val installing = AtomicBoolean(false)
         private const val MAX_APK_BYTES = SharedHelpers.MAX_SERVER_APK_BYTES
         private const val ALLOWED_GH_PATH_PREFIX = "/mklkn/tone/releases/download/"
+
+        private fun showOtaNotification(context: Context, text: String, progress: Int? = null, ongoing: Boolean = true) {
+            val b = NotificationCompat.Builder(context, BridgeService.CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_server)
+                .setContentTitle("Tone Server OTA")
+                .setContentText(text)
+                .setOnlyAlertOnce(true)
+                .setOngoing(ongoing)
+                .setAutoCancel(!ongoing)
+            when {
+                progress == null -> b.setProgress(0, 0, false)
+                progress < 0 -> b.setProgress(0, 0, true)
+                else -> b.setProgress(100, progress.coerceIn(0, 100), false)
+            }
+            context.getSystemService(NotificationManager::class.java).notify(NOTIF_OTA, b.build())
+        }
         private val SHA256_REGEX = Regex("^[0-9a-f]{64}$")
         private val ghHttp by lazy {
             OkHttpClient.Builder()
@@ -206,7 +227,7 @@ class BridgeUpdateServer(
             if (!"github.com".equals(uri.host, ignoreCase = true)) return false
             if (uri.rawUserInfo != null) return false
             val path = uri.rawPath.orEmpty()
-            return path.startsWith(ALLOWED_GH_PATH_PREFIX) && !path.contains("..")
+            return path.startsWith(ALLOWED_GH_PATH_PREFIX, ignoreCase = true) && !path.contains("..")
         }
 
         /** Downloads an official mklkn/tone release asset directly over HTTPS and installs it via pm install. */
@@ -245,14 +266,19 @@ class BridgeUpdateServer(
                         if (rawFile.exists()) rawFile.delete()
                         if (apkFile.exists()) apkFile.delete()
                         onLog("GitHub OTA downloading asset...")
+                        showOtaNotification(context, "Downloading update…", progress = -1)
                         val req = Request.Builder().url(url).header("User-Agent", "ToneServer-Updater").build()
                         val md = MessageDigest.getInstance("SHA-256")
                         ghHttp.newCall(req).execute().use { resp ->
                             if (!resp.isSuccessful) error("http_${resp.code}")
                             if (!resp.request.url.isHttps) error("non_https_redirect")
-                            val stream = resp.body?.byteStream() ?: error("empty_body")
-                            SharedHelpers.copyBounded(stream, rawFile, MAX_APK_BYTES, md)
+                            val body = resp.body ?: error("empty_body")
+                            SharedHelpers.copyBounded(body.byteStream(), rawFile, MAX_APK_BYTES, md, body.contentLength()) { pct ->
+                                val t = if (pct < 0) "Downloading update…" else "Downloading: $pct%"
+                                showOtaNotification(context, t, progress = pct)
+                            }
                         }
+                        showOtaNotification(context, "Verifying update…", progress = -1)
                         val dlSha = md.digest().joinToString("") { "%02x".format(it) }
                         if (cleanSha.isNotEmpty() && dlSha != cleanSha) error("sha256_mismatch")
                         val (pickedApk, _) = SharedHelpers.extractServerApkAndSha256(rawFile, apkFile, MAX_APK_BYTES)
@@ -262,10 +288,11 @@ class BridgeUpdateServer(
                         onLog("GitHub OTA verified (SHA-256 + signature OK), running pm install...")
                         handedOff = true
                         rawFile.delete()
-                        runPmInstallAsync(apkFile, delayMs = 200L, onLog = onLog, onDone = onDone)
+                        runPmInstallAsync(context, apkFile, delayMs = 200L, onLog = onLog, onDone = onDone)
                     }.onFailure { err ->
                         rawFile.delete()
                         apkFile.delete()
+                        showOtaNotification(context, "OTA failed: ${err.message ?: "error"}", progress = null, ongoing = false)
                         fail(err.message ?: "download_error")
                     }
                 } finally {
@@ -274,7 +301,8 @@ class BridgeUpdateServer(
             }.start()
         }
 
-        private fun runPmInstallAsync(apkFile: File, delayMs: Long, onLog: (String) -> Unit, onDone: (() -> Unit)? = null) {
+        private fun runPmInstallAsync(context: Context, apkFile: File, delayMs: Long, onLog: (String) -> Unit, onDone: (() -> Unit)? = null) {
+            showOtaNotification(context, "Installing update…", progress = -1)
             val safePath = apkFile.absolutePath.replace("'", "")
             val size = apkFile.length()
             Thread {
@@ -283,6 +311,7 @@ class BridgeUpdateServer(
                     val (code, out) = RootHelper.exec("cat '$safePath' | pm install -r -d -S $size", 90)
                     lastOtaStatus = "exit=$code: ${out.take(120)}"
                     onLog("OTA pm install $lastOtaStatus")
+                    showOtaNotification(context, if (code == 0) "Update installed" else "Install failed ($code)", progress = null, ongoing = false)
                     onDone?.invoke()
                 } finally {
                     runCatching { apkFile.delete() }

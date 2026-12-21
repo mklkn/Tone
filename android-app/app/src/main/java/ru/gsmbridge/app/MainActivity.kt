@@ -633,7 +633,9 @@ class MainActivity : AppCompatActivity() {
     private fun refreshStatus() {
         val running = BridgeService.isRunning
         val clientOn = BridgeService.pcOnline
-        val sims = DualSimManager(this).getActiveSubscriptions().size
+        val dsm = DualSimManager(this)
+        val sims = dsm.getActiveSubscriptions().size
+        val simSummary = dsm.formatActiveSummary()
         val capOk = ContextCompat.checkSelfPermission(this, Manifest.permission.CAPTURE_AUDIO_OUTPUT) == PackageManager.PERMISSION_GRANTED
         val routeOk = ContextCompat.checkSelfPermission(this, "android.permission.MODIFY_AUDIO_ROUTING") == PackageManager.PERMISSION_GRANTED
         val audioOk = capOk && routeOk
@@ -652,10 +654,11 @@ class MainActivity : AppCompatActivity() {
             }
         )
         tvStatusHeadline.text = getString(if (running) R.string.headline_running else R.string.headline_stopped)
-        tvStatusClient.text = getString(
+        val baseStatus = getString(
             if (clientOn) R.string.status_client_sims_on else R.string.status_client_sims_off,
             sims
         )
+        tvStatusClient.text = if (simSummary.isNotBlank()) "$baseStatus\n$simSummary" else baseStatus
         tvAudioReady.text = getString(if (audioOk) R.string.audio_ready else R.string.audio_missing_perms)
         tvAudioReady.setBackgroundColor(ContextCompat.getColor(this, if (audioOk) R.color.primary_container else R.color.danger_bg))
         tvAudioReady.setTextColor(ContextCompat.getColor(this, if (audioOk) R.color.on_primary_container else R.color.danger))

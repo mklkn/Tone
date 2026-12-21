@@ -14,6 +14,10 @@
     <color name="sim1_bg">#E0F2FE</color>
     <color name="sim2">#B45309</color>
     <color name="sim2_bg">#FEF3C7</color>
+    <color name="sim3">#0F766E</color>
+    <color name="sim3_bg">#CCFBF1</color>
+    <color name="sim4">#334155</color>
+    <color name="sim4_bg">#E2E8F0</color>
     <color name="success">#0D7E3C</color>
     <color name="on_success">#FFFFFF</color>
     <color name="danger">#DC2626</color>

@@ -29,6 +29,13 @@ internal class RowViews(
     val actionBtn: ImageButton
 )
 
+internal fun simColors(slot: Int): Pair<Int, Int> = when (slot.mod(ClientLogic.MAX_SIM_SLOTS)) {
+    1 -> R.color.sim2 to R.color.sim2_bg
+    2 -> R.color.sim3 to R.color.sim3_bg
+    3 -> R.color.sim4 to R.color.sim4_bg
+    else -> R.color.sim1 to R.color.sim1_bg
+}
+
 internal sealed class HistoryEntry {
     data class Header(val title: String) : HistoryEntry()
     data class Row(val obj: JSONObject) : HistoryEntry()
@@ -209,8 +216,9 @@ internal class HistoryAdapter(
                         else -> R.drawable.ic_call_out
                     }
                 )
-                val fg = if (isMissed) R.color.danger_text else if (slot == 1) R.color.sim2 else R.color.sim1
-                val bg = if (isMissed) R.color.danger_bg else if (slot == 1) R.color.sim2_bg else R.color.sim1_bg
+                val (simFg, simBg) = simColors(slot)
+                val fg = if (isMissed) R.color.danger_text else simFg
+                val bg = if (isMissed) R.color.danger_bg else simBg
                 v.avatarIcon.setColorFilter(ContextCompat.getColor(context, fg))
                 v.avatarBox.backgroundTintList = ContextCompat.getColorStateList(context, bg)
                 v.actionBtn.visibility = View.GONE

@@ -152,12 +152,16 @@
     <string name="upd_perm_title">Allow unknown app installs</string>
     <string name="upd_perm_msg">Enable installing apps from Tone Client before downloading the update.</string>
     <string name="upd_perm_open">Open settings</string>
-    <string name="upd_auto_toast">Tone: update %1$s available (Settings → Updates)</string>
+    <string name="upd_avail_notif_title">Update %1$s available</string>
+    <string name="upd_avail_notif_body">Tap to update: %1$s</string>
     <string name="upd_check_err">Check failed: %1$s</string>
     <string name="upd_uploading_pct">Uploading to server: %1$d%%</string>
     <string name="upd_verifying_installing">Verifying and installing on server…</string>
     <string name="upd_already_running">Update already in progress…</string>
     <string name="upd_downloading">Downloading %1$s…</string>
+    <string name="upd_downloading_pct">Downloading: %1$d%%</string>
+    <string name="upd_notif_client">Updating Tone Client</string>
+    <string name="upd_notif_server">Updating Tone Server</string>
     <string name="upd_preparing">Preparing file…</string>
     <string name="upd_installer_opened">Android installer opened for %1$s</string>
     <string name="upd_allow_unknown">Allow installs from this source and tap again</string>

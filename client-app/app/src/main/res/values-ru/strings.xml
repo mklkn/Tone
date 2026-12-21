@@ -152,12 +152,16 @@
     <string name="upd_perm_title">Установка из неизвестных источников</string>
     <string name="upd_perm_msg">Разрешите Tone Client установку приложений перед скачиванием обновления.</string>
     <string name="upd_perm_open">Открыть настройки</string>
-    <string name="upd_auto_toast">Tone: доступно обновление %1$s (см. Настройки → Обновления)</string>
+    <string name="upd_avail_notif_title">Доступно обновление %1$s</string>
+    <string name="upd_avail_notif_body">Нажмите, чтобы обновить: %1$s</string>
     <string name="upd_check_err">Ошибка проверки: %1$s</string>
     <string name="upd_uploading_pct">Загрузка на сервер: %1$d%%</string>
     <string name="upd_verifying_installing">Проверка и установка на сервере…</string>
     <string name="upd_already_running">Обновление уже выполняется…</string>
     <string name="upd_downloading">Скачивание %1$s…</string>
+    <string name="upd_downloading_pct">Скачивание: %1$d%%</string>
+    <string name="upd_notif_client">Обновление Tone Client</string>
+    <string name="upd_notif_server">Обновление Tone Server</string>
     <string name="upd_preparing">Подготовка файла…</string>
     <string name="upd_installer_opened">Открыт установщик Android для %1$s</string>
     <string name="upd_allow_unknown">Разрешите установку из этого источника и нажмите кнопку ещё раз</string>

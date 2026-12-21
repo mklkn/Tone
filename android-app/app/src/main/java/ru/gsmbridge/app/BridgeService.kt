@@ -510,6 +510,28 @@ class BridgeService : Service() {
                     })
                 }
             }
+            "sms.mark_read" -> {
+                val ids = mutableListOf<String>()
+                p.optJSONArray("ids")?.let { arr ->
+                    for (i in 0 until arr.length()) {
+                        val id = arr.optString(i).trim()
+                        if (id.isNotEmpty()) ids.add(id)
+                    }
+                }
+                val addr = p.optString("address").trim()
+                val slot = p.optInt("sim_slot", -1)
+                val upToTs = p.optLong("up_to_ts", 0L)
+                if (addr.isNotEmpty() && slot >= 0 && upToTs > 0L) {
+                    scope.launch {
+                        val extra = matchThreadSmsIds(telephony.readRecentSms(100), slot, addr, upToTs)
+                        val added = config.markSmsRead(ids + extra)
+                        if (added > 0) emitLog("Marked $added SMS as read")
+                    }
+                } else if (ids.isNotEmpty()) {
+                    val added = config.markSmsRead(ids)
+                    if (added > 0) emitLog("Marked $added SMS as read")
+                }
+            }
             "ussd.send" -> {
                 val rid = p.optString("request_id")
                 val slot = p.optInt("sim_slot", 0)
@@ -856,11 +878,34 @@ class BridgeService : Service() {
         val contactsLimit = if (isMqtt) 150 else 500
         val calls = telephony.readRecentCalls(callsLimit)
         sendPeer("sync.calls", JSONObject().put("items", calls))
+        val readIds = config.readSmsIds()
         val sms = telephony.readRecentSms(smsLimit)
+        for (i in 0 until sms.length()) {
+            val o = sms.optJSONObject(i) ?: continue
+            if (o.optString("external_id") in readIds) o.put("is_read", true)
+        }
         sendPeer("sync.sms", JSONObject().put("items", sms))
         val contacts = telephony.readContacts(contactsLimit)
         sendPeer("sync.contacts", JSONObject().put("items", contacts).put("is_partial", isMqtt))
         emitLog("WS/MQTT sync sent: calls=${calls.length()}, SMS=${sms.length()}, contacts=${contacts.length()}")
+    }
+
+    private fun matchThreadSmsIds(items: JSONArray, slot: Int, targetAddr: String, upToTs: Long): List<String> {
+        fun key(s: String): String {
+            val d = s.filter { it.isDigit() }
+            return if (d.length >= 7) d.takeLast(10) else s.trim().lowercase()
+        }
+        val want = key(targetAddr)
+        val out = mutableListOf<String>()
+        for (i in 0 until items.length()) {
+            val o = items.optJSONObject(i) ?: continue
+            if (o.optInt("sim_slot", -1) != slot) continue
+            if (o.optLong("ts", Long.MAX_VALUE) > upToTs + 60_000L) continue
+            if (key(o.optString("address")) == want) {
+                o.optString("external_id").takeIf { it.isNotBlank() }?.let { out.add(it) }
+            }
+        }
+        return out
     }
 
     private fun scheduleReconnect() {

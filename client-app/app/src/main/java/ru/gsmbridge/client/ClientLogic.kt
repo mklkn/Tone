@@ -126,6 +126,36 @@ object ClientLogic {
         }
     }
 
+    const val MAX_SIM_SLOTS = 4
+
+    /** Clamps a SIM slot index to the supported range 0..3 (SIM 1..4). */
+    fun normalizeSimSlot(slot: Int): Int = slot.coerceIn(0, MAX_SIM_SLOTS - 1)
+
+    /** Parses comma-separated active slot indices (e.g. "0,1,2") into sorted distinct valid slots. */
+    fun parseSimSlots(raw: String?): List<Int> {
+        if (raw.isNullOrBlank()) return listOf(0)
+        val slots = raw.split(',')
+            .mapNotNull { it.trim().toIntOrNull() }
+            .filter { it in 0 until MAX_SIM_SLOTS }
+            .distinct()
+            .sorted()
+        return slots.ifEmpty { listOf(0) }
+    }
+
+    /** Returns sorted distinct valid union of active SIM slots and any historical DB slots. */
+    fun mergeSimSlots(activeSlots: List<Int>, dbSlots: List<Int> = emptyList()): List<Int> {
+        val merged = (activeSlots + dbSlots)
+            .filter { it in 0 until MAX_SIM_SLOTS }
+            .distinct()
+            .sorted()
+        return merged.ifEmpty { listOf(0) }
+    }
+
+    /** Keeps currentSlot if present in availableSlots, otherwise falls back to the first available slot. */
+    fun resolveSelectedSim(currentSlot: Int, availableSlots: List<Int>): Int {
+        return if (currentSlot in availableSlots) currentSlot else (availableSlots.firstOrNull() ?: 0)
+    }
+
     const val LOW_BATTERY_THRESHOLD_PCT = 15
 
     /** True when the server battery is at or below threshold while not charging. */

@@ -427,4 +427,24 @@ class ClientLogicTest {
         assertEquals("tone-server-privapp-v1.0.0.zip", server?.name)
         assertEquals(sha, server?.sha256)
     }
+
+    @Test
+    fun simSlotHelpers_supportOneToFourSimsGapsAndRemoval() {
+        assertEquals(0, ClientLogic.normalizeSimSlot(-1))
+        assertEquals(2, ClientLogic.normalizeSimSlot(2))
+        assertEquals(3, ClientLogic.normalizeSimSlot(3))
+        assertEquals(3, ClientLogic.normalizeSimSlot(9))
+
+        assertEquals(listOf(0), ClientLogic.parseSimSlots(null))
+        assertEquals(listOf(0), ClientLogic.parseSimSlots("  "))
+        assertEquals(listOf(1), ClientLogic.parseSimSlots("1"))
+        assertEquals(listOf(0, 1, 2, 3), ClientLogic.parseSimSlots("3, 1, 0, 2, 1, 7, -1"))
+
+        assertEquals(listOf(0, 1, 2), ClientLogic.mergeSimSlots(listOf(0, 1), listOf(2, 5)))
+        assertEquals(listOf(0), ClientLogic.mergeSimSlots(emptyList(), emptyList()))
+
+        assertEquals(2, ClientLogic.resolveSelectedSim(2, listOf(0, 1, 2, 3)))
+        assertEquals(1, ClientLogic.resolveSelectedSim(0, listOf(1, 3)))
+        assertEquals(0, ClientLogic.resolveSelectedSim(3, listOf(0, 1)))
+    }
 }

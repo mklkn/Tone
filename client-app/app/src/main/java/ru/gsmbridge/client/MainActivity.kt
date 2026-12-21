@@ -12,6 +12,7 @@ import android.os.Handler
 import android.os.Looper
 import android.text.Editable
 import android.text.InputType
+import android.text.TextUtils
 import android.text.TextWatcher
 import android.view.HapticFeedbackConstants
 import android.view.View
@@ -61,6 +62,10 @@ class MainActivity : AppCompatActivity() {
     private var smsSimSlot = 0
     private var historyFilterSim: Int? = null
     private var historyMissedOnly = false
+    private var lastDefaultSimUiKey = ""
+    private var lastDialSimUiKey = ""
+    private var lastSmsTabsUiKey = ""
+    private var updatingDefaultSimUi = false
     private val fmt = SimpleDateFormat("dd.MM HH:mm", Locale.getDefault())
     private val routingModes = listOf("pc_only_silent", "phone_and_pc", "reject_if_pc_offline")
     private val routingLabels by lazy {
@@ -113,8 +118,8 @@ class MainActivity : AppCompatActivity() {
         db = ClientDb(this)
         prefs = ClientPrefs(this)
         updateController = ClientUpdateController(this, prefs)
-        dialSimSlot = IntBox(prefs.defaultSimSlot)
-        smsSimSlot = prefs.defaultSimSlot
+        dialSimSlot = IntBox(ClientLogic.resolveSelectedSim(prefs.defaultSimSlot, prefs.activeSimSlots))
+        smsSimSlot = dialSimSlot.v
 
         if (!prefs.setupCompleted) {
             startActivity(Intent(this, SetupActivity::class.java))
@@ -171,7 +176,11 @@ class MainActivity : AppCompatActivity() {
             if (prefs.clientEnabled && ClientService.instance == null) {
                 ContextCompat.startForegroundService(this, Intent(this, ClientService::class.java))
             }
-            bottomNav.selectedItemId = if (intent.getStringExtra("open_tab") == "history") R.id.nav_history else R.id.nav_call
+            bottomNav.selectedItemId = when (intent.getStringExtra("open_tab")) {
+                "history" -> R.id.nav_history
+                "settings" -> R.id.nav_settings
+                else -> R.id.nav_call
+            }
         } else {
             bottomNav.selectedItemId = R.id.nav_settings
         }
@@ -188,9 +197,12 @@ class MainActivity : AppCompatActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (intent.getStringExtra("open_tab") == "history") {
-            bottomNav.selectedItemId = R.id.nav_history
-            refreshHistory()
+        when (intent.getStringExtra("open_tab")) {
+            "history" -> {
+                bottomNav.selectedItemId = R.id.nav_history
+                refreshHistory()
+            }
+            "settings" -> bottomNav.selectedItemId = R.id.nav_settings
         }
     }
 
@@ -269,8 +281,6 @@ class MainActivity : AppCompatActivity() {
             }
             setOnLongClickListener { et.setText(""); true }
         }
-        findViewById<MaterialButton>(R.id.btnDialSim0).setOnClickListener { dialSimSlot.v = 0; refreshSimButtons() }
-        findViewById<MaterialButton>(R.id.btnDialSim1).setOnClickListener { dialSimSlot.v = 1; refreshSimButtons() }
         findViewById<MaterialButton>(R.id.btnDial).setOnClickListener {
             val num = ClientLogic.normalizeDialNumber(et.text.toString())
             if (num.isNotEmpty()) {
@@ -306,8 +316,6 @@ class MainActivity : AppCompatActivity() {
             layoutManager = LinearLayoutManager(this@MainActivity)
             adapter = smsAdapter
         }
-        findViewById<MaterialButton>(R.id.btnSmsTabSim0).setOnClickListener { smsSimSlot = 0; refreshSmsThreads() }
-        findViewById<MaterialButton>(R.id.btnSmsTabSim1).setOnClickListener { smsSimSlot = 1; refreshSmsThreads() }
         findViewById<FloatingActionButton>(R.id.fabNewSms).setOnClickListener { showNewSmsDialog() }
     }
 
@@ -320,7 +328,7 @@ class MainActivity : AppCompatActivity() {
             row.meta.text = ""
             row.avatar.text = name.firstOrNull { it.isLetterOrDigit() }?.uppercase() ?: "?"
             row.actionBtn.visibility = View.VISIBLE
-            row.actionBtn.setOnClickListener { openSmsThread(prefs.defaultSimSlot, num) }
+            row.actionBtn.setOnClickListener { openSmsThread(ClientLogic.resolveSelectedSim(prefs.defaultSimSlot, prefs.activeSimSlots), num) }
             row.root.setOnClickListener {
                 findViewById<EditText>(R.id.etDialNumber).setText(num)
                 bottomNav.selectedItemId = R.id.nav_call
@@ -351,7 +359,7 @@ class MainActivity : AppCompatActivity() {
                 val remote = item.optString("remote_number")
                 val slot = item.optInt("sim_slot", 0)
                 findViewById<EditText>(R.id.etDialNumber).setText(remote)
-                dialSimSlot.v = slot
+                dialSimSlot.v = ClientLogic.resolveSelectedSim(slot, prefs.activeSimSlots)
                 refreshSimButtons()
                 bottomNav.selectedItemId = R.id.nav_call
             },
@@ -361,15 +369,12 @@ class MainActivity : AppCompatActivity() {
             layoutManager = LinearLayoutManager(this@MainActivity)
             adapter = historyAdapter
         }
-        findViewById<MaterialButton>(R.id.fltAll).setOnClickListener { historyFilterSim = null; historyMissedOnly = false; refreshHistory() }
-        findViewById<MaterialButton>(R.id.fltSim0).setOnClickListener { historyFilterSim = 0; historyMissedOnly = false; refreshHistory() }
-        findViewById<MaterialButton>(R.id.fltSim1).setOnClickListener { historyFilterSim = 1; historyMissedOnly = false; refreshHistory() }
-        findViewById<MaterialButton>(R.id.fltMissed).setOnClickListener { historyFilterSim = null; historyMissedOnly = true; refreshHistory() }
     }
 
     private fun showHistoryActions(item: JSONObject) {
         val remote = item.optString("remote_number")
-        val slot = item.optInt("sim_slot", 0)
+        val rawSlot = item.optInt("sim_slot", 0)
+        val slot = ClientLogic.resolveSelectedSim(rawSlot, prefs.activeSimSlots)
         val callId = item.optString("call_id")
         val actions = arrayOf(
             getString(R.string.history_action_call, slot + 1),
@@ -528,7 +533,7 @@ class MainActivity : AppCompatActivity() {
             }
             loadConnFields()
         }
-        findViewById<RadioButton>(if (prefs.defaultSimSlot == 1) R.id.rbDefaultSim1 else R.id.rbDefaultSim0).isChecked = true
+        refreshDefaultSimOptions()
 
         findViewById<MaterialButton>(R.id.btnConnect).setOnClickListener {
             val addr = etAddr.text.toString().trim()
@@ -573,11 +578,13 @@ class MainActivity : AppCompatActivity() {
             bottomNav.selectedItemId = R.id.nav_call
         }
 
-        rgDefault.setOnCheckedChangeListener { _, checkedId ->
-            prefs.defaultSimSlot = if (checkedId == R.id.rbDefaultSim1) 1 else 0
-            dialSimSlot.v = prefs.defaultSimSlot
+        rgDefault.setOnCheckedChangeListener { group, checkedId ->
+            if (updatingDefaultSimUi) return@setOnCheckedChangeListener
+            val slot = group.findViewById<RadioButton>(checkedId)?.tag as? Int ?: return@setOnCheckedChangeListener
+            prefs.defaultSimSlot = slot
+            dialSimSlot.v = slot
             refreshSimButtons()
-            Toast.makeText(this, getString(R.string.toast_default_sim, prefs.defaultSimSlot + 1), Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, getString(R.string.toast_default_sim, slot + 1), Toast.LENGTH_SHORT).show()
         }
 
         val spMode = findViewById<Spinner>(R.id.spRoutingMode)
@@ -705,41 +712,140 @@ class MainActivity : AppCompatActivity() {
         val bat = if (enabled && t != null) " · ${t.optInt("battery_pct")}%${if (t.optBoolean("is_charging")) " ⚡" else ""}" else ""
         val wifi = if (enabled && t != null && t.optBoolean("wifi_connected")) " · Wi-Fi" else ""
         findViewById<TextView>(R.id.tvHeaderStatus).text = "$status$bat$wifi"
-        findViewById<TextView>(R.id.tvHeaderSims).text = "${prefs.formatSimShort(0)}  |  ${prefs.formatSimShort(1)}"
+        findViewById<TextView>(R.id.tvHeaderSims).text = prefs.activeSimSlots.joinToString("  |  ") { prefs.formatSimShort(it) }
+    }
+
+    private fun makeSimPill(label: String, active: Boolean, fgRes: Int, bgRes: Int, minHeightDp: Int = 48): MaterialButton {
+        val d = resources.displayMetrics.density
+        return MaterialButton(this).apply {
+            text = label
+            textSize = 12f
+            isAllCaps = false
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            minWidth = 0
+            minimumWidth = 0
+            minHeight = (minHeightDp * d).toInt()
+            minimumHeight = minHeight
+            insetTop = 0
+            insetBottom = 0
+            elevation = 0f
+            stateListAnimator = null
+            cornerRadius = (24 * d).toInt()
+            setPadding((10 * d).toInt(), 0, (10 * d).toInt(), 0)
+            backgroundTintList = ContextCompat.getColorStateList(this@MainActivity, if (active) bgRes else R.color.surface)
+            setTextColor(ContextCompat.getColor(this@MainActivity, if (active) fgRes else R.color.on_surface_muted))
+        }
+    }
+
+    private fun renderSimGrid(
+        container: LinearLayout,
+        slots: List<Int>,
+        selectedSlot: Int,
+        labelFor: (Int) -> String,
+        onClick: (Int) -> Unit
+    ) {
+        val d = resources.displayMetrics.density
+        val gap = (6 * d).toInt()
+        container.removeAllViews()
+        val rows = slots.chunked(2)
+        rows.forEachIndexed { rowIdx, rowSlots ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { if (rowIdx > 0) topMargin = gap }
+            }
+            rowSlots.forEachIndexed { colIdx, slot ->
+                val (fg, bg) = simColors(slot)
+                val btn = makeSimPill(labelFor(slot), active = slot == selectedSlot, fgRes = fg, bgRes = bg).apply {
+                    layoutParams = LinearLayout.LayoutParams(0, (48 * d).toInt(), 1f).apply {
+                        if (colIdx > 0) marginStart = gap
+                    }
+                    setOnClickListener { onClick(slot) }
+                }
+                row.addView(btn)
+            }
+            container.addView(row)
+        }
+    }
+
+    private fun refreshDefaultSimOptions() {
+        val rg = findViewById<RadioGroup>(R.id.rgDefaultSim)
+        val slots = prefs.activeSimSlots
+        val selected = ClientLogic.resolveSelectedSim(prefs.defaultSimSlot, slots)
+        val key = slots.joinToString(",") { "$it:${prefs.simCarrier(it)}" } + "#$selected"
+        if (key == lastDefaultSimUiKey && rg.childCount == slots.size) return
+        lastDefaultSimUiKey = key
+        updatingDefaultSimUi = true
+        rg.removeAllViews()
+        val d = resources.displayMetrics.density
+        var checkId = View.NO_ID
+        for (slot in slots) {
+            val rb = RadioButton(this).apply {
+                id = View.generateViewId()
+                tag = slot
+                text = prefs.formatSimEndpoint(slot)
+                minHeight = (48 * d).toInt()
+                setTextColor(ContextCompat.getColor(this@MainActivity, R.color.on_surface))
+                layoutParams = RadioGroup.LayoutParams(
+                    RadioGroup.LayoutParams.MATCH_PARENT,
+                    RadioGroup.LayoutParams.WRAP_CONTENT
+                )
+            }
+            rg.addView(rb)
+            if (slot == selected) checkId = rb.id
+        }
+        if (checkId != View.NO_ID) rg.check(checkId)
+        updatingDefaultSimUi = false
     }
 
     private fun refreshSimButtons() {
-        val b0 = findViewById<MaterialButton>(R.id.btnDialSim0)
-        val b1 = findViewById<MaterialButton>(R.id.btnDialSim1)
-        b0.text = prefs.formatSimShort(0)
-        b1.text = prefs.formatSimShort(1)
-        styleSimPill(b0, active = dialSimSlot.v == 0, simSlot = 0)
-        styleSimPill(b1, active = dialSimSlot.v == 1, simSlot = 1)
-    }
-
-    private fun styleSimPill(btn: MaterialButton, active: Boolean, simSlot: Int) {
-        val bg = if (active) (if (simSlot == 1) R.color.sim2_bg else R.color.sim1_bg) else R.color.surface
-        val fg = if (active) (if (simSlot == 1) R.color.sim2 else R.color.sim1) else R.color.on_surface_muted
-        btn.backgroundTintList = ContextCompat.getColorStateList(this, bg)
-        btn.setTextColor(ContextCompat.getColor(this, fg))
+        val slots = prefs.activeSimSlots
+        dialSimSlot.v = ClientLogic.resolveSelectedSim(dialSimSlot.v, slots)
+        val key = slots.joinToString(",") { "$it:${prefs.simCarrier(it)}" } + "#${dialSimSlot.v}"
+        if (key != lastDialSimUiKey) {
+            lastDialSimUiKey = key
+            renderSimGrid(
+                container = findViewById(R.id.llDialSims),
+                slots = slots,
+                selectedSlot = dialSimSlot.v,
+                labelFor = { prefs.formatSimShort(it) },
+                onClick = { slot -> dialSimSlot.v = slot; refreshSimButtons() }
+            )
+        }
+        refreshDefaultSimOptions()
     }
 
     private fun refreshSmsThreads() {
-        val slot = smsSimSlot
+        val requestedSlot = smsSimSlot
+        val activeSlots = prefs.activeSimSlots
         dbExec.execute {
-            val u0 = db.countUnreadSms(0)
-            val u1 = db.countUnreadSms(1)
-            val items = db.listSmsThreads(slot)
-            val totalUnread = u0 + u1
+            val slots = ClientLogic.mergeSimSlots(activeSlots, db.listSmsSimSlots())
+            val unreadBySlot = db.countUnreadSmsBySlot()
+            val effSlot = ClientLogic.resolveSelectedSim(requestedSlot, slots)
+            val items = db.listSmsThreads(effSlot)
+            val totalUnread = unreadBySlot.values.sum()
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
-                val t0 = findViewById<MaterialButton>(R.id.btnSmsTabSim0)
-                val t1 = findViewById<MaterialButton>(R.id.btnSmsTabSim1)
-                t0.text = if (u0 > 0) "SIM 1 ($u0)" else "SIM 1"
-                t1.text = if (u1 > 0) "SIM 2 ($u1)" else "SIM 2"
-                styleSimPill(t0, active = smsSimSlot == 0, simSlot = 0)
-                styleSimPill(t1, active = smsSimSlot == 1, simSlot = 1)
-                if (slot == smsSimSlot) {
+                if (requestedSlot !in slots) smsSimSlot = effSlot
+                val shownSlot = ClientLogic.resolveSelectedSim(smsSimSlot, slots)
+                val tabsKey = slots.joinToString(",") { "$it:${unreadBySlot[it] ?: 0}" } + "#$shownSlot"
+                if (tabsKey != lastSmsTabsUiKey) {
+                    lastSmsTabsUiKey = tabsKey
+                    renderSimGrid(
+                        container = findViewById(R.id.llSmsSimTabs),
+                        slots = slots,
+                        selectedSlot = shownSlot,
+                        labelFor = { s ->
+                            val u = unreadBySlot[s] ?: 0
+                            if (u > 0) "SIM ${s + 1} ($u)" else "SIM ${s + 1}"
+                        },
+                        onClick = { s -> smsSimSlot = s; refreshSmsThreads() }
+                    )
+                }
+                if (effSlot == shownSlot) {
                     findViewById<View>(R.id.rvSmsThreads).visibility = if (items.isEmpty()) View.GONE else View.VISIBLE
                     findViewById<TextView>(R.id.tvSmsEmpty).visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
                     smsAdapter.update(items)
@@ -776,22 +882,53 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshHistory() {
-        val styleFlt = { id: Int, active: Boolean ->
-            val b = findViewById<MaterialButton>(id)
-            b.backgroundTintList = ContextCompat.getColorStateList(this, if (active) R.color.primary_container else R.color.surface)
-            b.setTextColor(ContextCompat.getColor(this, if (active) R.color.on_primary_container else R.color.on_surface_muted))
-        }
-        val fltSim = historyFilterSim
+        val reqSim = historyFilterSim
         val fltMissed = historyMissedOnly
-        styleFlt(R.id.fltAll, fltSim == null && !fltMissed)
-        styleFlt(R.id.fltSim0, fltSim == 0)
-        styleFlt(R.id.fltSim1, fltSim == 1)
-        styleFlt(R.id.fltMissed, fltMissed)
+        val activeSlots = prefs.activeSimSlots
         dbExec.execute {
-            val rows = db.listCallsFiltered(fltSim, fltMissed)
+            val slots = ClientLogic.mergeSimSlots(activeSlots, db.listCallSimSlots())
+            val effSim = reqSim?.takeIf { it in slots }
+            val rows = db.listCallsFiltered(effSim, fltMissed)
             runOnUiThread {
-                if (!isFinishing && !isDestroyed) historyAdapter.updateWithHeaders(rows)
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (reqSim != null && reqSim !in slots) historyFilterSim = null
+                renderHistoryFilters(slots, historyFilterSim, historyMissedOnly)
+                if (effSim == historyFilterSim && fltMissed == historyMissedOnly) {
+                    historyAdapter.updateWithHeaders(rows)
+                }
             }
+        }
+    }
+
+    private fun renderHistoryFilters(slots: List<Int>, activeSim: Int?, missedOnly: Boolean) {
+        val container = findViewById<LinearLayout>(R.id.llHistoryFilters)
+        val d = resources.displayMetrics.density
+        val gap = (6 * d).toInt()
+        container.removeAllViews()
+        val addChip = { label: String, active: Boolean, fgRes: Int, bgRes: Int, isLast: Boolean, onClick: () -> Unit ->
+            val btn = makeSimPill(label, active = active, fgRes = fgRes, bgRes = bgRes).apply {
+                val useWeight = slots.size <= 2
+                layoutParams = LinearLayout.LayoutParams(
+                    if (useWeight) 0 else LinearLayout.LayoutParams.WRAP_CONTENT,
+                    (48 * d).toInt(),
+                    if (useWeight) 1f else 0f
+                ).apply { if (!isLast) marginEnd = gap }
+                setPadding((12 * d).toInt(), 0, (12 * d).toInt(), 0)
+                setOnClickListener { onClick() }
+            }
+            container.addView(btn)
+        }
+        addChip(getString(R.string.filter_all), activeSim == null && !missedOnly, R.color.on_primary_container, R.color.primary_container, false) {
+            historyFilterSim = null; historyMissedOnly = false; refreshHistory()
+        }
+        for (slot in slots) {
+            val (fg, bg) = simColors(slot)
+            addChip("SIM ${slot + 1}", activeSim == slot, fg, bg, false) {
+                historyFilterSim = slot; historyMissedOnly = false; refreshHistory()
+            }
+        }
+        addChip(getString(R.string.filter_missed), missedOnly, R.color.on_primary_container, R.color.primary_container, true) {
+            historyFilterSim = null; historyMissedOnly = true; refreshHistory()
         }
     }
 
@@ -857,11 +994,12 @@ class MainActivity : AppCompatActivity() {
             .setItems(actions) { _, which ->
                 when (which) {
                     0 -> {
-                        if (!ClientService.connected || !ClientService.phoneOnline || ClientService.instance?.dial(num, prefs.defaultSimSlot) != true) {
+                        val slot = ClientLogic.resolveSelectedSim(prefs.defaultSimSlot, prefs.activeSimSlots)
+                        if (!ClientService.connected || !ClientService.phoneOnline || ClientService.instance?.dial(num, slot) != true) {
                             Toast.makeText(this, getString(R.string.toast_server_offline), Toast.LENGTH_SHORT).show()
                         }
                     }
-                    1 -> openSmsThread(prefs.defaultSimSlot, num)
+                    1 -> openSmsThread(ClientLogic.resolveSelectedSim(prefs.defaultSimSlot, prefs.activeSimSlots), num)
                     2 -> {
                         AlertDialog.Builder(this)
                             .setTitle(getString(R.string.contact_delete_title))

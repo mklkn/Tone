@@ -25,23 +25,38 @@ class DualSimManager(private val context: Context) {
     }
 
     fun getSlotForSubscriptionId(subId: Int): Int {
-        return getActiveSubscriptions().firstOrNull { it.subscriptionId == subId }?.simSlotIndex ?: 0
+        val subs = getActiveSubscriptions()
+        return subs.firstOrNull { it.subscriptionId == subId }?.simSlotIndex
+            ?: subs.minOfOrNull { it.simSlotIndex }
+            ?: 0
     }
 
     fun getCarrierNameForSlot(slot: Int): String? {
         return getActiveSubscriptions().firstOrNull { it.simSlotIndex == slot }?.carrierName?.toString()
     }
 
+    /** Formats active SIMs for the server dashboard, e.g. "SIM 1 (MTS) · SIM 2 (MegaFon)". */
+    fun formatActiveSummary(): String {
+        return getActiveSubscriptions()
+            .sortedBy { it.simSlotIndex }
+            .joinToString(" · ") { sub ->
+                val carrier = sub.carrierName?.toString()?.trim().orEmpty()
+                if (carrier.isNotEmpty()) "SIM ${sub.simSlotIndex + 1} ($carrier)" else "SIM ${sub.simSlotIndex + 1}"
+            }
+    }
+
     @SuppressLint("MissingPermission")
     fun getPhoneAccountHandleForSlot(slot: Int): PhoneAccountHandle? {
         val telecom = context.getSystemService(Context.TELECOM_SERVICE) as TelecomManager
-        val subId = getSubscriptionIdForSlot(slot) ?: return null
+        val subs = getActiveSubscriptions().sortedBy { it.simSlotIndex }
+        if (subs.none { it.simSlotIndex == slot }) return null
+        val triples = subs.map { Triple(it.simSlotIndex, it.subscriptionId, it.iccId ?: "") }
         val allHandles = runCatching { telecom.callCapablePhoneAccounts }.getOrDefault(emptyList())
         val simHandles = allHandles.filter { it.componentName?.packageName == "com.android.phone" }.ifEmpty { allHandles }
-        return simHandles.firstOrNull { h ->
-            val id = h.id ?: ""
-            id == subId.toString() || id.contains("sub=$subId")
-        } ?: simHandles.getOrNull(slot)
+        simHandles.firstOrNull { h -> resolveSubMatch(h.id ?: "", triples) == slot }?.let { return it }
+        return if (simHandles.size == subs.size) {
+            simHandles.getOrNull(subs.indexOfFirst { it.simSlotIndex == slot })
+        } else null
     }
 
     @SuppressLint("MissingPermission")
@@ -56,19 +71,32 @@ class DualSimManager(private val context: Context) {
     }
 
     companion object {
-        /** Pure helper: each triple is (simSlotIndex, subscriptionId, iccId). */
-        internal fun matchSlotIndex(accountId: String, subs: List<Triple<Int, Int, String>>): Int {
-            if (accountId.isBlank()) return 0
-            val lower = accountId.lowercase()
+        /** Returns matching simSlotIndex or null when accountId does not uniquely match a subscription. */
+        private fun resolveSubMatch(accountId: String, subs: List<Triple<Int, Int, String>>): Int? {
+            if (accountId.isBlank()) return null
+            val lower = accountId.lowercase().trimEnd('f')
             for ((slot, subId, rawIcc) in subs) {
                 val subIdStr = subId.toString()
-                val icc = rawIcc.lowercase()
-                if (accountId == subIdStr || accountId.contains("sub=$subIdStr") || (icc.length >= 6 && lower.contains(icc.take(12)))) {
+                val icc = rawIcc.lowercase().trimEnd('f')
+                if (accountId == subIdStr || accountId.contains("sub=$subIdStr") || (icc.length >= 6 && lower.contains(icc))) {
                     return slot
                 }
             }
-            val parsed = accountId.toIntOrNull() ?: return 0
-            return subs.firstOrNull { it.second == parsed }?.first ?: 0
+            val parsed = accountId.toIntOrNull()
+            if (parsed != null) {
+                subs.firstOrNull { it.second == parsed }?.let { return it.first }
+            }
+            // Fall back to 12-char ICCID prefix only if it uniquely identifies one SIM (same-carrier SIMs share prefixes)
+            val prefixHits = subs.filter { (_, _, rawIcc) ->
+                val icc = rawIcc.lowercase().trimEnd('f')
+                icc.length >= 12 && lower.contains(icc.take(12))
+            }
+            return if (prefixHits.size == 1) prefixHits[0].first else null
+        }
+
+        /** Pure helper: each triple is (simSlotIndex, subscriptionId, iccId). */
+        internal fun matchSlotIndex(accountId: String, subs: List<Triple<Int, Int, String>>): Int {
+            return resolveSubMatch(accountId, subs) ?: subs.minOfOrNull { it.first } ?: 0
         }
     }
 

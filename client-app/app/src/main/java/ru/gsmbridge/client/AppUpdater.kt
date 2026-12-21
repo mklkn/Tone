@@ -1,9 +1,12 @@
 package ru.gsmbridge.client
 
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
+import androidx.core.app.NotificationCompat
 import androidx.core.content.FileProvider
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -18,6 +21,7 @@ import java.net.InetAddress
 import java.net.URI
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class ReleaseInfo(
     val tag: String,
@@ -25,11 +29,98 @@ data class ReleaseInfo(
     val serverAsset: ClientLogic.ReleaseAsset?
 )
 
+data class UpdateTargets(
+    val clientNew: Boolean,
+    val serverNew: Boolean
+)
+
 /** Public GitHub Releases checker/downloader for Tone Client and Tone Server APKs. */
 object AppUpdater {
     const val DEFAULT_GITHUB_REPO = "mklkn/tone"
     const val AUTO_CHECK_INTERVAL_MS = 12 * 3600_000L
+    const val NOTIF_UPDATE = 2006
+    const val NOTIF_UPDATE_AVAILABLE = 2007
     const val MAX_SERVER_APK_BYTES = SharedHelpers.MAX_SERVER_APK_BYTES
+    val checkInFlight = AtomicBoolean(false)
+
+    fun isP2pOtaReady(prefs: ClientPrefs): Boolean =
+        prefs.connectionMode == "p2p" && ClientLogic.buildBridgeUpdateUrl(prefs.redmiAddr) != null && prefs.token.isNotBlank()
+
+    fun evaluateTargets(info: ReleaseInfo, clientVer: String, serverVer: String?): UpdateTargets = UpdateTargets(
+        clientNew = info.clientAsset != null && ClientLogic.isNewerVersion(info.tag, clientVer),
+        serverNew = ClientLogic.isServerUpdateAvailable(info.serverAsset != null, info.tag, serverVer)
+    )
+
+    /** Posts or updates the silent update progress notification on the client phone. */
+    fun showUpdateNotification(
+        context: Context,
+        title: String,
+        text: String,
+        progress: Int? = null,
+        ongoing: Boolean = true
+    ) {
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pi = PendingIntent.getActivity(
+            context,
+            NOTIF_UPDATE,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val b = NotificationCompat.Builder(context, ClientService.CHANNEL_SERVICE)
+            .setSmallIcon(R.drawable.ic_notif_client)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setContentIntent(pi)
+            .setOnlyAlertOnce(true)
+            .setOngoing(ongoing)
+            .setAutoCancel(!ongoing)
+        when {
+            progress == null -> b.setProgress(0, 0, false)
+            progress < 0 -> b.setProgress(0, 0, true)
+            else -> b.setProgress(100, progress.coerceIn(0, 100), false)
+        }
+        context.getSystemService(NotificationManager::class.java).notify(NOTIF_UPDATE, b.build())
+    }
+
+    /** Sends a high-priority push notification once per release/target combination when a newer version is found. */
+    fun notifyUpdateAvailableIfNew(
+        context: Context,
+        prefs: ClientPrefs,
+        tag: String,
+        clientNew: Boolean,
+        serverNew: Boolean
+    ) {
+        if (!clientNew && !serverNew) return
+        val key = "$tag:$clientNew:$serverNew"
+        if (prefs.lastNotifiedUpdateKey == key) return
+        prefs.lastNotifiedUpdateKey = key
+        val targets = listOfNotNull(
+            if (clientNew) "Tone Client" else null,
+            if (serverNew) "Tone Server" else null
+        ).joinToString(" + ")
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra("open_tab", "settings")
+        }
+        val pi = PendingIntent.getActivity(
+            context,
+            NOTIF_UPDATE + 1,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val n = NotificationCompat.Builder(context, ClientService.CHANNEL_ALERTS)
+            .setSmallIcon(R.drawable.ic_notif_client)
+            .setContentTitle(context.getString(R.string.upd_avail_notif_title, tag))
+            .setContentText(context.getString(R.string.upd_avail_notif_body, targets))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setContentIntent(pi)
+            .setAutoCancel(true)
+            .build()
+        context.getSystemService(NotificationManager::class.java).notify(NOTIF_UPDATE_AVAILABLE, n)
+    }
 
     /** Accepts either a Tone Server APK or a Magisk ZIP; returns (apkFileToUpload, sha256Hex). */
     fun extractServerApkAndSha256(
@@ -42,8 +133,10 @@ object AppUpdater {
         input: java.io.InputStream,
         outFile: File,
         maxBytes: Long,
-        digest: MessageDigest? = null
-    ): Long = SharedHelpers.copyBounded(input, outFile, maxBytes, digest)
+        digest: MessageDigest? = null,
+        totalBytes: Long = -1L,
+        onProgress: ((percent: Int) -> Unit)? = null
+    ): Long = SharedHelpers.copyBounded(input, outFile, maxBytes, digest, totalBytes, onProgress)
 
     private val apiHttp = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -60,6 +153,7 @@ object AppUpdater {
 
     private val pushHttp by lazy {
         dlHttp.newBuilder()
+            .connectionPool(okhttp3.ConnectionPool(0, 1, TimeUnit.SECONDS))
             .followRedirects(false)
             .followSslRedirects(false)
             .build()
@@ -123,7 +217,12 @@ object AppUpdater {
         )
     }
 
-    fun downloadAndVerify(context: Context, asset: ClientLogic.ReleaseAsset, fileName: String): Pair<File, String> {
+    fun downloadAndVerify(
+        context: Context,
+        asset: ClientLogic.ReleaseAsset,
+        fileName: String,
+        onProgress: ((percent: Int) -> Unit)? = null
+    ): Pair<File, String> {
         if (!asset.downloadUrl.startsWith("https://", ignoreCase = true)) {
             error("Update downloads are allowed over HTTPS only")
         }
@@ -135,23 +234,37 @@ object AppUpdater {
             .header("User-Agent", "ToneClient-Updater")
             .build()
         try {
-            val md = MessageDigest.getInstance("SHA-256")
-            dlHttp.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) error("Download HTTP ${resp.code}")
-                if (!resp.request.url.isHttps) error("Update downloads are allowed over HTTPS only")
-                val stream = resp.body?.byteStream() ?: error("Empty download response")
-                copyBounded(stream, tmp, MAX_SERVER_APK_BYTES, md)
+            var lastIo: java.io.IOException? = null
+            var sha256: String? = null
+            for (attempt in 1..2) {
+                try {
+                    if (tmp.exists()) tmp.delete()
+                    val md = MessageDigest.getInstance("SHA-256")
+                    dlHttp.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) error("Download HTTP ${resp.code}")
+                        if (!resp.request.url.isHttps) error("Update downloads are allowed over HTTPS only")
+                        val body = resp.body ?: error("Empty download response")
+                        copyBounded(body.byteStream(), tmp, MAX_SERVER_APK_BYTES, md, body.contentLength(), onProgress)
+                    }
+                    sha256 = md.digest().joinToString("") { "%02x".format(it) }
+                    lastIo = null
+                    break
+                } catch (io: java.io.IOException) {
+                    lastIo = io
+                    runCatching { tmp.delete() }
+                    if (attempt == 2) throw io
+                }
             }
-            val sha256 = md.digest().joinToString("") { "%02x".format(it) }
-            if (!asset.sha256.isNullOrBlank() && !sha256.equals(asset.sha256, ignoreCase = true)) {
-                error("SHA-256 mismatch (expected ${asset.sha256.take(12)}…, got ${sha256.take(12)}…)")
+            val actualSha = sha256 ?: throw (lastIo ?: java.io.IOException("Download failed"))
+            if (!asset.sha256.isNullOrBlank() && !actualSha.equals(asset.sha256, ignoreCase = true)) {
+                error("SHA-256 mismatch (expected ${asset.sha256.take(12)}…, got ${actualSha.take(12)}…)")
             }
             if (outFile.exists()) outFile.delete()
             if (!tmp.renameTo(outFile)) {
                 tmp.copyTo(outFile, overwrite = true)
                 tmp.delete()
             }
-            return outFile to sha256
+            return outFile to actualSha
         } catch (t: Throwable) {
             runCatching { tmp.delete() }
             throw t
@@ -225,11 +338,13 @@ object AppUpdater {
                         }
                         n = input.read(buf)
                     }
+                    sink.flush()
                 }
             }
         }
         val req = Request.Builder()
             .url(pinnedUrl)
+            .header("Connection", "close")
             .header("Authorization", "Bearer $token")
             .header("X-Apk-Sha256", sha256)
             .post(reqBody)

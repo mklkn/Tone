@@ -60,16 +60,20 @@ class ClientPrefs(context: Context) {
         set(v) = prefs.edit().putString("vps_token", v.trim()).apply()
 
     var defaultSimSlot: Int
-        get() = prefs.getInt("default_sim_slot", 0).coerceIn(0, 1)
-        set(v) = prefs.edit().putInt("default_sim_slot", v.coerceIn(0, 1)).apply()
+        get() = ClientLogic.normalizeSimSlot(prefs.getInt("default_sim_slot", 0))
+        set(v) = prefs.edit().putInt("default_sim_slot", ClientLogic.normalizeSimSlot(v)).apply()
 
-    var sim0Carrier: String
-        get() = prefs.getString("sim0_carrier", "") ?: ""
-        set(v) = prefs.edit().putString("sim0_carrier", v).apply()
-
-    var sim1Carrier: String
-        get() = prefs.getString("sim1_carrier", "") ?: ""
-        set(v) = prefs.edit().putString("sim1_carrier", v).apply()
+    var activeSimSlots: List<Int>
+        get() {
+            val raw = prefs.getString("active_sim_slots", null)
+            if (raw != null) return ClientLogic.parseSimSlots(raw)
+            // Backward compatibility for existing dual-SIM installs prior to active_sim_slots
+            return if (simCarrier(1).isNotBlank()) listOf(0, 1) else listOf(0)
+        }
+        set(v) {
+            val clean = ClientLogic.mergeSimSlots(v)
+            prefs.edit().putString("active_sim_slots", clean.joinToString(",")).apply()
+        }
 
     var routingMode: String
         get() = prefs.getString("routing_mode", "pc_only_silent") ?: "pc_only_silent"
@@ -105,6 +109,10 @@ class ClientPrefs(context: Context) {
         get() = prefs.getLong("last_update_check_ms", 0L)
         set(v) = prefs.edit().putLong("last_update_check_ms", v).apply()
 
+    var lastNotifiedUpdateKey: String
+        get() = prefs.getString("last_notified_update_key", "") ?: ""
+        set(v) = prefs.edit().putString("last_notified_update_key", v).apply()
+
     fun activeAddr(): String = when (connectionMode) {
         "vps" -> vpsUrl
         "cf" -> cfWorkerUrl
@@ -125,17 +133,29 @@ class ClientPrefs(context: Context) {
         else -> activeAddr().isNotBlank() && activeToken().isNotBlank()
     }
 
-    fun simCarrier(slot: Int): String = if (slot == 1) sim1Carrier else sim0Carrier
+    private fun carrierKey(slot: Int): String = "sim${ClientLogic.normalizeSimSlot(slot)}_carrier"
+
+    fun simCarrier(slot: Int): String {
+        if (slot !in 0 until ClientLogic.MAX_SIM_SLOTS) return ""
+        return prefs.getString(carrierKey(slot), "") ?: ""
+    }
 
     fun updateFromTelemetry(t: JSONObject) {
         val sims = t.optJSONArray("sims") ?: return
+        val editor = prefs.edit()
+        val slots = mutableListOf<Int>()
         for (i in 0 until sims.length()) {
             val s = sims.optJSONObject(i) ?: continue
-            val slot = s.optInt("sim_slot", 0)
-            val carrier = s.optString("carrier_name", "")
-            if (slot == 0 && carrier.isNotBlank()) sim0Carrier = carrier
-            else if (slot == 1 && carrier.isNotBlank()) sim1Carrier = carrier
+            val slot = s.optInt("sim_slot", -1)
+            if (slot !in 0 until ClientLogic.MAX_SIM_SLOTS) continue
+            slots.add(slot)
+            val carrier = s.optString("carrier_name", "").trim()
+            if (carrier.isNotBlank()) editor.putString(carrierKey(slot), carrier)
         }
+        if (slots.isNotEmpty()) {
+            editor.putString("active_sim_slots", ClientLogic.mergeSimSlots(slots).joinToString(","))
+        }
+        editor.apply()
     }
 
     /** Formats e.g. "SIM 2 (MegaFon)" or "SIM 2". */

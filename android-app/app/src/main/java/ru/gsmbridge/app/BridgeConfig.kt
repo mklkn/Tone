@@ -105,6 +105,21 @@ class BridgeConfig(context: Context) {
         get() = prefs.getString("language", "") ?: ""
         set(value) = prefs.edit().putString("language", value).apply()
 
+    fun readSmsIds(): Set<String> {
+        val raw = prefs.getString("read_sms_ids", "").orEmpty()
+        if (raw.isBlank()) return emptySet()
+        return raw.split(',').filter { androidSmsIdRegex.matches(it) }.toSet()
+    }
+
+    /** Persists canonical android:<id> SMS marked read by a client (bounded to newest 500 IDs). Returns count of newly added IDs. */
+    fun markSmsRead(ids: Collection<String>): Int = synchronized(readIdsLock) {
+        val before = readSmsIds()
+        val merged = mergeReadSmsIds(before, ids)
+        if (merged.size == before.size && before.containsAll(merged)) return@synchronized 0
+        prefs.edit().putString("read_sms_ids", merged.joinToString(",")).apply()
+        merged.count { it !in before }
+    }
+
     fun wsUrl(): String = SharedHelpers.buildRelayWsUrl(serverBaseUrl, "/ws/bridge/phone")
 
     fun cfWsUrl(path: String): String = SharedHelpers.buildRelayWsUrl(cfWorkerUrl, path)
@@ -116,6 +131,22 @@ class BridgeConfig(context: Context) {
     }
 
     companion object {
+        private const val MAX_READ_SMS_IDS = 500
+        private val readIdsLock = Any()
+        private val androidSmsIdRegex = Regex("""^android:\d+$""")
+
+        /** Merges canonical "android:<digits>" SMS IDs, sorted newest-first and capped at [maxSize]. */
+        internal fun mergeReadSmsIds(
+            existing: Collection<String>,
+            added: Collection<String>,
+            maxSize: Int = MAX_READ_SMS_IDS
+        ): List<String> = (existing + added)
+            .map { it.trim() }
+            .filter { androidSmsIdRegex.matches(it) }
+            .distinct()
+            .sortedByDescending { it.substringAfter(':').toLongOrNull() ?: 0L }
+            .take(maxSize)
+
         fun generateToken(): String {
             val bytes = ByteArray(32)
             SecureRandom().nextBytes(bytes)

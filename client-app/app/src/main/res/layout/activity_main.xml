@@ -44,8 +44,8 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:ellipsize="end"
-                android:maxLines="1"
-                android:text="SIM 1 · SIM 2"
+                android:maxLines="2"
+                android:text="SIM 1"
                 android:textColor="@color/on_surface_muted"
                 android:textSize="11sp" />
         </LinearLayout>
@@ -123,39 +123,12 @@
             android:paddingHorizontal="20dp"
             android:paddingVertical="12dp">
 
-            <!-- SIM selector pills -->
+            <!-- SIM selector pills (1-4 SIMs rendered dynamically) -->
             <LinearLayout
+                android:id="@+id/llDialSims"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:gravity="center"
-                android:orientation="horizontal">
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btnDialSim0"
-                    style="@style/Widget.Material3.Button.TonalButton"
-                    android:layout_width="0dp"
-                    android:layout_height="48dp"
-                    android:layout_marginEnd="6dp"
-                    android:layout_weight="1"
-                    android:ellipsize="end"
-                    android:maxLines="1"
-                    android:text="SIM 1"
-                    android:textSize="12sp"
-                    app:cornerRadius="24dp" />
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btnDialSim1"
-                    style="@style/Widget.Material3.Button.TonalButton"
-                    android:layout_width="0dp"
-                    android:layout_height="48dp"
-                    android:layout_marginStart="6dp"
-                    android:layout_weight="1"
-                    android:ellipsize="end"
-                    android:maxLines="1"
-                    android:text="SIM 2"
-                    android:textSize="12sp"
-                    app:cornerRadius="24dp" />
-            </LinearLayout>
+                android:orientation="vertical" />
 
             <View
                 android:layout_width="0dp"
@@ -265,32 +238,10 @@
                 android:padding="12dp">
 
                 <LinearLayout
+                    android:id="@+id/llSmsSimTabs"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:orientation="horizontal">
-
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnSmsTabSim0"
-                        style="@style/Widget.Material3.Button.TonalButton"
-                        android:layout_width="0dp"
-                        android:layout_height="48dp"
-                        android:layout_marginEnd="6dp"
-                        android:layout_weight="1"
-                        android:text="SIM 1"
-                        android:textSize="13sp"
-                        app:cornerRadius="24dp" />
-
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnSmsTabSim1"
-                        style="@style/Widget.Material3.Button.TonalButton"
-                        android:layout_width="0dp"
-                        android:layout_height="48dp"
-                        android:layout_marginStart="6dp"
-                        android:layout_weight="1"
-                        android:text="SIM 2"
-                        android:textSize="13sp"
-                        app:cornerRadius="24dp" />
-                </LinearLayout>
+                    android:orientation="vertical" />
 
                 <androidx.recyclerview.widget.RecyclerView
                     android:id="@+id/rvSmsThreads"
@@ -380,16 +331,18 @@
             android:padding="12dp"
             android:visibility="gone">
 
-            <LinearLayout
+            <HorizontalScrollView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:orientation="horizontal">
+                android:fillViewport="true"
+                android:scrollbars="none">
 
-                <com.google.android.material.button.MaterialButton android:id="@+id/fltAll" style="@style/Widget.Material3.Button.TonalButton" android:layout_width="0dp" android:layout_height="48dp" android:layout_marginEnd="4dp" android:layout_weight="1" android:insetTop="0dp" android:insetBottom="0dp" android:paddingHorizontal="6dp" android:text="@string/filter_all" android:textSize="12sp" app:cornerRadius="24dp" />
-                <com.google.android.material.button.MaterialButton android:id="@+id/fltSim0" style="@style/Widget.Material3.Button.TonalButton" android:layout_width="0dp" android:layout_height="48dp" android:layout_marginEnd="4dp" android:layout_weight="1" android:insetTop="0dp" android:insetBottom="0dp" android:paddingHorizontal="6dp" android:text="SIM 1" android:textSize="12sp" app:cornerRadius="24dp" />
-                <com.google.android.material.button.MaterialButton android:id="@+id/fltSim1" style="@style/Widget.Material3.Button.TonalButton" android:layout_width="0dp" android:layout_height="48dp" android:layout_marginEnd="4dp" android:layout_weight="1" android:insetTop="0dp" android:insetBottom="0dp" android:paddingHorizontal="6dp" android:text="SIM 2" android:textSize="12sp" app:cornerRadius="24dp" />
-                <com.google.android.material.button.MaterialButton android:id="@+id/fltMissed" style="@style/Widget.Material3.Button.TonalButton" android:layout_width="0dp" android:layout_height="48dp" android:layout_weight="1" android:insetTop="0dp" android:insetBottom="0dp" android:paddingHorizontal="4dp" android:text="@string/filter_missed" android:textSize="12sp" app:cornerRadius="24dp" />
-            </LinearLayout>
+                <LinearLayout
+                    android:id="@+id/llHistoryFilters"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal" />
+            </HorizontalScrollView>
 
             <androidx.recyclerview.widget.RecyclerView
                 android:id="@+id/rvHistory"
@@ -539,10 +492,12 @@
                 <!-- SIM defaults card -->
                 <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" android:background="@drawable/bg_card" android:orientation="vertical" android:padding="14dp">
                     <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/settings_default_sim" android:textColor="@color/on_surface" android:textSize="15sp" android:textStyle="bold" />
-                    <RadioGroup android:id="@+id/rgDefaultSim" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:orientation="horizontal">
-                        <RadioButton android:id="@+id/rbDefaultSim0" android:layout_width="0dp" android:layout_height="48dp" android:layout_weight="1" android:text="SIM 1" android:textColor="@color/on_surface" />
-                        <RadioButton android:id="@+id/rbDefaultSim1" android:layout_width="0dp" android:layout_height="48dp" android:layout_weight="1" android:text="SIM 2" android:textColor="@color/on_surface" />
-                    </RadioGroup>
+                    <RadioGroup
+                        android:id="@+id/rgDefaultSim"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:orientation="vertical" />
                 </LinearLayout>
 
                 <!-- Incoming calls card -->

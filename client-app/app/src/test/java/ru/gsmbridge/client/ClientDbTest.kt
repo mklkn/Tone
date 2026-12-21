@@ -187,4 +187,95 @@ class ClientDbTest {
         assertEquals(setOf("1", "2", "3"), ids)
         assertEquals("Два обновл.", db.lookupContactName("+79990000002"))
     }
+
+    @Test
+    fun multiSimDbAndPrefs_trackFourSimsLegacyMigrationAndUnreadCounts() {
+        ctx.getSharedPreferences("gsm_client_prefs", Context.MODE_PRIVATE).edit().clear().commit()
+        val prefs = ClientPrefs(ctx)
+        assertEquals(listOf(0), prefs.activeSimSlots)
+
+        // Legacy dual-SIM install (sim1_carrier present before active_sim_slots existed)
+        ctx.getSharedPreferences("gsm_client_prefs", Context.MODE_PRIVATE).edit()
+            .putString("sim1_carrier", "MegaFon")
+            .commit()
+        assertEquals(listOf(0, 1), prefs.activeSimSlots)
+
+        val telemetry = JSONObject().put(
+            "sims",
+            JSONArray()
+                .put(JSONObject().put("sim_slot", 0).put("carrier_name", "MTS"))
+                .put(JSONObject().put("sim_slot", 1).put("carrier_name", "MegaFon"))
+                .put(JSONObject().put("sim_slot", 2).put("carrier_name", "Tele2"))
+                .put(JSONObject().put("sim_slot", 3).put("carrier_name", "Yota"))
+                .put(JSONObject().put("sim_slot", -1).put("carrier_name", "Bad"))
+                .put(JSONObject().put("sim_slot", 4).put("carrier_name", "Bad2"))
+        )
+        prefs.updateFromTelemetry(telemetry)
+        assertEquals(listOf(0, 1, 2, 3), prefs.activeSimSlots)
+        assertEquals("Tele2", prefs.simCarrier(2))
+        assertEquals("Yota", prefs.simCarrier(3))
+        prefs.defaultSimSlot = 3
+        assertEquals(3, prefs.defaultSimSlot)
+
+        db = ClientDb(ctx)
+        val t0 = 1_766_000_000_000L
+        for (slot in listOf(0, 2, 3)) {
+            db.upsertSms(
+                JSONObject()
+                    .put("external_id", "s:$slot")
+                    .put("direction", "incoming")
+                    .put("sim_slot", slot)
+                    .put("address", "900")
+                    .put("body", "msg $slot")
+                    .put("status", "received")
+                    .put("ts", t0 + slot),
+                isRead = 0
+            )
+            db.upsertCall(
+                JSONObject()
+                    .put("call_id", "c:$slot")
+                    .put("direction", "incoming")
+                    .put("sim_slot", slot)
+                    .put("remote_number", "+7999000000$slot")
+                    .put("status", "ended")
+                    .put("started_at", t0 + slot)
+            )
+        }
+        assertEquals(listOf(0, 2, 3), db.listSmsSimSlots())
+        assertEquals(listOf(0, 2, 3), db.listCallSimSlots())
+        assertEquals(mapOf(0 to 1, 2 to 1, 3 to 1), db.countUnreadSmsBySlot())
+        assertEquals(3, db.countUnreadSms(null))
+
+        db.upsertSms(
+            JSONObject()
+                .put("external_id", "android:55")
+                .put("direction", "incoming")
+                .put("sim_slot", 2)
+                .put("address", "900")
+                .put("body", "canonical")
+                .put("status", "received")
+                .put("ts", t0 + 99),
+            isRead = 0
+        )
+        val (readIds, maxTs) = db.markThreadRead(2, "900")
+        assertEquals(listOf("android:55"), readIds)
+        assertEquals(t0 + 99, maxTs)
+        val (secondIds, secondMaxTs) = db.markThreadRead(2, "900")
+        assertTrue(secondIds.isEmpty())
+        assertEquals(0L, secondMaxTs)
+    }
+
+    @Test
+    fun notifyUpdateAvailableIfNew_deduplicatesByReleaseAndTargets() {
+        ctx.getSharedPreferences("gsm_client_prefs", Context.MODE_PRIVATE).edit().clear().commit()
+        val prefs = ClientPrefs(ctx)
+        assertTrue(AppUpdater.NOTIF_UPDATE_AVAILABLE != AppUpdater.NOTIF_UPDATE)
+        AppUpdater.notifyUpdateAvailableIfNew(ctx, prefs, "v1.0.2", clientNew = true, serverNew = false)
+        assertEquals("v1.0.2:true:false", prefs.lastNotifiedUpdateKey)
+        // Calling again with identical args is a no-op; adding serverNew updates the key
+        AppUpdater.notifyUpdateAvailableIfNew(ctx, prefs, "v1.0.2", clientNew = true, serverNew = false)
+        assertEquals("v1.0.2:true:false", prefs.lastNotifiedUpdateKey)
+        AppUpdater.notifyUpdateAvailableIfNew(ctx, prefs, "v1.0.2", clientNew = true, serverNew = true)
+        assertEquals("v1.0.2:true:true", prefs.lastNotifiedUpdateKey)
+    }
 }

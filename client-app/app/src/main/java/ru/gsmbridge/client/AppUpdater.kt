@@ -109,16 +109,24 @@ object AppUpdater {
             .build()
     }
 
+    private val noRedirectApiHttp by lazy {
+        apiHttp.newBuilder().followRedirects(false).followSslRedirects(false).build()
+    }
+
     fun fetchLatestRelease(repoRaw: String = DEFAULT_GITHUB_REPO): ReleaseInfo {
         val repo = ClientLogic.normalizeGithubRepo(repoRaw)
             ?: error("Enter GitHub repository as owner/repo")
         val req = Request.Builder()
             .url("https://api.github.com/repos/$repo/releases/latest")
             .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
             .header("User-Agent", "ToneClient-Updater")
             .build()
         apiHttp.newCall(req).execute().use { resp ->
             val body = resp.body?.string().orEmpty()
+            if (resp.code == 403 || resp.code == 429) {
+                return fetchLatestReleaseWeb(repo)
+            }
             if (!resp.isSuccessful) error("GitHub HTTP ${resp.code}")
             val json = JSONObject(body)
             val tag = json.optString("tag_name").trim()
@@ -129,6 +137,34 @@ object AppUpdater {
                 serverAsset = ClientLogic.findReleaseAsset(assets, "tone-server")
             )
         }
+    }
+
+    /** Fallback when unauthenticated api.github.com hits 403/429 IP rate limits (common on mobile NAT / VPN). */
+    private fun fetchLatestReleaseWeb(repo: String): ReleaseInfo {
+        val latestReq = Request.Builder()
+            .url("https://github.com/$repo/releases/latest")
+            .header("User-Agent", "ToneClient-Updater")
+            .build()
+        val tag = noRedirectApiHttp.newCall(latestReq).execute().use { resp ->
+            val loc = resp.header("Location").orEmpty()
+            if (!loc.contains("/releases/tag/")) error("GitHub HTTP ${resp.code} (rate limited)")
+            loc.substringAfter("/releases/tag/").substringBefore('?').substringBefore('#').trim()
+        }
+        val encodedTag = java.net.URLEncoder.encode(tag, "UTF-8")
+        val assetsReq = Request.Builder()
+            .url("https://github.com/$repo/releases/expanded_assets/$encodedTag")
+            .header("User-Agent", "ToneClient-Updater")
+            .build()
+        val html = apiHttp.newCall(assetsReq).execute().use { resp ->
+            if (!resp.isSuccessful) error("GitHub assets HTTP ${resp.code}")
+            resp.body?.string().orEmpty()
+        }
+        val assets = ClientLogic.parseExpandedAssetsJson(repo, html)
+        return ReleaseInfo(
+            tag = tag,
+            clientAsset = ClientLogic.findReleaseAsset(assets, "tone-client"),
+            serverAsset = ClientLogic.findReleaseAsset(assets, "tone-server")
+        )
     }
 
     fun downloadAndVerify(context: Context, asset: ClientLogic.ReleaseAsset, fileName: String): Pair<File, String> {

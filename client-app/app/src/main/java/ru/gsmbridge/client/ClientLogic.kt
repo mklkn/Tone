@@ -141,6 +141,30 @@ object ClientLogic {
     private val phoneNoiseRegex = Regex("""[\s\u00A0\u202F()\-–—.]""")
     private val githubRepoRegex = Regex("""^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$""")
     private val leadingSemverRegex = Regex("""^v?(\d+(?:\.\d+)*)""")
+    private val expandedAssetHrefRegex = Regex("""href="(/[^"/]+/[^"/]+/releases/download/[^"]+)"""")
+    private val expandedAssetShaRegex = Regex("""sha256:([0-9a-fA-F]{64})""")
+
+    /** Converts GitHub's expanded_assets HTML fragment into the JSON array format expected by [findReleaseAsset]. */
+    fun parseExpandedAssetsJson(repo: String, html: String): String {
+        val matches = expandedAssetHrefRegex.findAll(html).toList()
+        val arr = JSONArray()
+        val prefix = "/$repo/releases/download/"
+        for (i in matches.indices) {
+            val href = matches[i].groupValues[1]
+            if (!href.startsWith(prefix, ignoreCase = true)) continue
+            val name = href.substringAfterLast('/')
+            val end = if (i + 1 < matches.size) matches[i + 1].range.first else html.length
+            val chunk = html.substring(matches[i].range.last + 1, end)
+            val obj = JSONObject()
+                .put("name", name)
+                .put("browser_download_url", "https://github.com$href")
+            expandedAssetShaRegex.find(chunk)?.groupValues?.getOrNull(1)?.let { sha ->
+                obj.put("digest", "sha256:${sha.lowercase(Locale.ROOT)}")
+            }
+            arr.put(obj)
+        }
+        return arr.toString()
+    }
 
     data class ReleaseAsset(
         val name: String,

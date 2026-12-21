@@ -1,8 +1,10 @@
 <div align="center">
 
+<img src="assets/icons/tone_client_logo.svg" width="96" height="96" alt="Tone Client logo" />
+
 # Tone — Remote GSM Bridge (Android ↔ Android)
 
-**🇷🇺 [Русский](#русский) &nbsp;|&nbsp; 🇬🇧 [English](#english)**
+**🇷🇺 [Русский](#русский) &nbsp;|&nbsp; EN [English](#english)**
 
 ![Version](https://img.shields.io/badge/release-v1.0.0-0D7E3C)
 ![License](https://img.shields.io/badge/license-MIT-blue)
@@ -36,9 +38,9 @@
 
 | Режим | Нужен ПК / свой сервер? | Шифрование / NAT | Особенности |
 |---|---|---|---|
-| **Cloudflare Workers + TURN** *(рекомендуется)* | **Нет** (деплой из браузера телефона) | E2E `AES-256-GCM` + Cloudflare Realtime TURN (1 000 ГБ/мес бесплатно) | Подробнее: [cf-relay/README.md](cf-relay/README.md) |
+| **Tailscale P2P** *(рекомендуется)* | Нет (нужен аккаунт Tailscale) | Mesh WireGuard (`100.64.0.0/10`) | Общий переключатель с VPN Tailscale, поддержка OTA на порт `8766` |
+| **Cloudflare Workers + TURN** | **Нет** (деплой из браузера телефона) | E2E `AES-256-GCM` + Cloudflare Realtime TURN (1 000 ГБ/мес бесплатно) | Подробнее: [cf-relay/README.md](cf-relay/README.md) |
 | **MQTT + E2E (без Tailscale)** | **Нет** (публичные WSS-брокеры EMQX / HiveMQ) | E2E `AES-256-GCM` + случайный 128-битный топик | Без аккаунтов; для строгого 4G можно указать свой TURN |
-| **Tailscale P2P** | Нет (нужен аккаунт Tailscale) | Mesh WireGuard (`100.64.0.0/10`) | Общий переключатель с VPN Tailscale, поддержка OTA на порт `8766` |
 | **Headless VPS Relay** | Да (свой VPS с Docker/systemd) | WSS + опциональный coturn | Без веб-интерфейса и БД; см. [vps-relay/README.md](vps-relay/README.md) |
 
 ### Совместимость и проверенное железо
@@ -133,7 +135,7 @@ keyPassword=your-key-password
 
 <a id="english"></a>
 
-## 🇬🇧 English
+## EN English
 
 **Tone** turns a spare rooted Android phone (**Tone Server**, Magisk priv-app) into your personal remote telephony gateway, and your regular unrooted Android phone (**Tone Client**) into a full-featured handset for calls, SMS, USSD, contacts, and call history from anywhere in the world.
 
@@ -154,9 +156,9 @@ keyPassword=your-key-password
 
 | Mode | PC / VPS needed? | Encryption / NAT | Notes |
 |---|---|---|---|
-| **Cloudflare Workers + TURN** *(recommended)* | **No** (deploy from phone browser) | E2E `AES-256-GCM` + Cloudflare Realtime TURN (1,000 GB/mo free) | See [cf-relay/README.md](cf-relay/README.md) |
+| **Tailscale P2P** *(recommended)* | No (Tailscale account) | WireGuard mesh (`100.64.0.0/10`) | Linked Tailscale VPN toggle; enables port `8766` OTA |
+| **Cloudflare Workers + TURN** | **No** (deploy from phone browser) | E2E `AES-256-GCM` + Cloudflare Realtime TURN (1,000 GB/mo free) | See [cf-relay/README.md](cf-relay/README.md) |
 | **MQTT + E2E (no Tailscale)** | **No** (public WSS brokers EMQX / HiveMQ) | E2E `AES-256-GCM` + 128-bit hashed topic | Zero accounts; optional custom TURN for strict 4G |
-| **Tailscale P2P** | No (Tailscale account) | WireGuard mesh (`100.64.0.0/10`) | Linked Tailscale VPN toggle; enables port `8766` OTA |
 | **Headless VPS Relay** | Yes (Docker / systemd) | WSS + optional coturn | No web UI or DB; see [vps-relay/README.md](vps-relay/README.md) |
 
 ### Compatibility & Tested Hardware

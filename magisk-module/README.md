@@ -1,6 +1,6 @@
 # Magisk-модуль `gsmbridge_privapp` (Tone Server)
 
-**🇷🇺 Русский** | [🇬🇧 English](#english)
+**🇷🇺 Русский** | [EN English](#english)
 
 Модуль устанавливает **Tone Server** (`ru.gsmbridge.app`) как системное привилегированное приложение (`/system/priv-app/GsmBridge`) с XML-разрешениями `privapp-permissions-gsmbridge.xml` (6 прав для захвата и маршрутизации звонков) и нативной библиотекой `libjingle_peerconnection_so.so`.
 Модуль **не** подменяет системные библиотеки (`audioserver`, `libaudioflinger.so`) и **не** меняет `sepolicy`.

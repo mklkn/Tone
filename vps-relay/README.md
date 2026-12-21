@@ -1,6 +1,6 @@
 # Tone Relay (Headless VPS Relay)
 
-**🇷🇺 Русский** | [🇬🇧 English](#english)
+**🇷🇺 Русский** | [EN English](#english)
 
 Лёгкий WSS-посредник **без веб-интерфейса и базы данных** для маршрута `Tone Server ↔ VPS ↔ Tone Client`.
 SMS, OTP, контакты и SDP на VPS не сохраняются и не логируются (оффлайн-очередь SMS держит сам **Tone Server**).

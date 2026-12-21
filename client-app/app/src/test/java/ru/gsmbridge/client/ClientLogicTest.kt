@@ -408,4 +408,23 @@ class ClientLogicTest {
         // Resumed after 10s total hold: at t=25s elapsed talking time is 14s
         assertEquals(11_000L, ClientLogic.callChronometerBaseMs(1_000L, 10_000L, 0L, 25_000L))
     }
+
+    @Test
+    fun parseExpandedAssetsJson_pairsDigestsWithoutCrossBleed() {
+        val sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        val html = """
+            <ul>
+              <li><a href="/mklkn/tone/releases/download/v1.0.0/tone-client.apk">tone-client.apk</a></li>
+              <li><a href="/mklkn/tone/releases/download/v1.0.0/tone-server-privapp-v1.0.0.zip">zip</a><span>sha256:$sha</span></li>
+              <li><a href="/other/repo/releases/download/v1.0.0/tone-client.apk">ignored</a></li>
+            </ul>
+        """.trimIndent()
+        val json = ClientLogic.parseExpandedAssetsJson("mklkn/tone", html)
+        val client = ClientLogic.findReleaseAsset(json, "tone-client")
+        val server = ClientLogic.findReleaseAsset(json, "tone-server")
+        assertEquals("https://github.com/mklkn/tone/releases/download/v1.0.0/tone-client.apk", client?.downloadUrl)
+        assertNull(client?.sha256)
+        assertEquals("tone-server-privapp-v1.0.0.zip", server?.name)
+        assertEquals(sha, server?.sha256)
+    }
 }

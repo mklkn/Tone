@@ -65,6 +65,9 @@
     <string name="hint_search_contacts">Поиск по имени или номеру…</string>
     <string name="cd_add_contact">Добавить контакт</string>
     <string name="contact_new_title">Новый контакт</string>
+    <string name="contact_edit_title">Редактировать контакт</string>
+    <string name="contact_action_edit">Редактировать контакт</string>
+    <string name="contact_action_create">Создать контакт</string>
     <string name="contact_hint_name">Имя</string>
     <string name="contact_hint_phone">+79991234567</string>
     <string name="toast_fill_name_phone">Укажите имя и номер</string>

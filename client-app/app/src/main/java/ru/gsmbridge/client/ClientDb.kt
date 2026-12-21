@@ -11,8 +11,14 @@ import java.util.UUID
 
 class ClientDb(context: Context) : SQLiteOpenHelper(context, "gsm_client.db", null, 3) {
 
-    private val cacheLock = Any()
-    @Volatile private var contactTailCache: Map<String, String>? = null
+    companion object {
+        // Shared across all ClientDb instances in the process so edits in MainActivity are immediately visible in ClientService.
+        private val cacheLock = Any()
+        @Volatile private var contactTailCache: Map<String, String>? = null
+        internal fun invalidateContactCache() {
+            synchronized(cacheLock) { contactTailCache = null }
+        }
+    }
 
     override fun onConfigure(db: SQLiteDatabase) {
         super.onConfigure(db)
@@ -124,10 +130,11 @@ class ClientDb(context: Context) : SQLiteOpenHelper(context, "gsm_client.db", nu
             args.toTypedArray()
         )
         for (r in rows) {
-            val cur = ClientLogic.optCleanString(r, "contact_name")
-            if (cur == null) {
-                val found = lookupContactName(r.optString("remote_number"))
-                if (found != null) r.put("contact_name", found) else r.remove("contact_name")
+            val found = lookupContactName(r.optString("remote_number"))
+            if (found != null) {
+                r.put("contact_name", found)
+            } else if (ClientLogic.optCleanString(r, "contact_name") == null) {
+                r.remove("contact_name")
             }
         }
         return rows
@@ -340,11 +347,21 @@ class ClientDb(context: Context) : SQLiteOpenHelper(context, "gsm_client.db", nu
                 val o = items.optJSONObject(i) ?: continue
                 val cid = o.optString("contact_id")
                 if (cid.isBlank() || cid in deletedIds) continue
+                val phoneNorm = o.optString("phone_norm")
+                val displayName = o.optString("display_name")
+                if (phoneNorm.isNotBlank() && displayName.isNotBlank()) {
+                    // Drop optimistic local:* placeholder only once the server echoes back the same number and name.
+                    db.delete(
+                        "contacts",
+                        "is_local = 1 AND phone_norm = ? AND display_name = ?",
+                        arrayOf(phoneNorm, displayName)
+                    )
+                }
                 val cv = ContentValues().apply {
                     put("contact_id", cid)
-                    put("phone_norm", o.optString("phone_norm"))
+                    put("phone_norm", phoneNorm)
                     put("phone_display", o.optString("phone_display"))
-                    put("display_name", o.optString("display_name"))
+                    put("display_name", displayName)
                     put("is_local", 0)
                 }
                 db.insertWithOnConflict("contacts", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
@@ -352,7 +369,7 @@ class ClientDb(context: Context) : SQLiteOpenHelper(context, "gsm_client.db", nu
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
-            synchronized(cacheLock) { contactTailCache = null }
+            invalidateContactCache()
         }
     }
 
@@ -369,7 +386,30 @@ class ClientDb(context: Context) : SQLiteOpenHelper(context, "gsm_client.db", nu
             put("is_local", 1)
         }
         writableDatabase.insertWithOnConflict("contacts", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
-        synchronized(cacheLock) { contactTailCache = null }
+        invalidateContactCache()
+    }
+
+    fun updateContactName(contactId: String, newName: String) {
+        val cleanName = newName.trim()
+        if (contactId.isBlank() || cleanName.isEmpty()) return
+        writableDatabase.update(
+            "contacts",
+            ContentValues().apply { put("display_name", cleanName) },
+            "contact_id = ?",
+            arrayOf(contactId)
+        )
+        invalidateContactCache()
+    }
+
+    fun lookupContact(number: String): JSONObject? {
+        val digits = number.filter { it.isDigit() }
+        if (digits.length < 7) return null
+        val tail = digits.takeLast(10)
+        val rows = queryJson("SELECT * FROM contacts ORDER BY is_local DESC", emptyArray())
+        return rows.firstOrNull { r ->
+            val nd = r.optString("phone_norm").filter { it.isDigit() }
+            nd.length >= 7 && nd.takeLast(10) == tail
+        }
     }
 
     fun deleteContact(contactId: String) {
@@ -389,7 +429,7 @@ class ClientDb(context: Context) : SQLiteOpenHelper(context, "gsm_client.db", nu
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
-            synchronized(cacheLock) { contactTailCache = null }
+            invalidateContactCache()
         }
     }
 

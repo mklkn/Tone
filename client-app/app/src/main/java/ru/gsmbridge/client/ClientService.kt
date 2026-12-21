@@ -195,6 +195,17 @@ class ClientService : Service() {
     @Volatile private var dynamicIceServers: List<PeerConnection.IceServer> = emptyList()
     @Volatile private var webRtcStartedForCallId: String? = null
     @Volatile private var lastRejectedCallId: String? = null
+    private val recentEndedCallIds = LinkedHashSet<String>()
+    private fun rememberEndedCall(callId: String) {
+        if (callId.isBlank()) return
+        synchronized(recentEndedCallIds) {
+            recentEndedCallIds.add(callId)
+            while (recentEndedCallIds.size > 20) {
+                val it = recentEndedCallIds.iterator()
+                if (it.hasNext()) { it.next(); it.remove() } else break
+            }
+        }
+    }
     @Volatile private var lastOfflineAlertMs = 0L
     @Volatile private var lastBatteryAlertMs = 0L
     @Volatile private var lastTempAlertMs = 0L
@@ -505,7 +516,9 @@ class ClientService : Service() {
                 val incId = p.optString("call_id")
                 val incSlot = p.optInt("sim_slot", 0)
                 val incNumber = p.optString("remote_number")
-                val incContact = db.lookupContactName(incNumber) ?: ""
+                val incContact = db.lookupContactName(incNumber)
+                    ?: ClientLogic.optCleanString(p, "contact_name")
+                    ?: ""
                 val incTs = System.currentTimeMillis()
                 // Guard active call from being clobbered by call-waiting on the other SIM
                 if (ClientLogic.shouldIgnoreReplaceActiveCall(activeCallId, activeCallState) && incId != activeCallId) {
@@ -549,11 +562,16 @@ class ClientService : Service() {
                 val cid = p.optString("call_id")
                 val st = p.optString("state")
                 val isTerminal = st in listOf("ended", "missed", "rejected", "failed")
-                if (activeCallId == null && (isTerminal || cid == lastRejectedCallId)) return
+                val endedSnapshot = synchronized(recentEndedCallIds) { recentEndedCallIds.toSet() }
+                if (ClientLogic.shouldIgnoreStaleCallState(cid, isTerminal, activeCallId, endedSnapshot)) {
+                    if (isTerminal) rememberEndedCall(cid)
+                    return
+                }
                 if (activeCallId == null || cid == activeCallId) {
                     if (p.has("phone_mic_muted")) activeCallRedmiMicMuted = p.optBoolean("phone_mic_muted", activeCallRedmiMicMuted)
                     if (isTerminal) {
                         val finalCid = activeCallId ?: return
+                        rememberEndedCall(finalCid)
                         val isUnansweredIncoming = ClientLogic.isUnansweredIncoming(
                             activeCallDirection, activeCallConnectedAtMs, st, finalCid, lastRejectedCallId
                         )
@@ -575,6 +593,15 @@ class ClientService : Service() {
                         }
                         cleanupCall()
                     } else {
+                        if (activeCallId == null) {
+                            activeCallId = cid
+                            activeCallSim = p.optInt("sim_slot", activeCallSim)
+                            val num = p.optString("remote_number")
+                            activeCallNumber = num
+                            activeCallContact = db.lookupContactName(num) ?: ""
+                            activeCallDirection = if (st == "ringing") "incoming" else "outgoing"
+                            activeCallStartedAtMs = System.currentTimeMillis()
+                        }
                         activeCallState = st
                         var notifAlreadyUpdated = false
                         if (st == "holding") {
@@ -742,7 +769,13 @@ class ClientService : Service() {
     }
 
     fun rejectOrHangup() {
-        val cid = activeCallId ?: return
+        val cid = activeCallId
+        if (cid == null) {
+            cleanupCall()
+            notifyEvent("call")
+            return
+        }
+        rememberEndedCall(cid)
         val isRinging = activeCallState == "ringing"
         if (isRinging) lastRejectedCallId = cid
         val dur = if (activeCallConnectedAtMs > 0L) ((System.currentTimeMillis() - activeCallConnectedAtMs) / 1000L).toInt() else 0
@@ -824,6 +857,19 @@ class ClientService : Service() {
     }
 
     fun requestSync() { send("sync.request", JSONObject()) }
+
+    fun upsertContactOnServer(name: String, phone: String, contactId: String? = null) {
+        val cleanName = name.trim()
+        val cleanPhone = phone.trim()
+        if (cleanName.isEmpty() || cleanPhone.isEmpty()) return
+        send("contact.upsert", JSONObject().apply {
+            put("display_name", cleanName)
+            put("phone", cleanPhone)
+            if (!contactId.isNullOrBlank() && !contactId.startsWith("local:")) {
+                put("contact_id", contactId)
+            }
+        })
+    }
 
     fun markSmsRead(ids: List<String>, simSlot: Int, address: String, upToTs: Long) {
         if (ids.isEmpty() && upToTs <= 0L) return

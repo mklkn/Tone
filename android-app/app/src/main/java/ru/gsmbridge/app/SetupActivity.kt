@@ -137,6 +137,7 @@ class SetupActivity : AppCompatActivity() {
             add(Manifest.permission.ANSWER_PHONE_CALLS)
             add(Manifest.permission.READ_CALL_LOG)
             add(Manifest.permission.READ_CONTACTS)
+            add(Manifest.permission.WRITE_CONTACTS)
             add(Manifest.permission.RECEIVE_SMS)
             add(Manifest.permission.SEND_SMS)
             add(Manifest.permission.READ_SMS)

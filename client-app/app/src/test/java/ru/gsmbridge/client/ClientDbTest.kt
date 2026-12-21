@@ -278,4 +278,54 @@ class ClientDbTest {
         AppUpdater.notifyUpdateAvailableIfNew(ctx, prefs, "v1.0.2", clientNew = true, serverNew = true)
         assertEquals("v1.0.2:true:true", prefs.lastNotifiedUpdateKey)
     }
+
+    @Test
+    fun contactCache_isSharedAcrossInstancesAndReflectsEditAndServerDedup() {
+        db = ClientDb(ctx)
+        val otherDb = ClientDb(ctx)
+        try {
+            // Prime cache on second instance while DB is empty
+            assertEquals(null, otherDb.lookupContactName("+79995556677"))
+
+            db.addLocalContact("Алексей", "+79995556677")
+            // Second instance must see the new contact immediately (shared companion cache)
+            assertEquals("Алексей", otherDb.lookupContactName("8 (999) 555-66-77"))
+
+            val found = db.lookupContact("89995556677")
+            assertTrue(found != null)
+            val localId = found!!.getString("contact_id")
+            db.updateContactName(localId, "Алексей Работа")
+            assertEquals("Алексей Работа", otherDb.lookupContactName("+79995556677"))
+
+            // History call row with stale contact_name should display the updated contact name
+            db.upsertCall(
+                JSONObject()
+                    .put("call_id", "h:1")
+                    .put("direction", "incoming")
+                    .put("sim_slot", 0)
+                    .put("remote_number", "+79995556677")
+                    .put("contact_name", "Старое")
+                    .put("status", "ended")
+                    .put("started_at", 1_766_000_000_000L)
+            )
+            assertEquals("Алексей Работа", db.listCallsFiltered().first().getString("contact_name"))
+
+            // Server echoes the saved contact back -> local:* row is replaced without duplicates
+            db.replaceContacts(
+                JSONArray().put(
+                    JSONObject()
+                        .put("contact_id", "42")
+                        .put("phone_norm", "+79995556677")
+                        .put("phone_display", "+79995556677")
+                        .put("display_name", "Алексей Работа")
+                ),
+                isPartial = true
+            )
+            val matches = db.searchContacts("9995556677")
+            assertEquals(1, matches.size)
+            assertEquals("42", matches[0].getString("contact_id"))
+        } finally {
+            otherDb.close()
+        }
+    }
 }

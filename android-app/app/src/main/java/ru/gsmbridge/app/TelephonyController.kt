@@ -2,8 +2,10 @@ package ru.gsmbridge.app
 
 import android.annotation.SuppressLint
 import android.app.PendingIntent
+import android.content.ContentProviderOperation
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
@@ -245,5 +247,99 @@ class TelephonyController(
             }
         }
         return arr
+    }
+
+    /** Looks up a contact's display name on the server by phone number. */
+    @SuppressLint("MissingPermission")
+    fun lookupContactName(number: String): String? {
+        if (number.isBlank()) return null
+        return runCatching {
+            val uri = Uri.withAppendedPath(ContactsContract.PhoneLookup.CONTENT_FILTER_URI, Uri.encode(number))
+            context.contentResolver.query(
+                uri,
+                arrayOf(ContactsContract.PhoneLookup.DISPLAY_NAME),
+                null,
+                null,
+                null
+            )?.use { c -> if (c.moveToFirst()) c.getString(0)?.takeIf { it.isNotBlank() } else null }
+        }.getOrNull()
+    }
+
+    /** Creates or updates a contact's display name in the server's Contacts provider. Returns contactId or null. */
+    fun upsertContact(name: String, phone: String, contactId: String? = null): String? {
+        if (context.checkSelfPermission(android.Manifest.permission.WRITE_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+            return null
+        }
+        val cleanName = name.trim()
+        val cleanPhone = phone.trim()
+        if (cleanName.isEmpty() || cleanPhone.isEmpty()) return null
+        return runCatching {
+            val cr = context.contentResolver
+            val existingId = contactId?.takeIf { it.isNotBlank() && it.all(Char::isDigit) }
+                ?: run {
+                    val uri = Uri.withAppendedPath(ContactsContract.PhoneLookup.CONTENT_FILTER_URI, Uri.encode(cleanPhone))
+                    cr.query(uri, arrayOf(ContactsContract.PhoneLookup.CONTACT_ID), null, null, null)?.use { c ->
+                        if (c.moveToFirst()) c.getString(0) else null
+                    }
+                }
+            if (existingId != null) {
+                val updated = cr.update(
+                    ContactsContract.Data.CONTENT_URI,
+                    android.content.ContentValues().apply {
+                        put(ContactsContract.CommonDataKinds.StructuredName.DISPLAY_NAME, cleanName)
+                    },
+                    "${ContactsContract.Data.CONTACT_ID} = ? AND ${ContactsContract.Data.MIMETYPE} = ?",
+                    arrayOf(existingId, ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE)
+                )
+                if (updated == 0) {
+                    val rawId = cr.query(
+                        ContactsContract.RawContacts.CONTENT_URI,
+                        arrayOf(ContactsContract.RawContacts._ID),
+                        "${ContactsContract.RawContacts.CONTACT_ID} = ?",
+                        arrayOf(existingId),
+                        null
+                    )?.use { c -> if (c.moveToFirst()) c.getLong(0) else null }
+                    if (rawId != null) {
+                        val ops = arrayListOf(
+                            ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                                .withValue(ContactsContract.Data.RAW_CONTACT_ID, rawId)
+                                .withValue(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE)
+                                .withValue(ContactsContract.CommonDataKinds.StructuredName.DISPLAY_NAME, cleanName)
+                                .build()
+                        )
+                        cr.applyBatch(ContactsContract.AUTHORITY, ops)
+                    }
+                }
+                existingId
+            } else {
+                val ops = arrayListOf(
+                    ContentProviderOperation.newInsert(ContactsContract.RawContacts.CONTENT_URI)
+                        .withValue(ContactsContract.RawContacts.ACCOUNT_TYPE, null)
+                        .withValue(ContactsContract.RawContacts.ACCOUNT_NAME, null)
+                        .build(),
+                    ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                        .withValueBackReference(ContactsContract.Data.RAW_CONTACT_ID, 0)
+                        .withValue(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE)
+                        .withValue(ContactsContract.CommonDataKinds.StructuredName.DISPLAY_NAME, cleanName)
+                        .build(),
+                    ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                        .withValueBackReference(ContactsContract.Data.RAW_CONTACT_ID, 0)
+                        .withValue(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE)
+                        .withValue(ContactsContract.CommonDataKinds.Phone.NUMBER, cleanPhone)
+                        .withValue(ContactsContract.CommonDataKinds.Phone.TYPE, ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE)
+                        .build()
+                )
+                val res = cr.applyBatch(ContactsContract.AUTHORITY, ops)
+                val rawUri = res.firstOrNull()?.uri ?: return@runCatching null
+                val rawId = android.content.ContentUris.parseId(rawUri)
+                cr.query(
+                    ContactsContract.RawContacts.CONTENT_URI,
+                    arrayOf(ContactsContract.RawContacts.CONTACT_ID),
+                    "${ContactsContract.RawContacts._ID} = ?",
+                    arrayOf(rawId.toString()),
+                    null
+                )?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+            }
+        }.getOrNull()
     }
 }

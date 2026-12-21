@@ -166,12 +166,14 @@ class BridgeService : Service() {
             val subId = dualSim.getSubscriptionIdForSlot(slot) ?: -1
             if (event == "call.incoming") {
                 if (activeMode == "cf") cfClient?.requestIceRefresh()
+                val contactName = telephony.lookupContactName(number)
                 sendPeer("call.incoming", JSONObject().apply {
                     put("call_id", callId)
                     put("sim_slot", slot)
                     put("subscription_id", subId)
                     put("carrier_name", carrier)
                     put("remote_number", number)
+                    if (!contactName.isNullOrBlank()) put("contact_name", contactName)
                     put("routing_mode_used", config.routingMode)
                     put("phone_mic_muted", BridgeInCallService.phoneMicMuted)
                 })
@@ -180,6 +182,7 @@ class BridgeService : Service() {
                     put("call_id", callId)
                     put("state", state)
                     put("sim_slot", slot)
+                    if (number.isNotBlank()) put("remote_number", number)
                     put("phone_mic_muted", BridgeInCallService.phoneMicMuted)
                 })
                 if ((state == "ended" || state == "rejected") && (webRtc.activeCallId == null || callId == webRtc.activeCallId)) {
@@ -544,6 +547,24 @@ class BridgeService : Service() {
                 }
             }
             "contacts.sync_request", "sync.request" -> scope.launch { pushSyncOverWs() }
+            "contact.upsert" -> {
+                val name = p.optString("display_name").trim()
+                val phone = p.optString("phone").trim()
+                val cid = p.optString("contact_id").trim().takeIf { it.isNotEmpty() && !it.startsWith("local:") }
+                if (name.isNotEmpty() && phone.isNotEmpty()) {
+                    scope.launch {
+                        val savedId = telephony.upsertContact(name, phone, cid)
+                        if (savedId != null) {
+                            emitLog("Contact saved on server: $name ($phone)")
+                            val isMqtt = activeMode == "mqtt"
+                            val contacts = telephony.readContacts(if (isMqtt) 150 else 500)
+                            sendPeer("sync.contacts", JSONObject().put("items", contacts).put("is_partial", isMqtt))
+                        } else {
+                            emitLog("Contact save failed: $name (grant WRITE_CONTACTS on server)")
+                        }
+                    }
+                }
+            }
             "ota.install_github" -> {
                 val url = p.optString("url")
                 val sha = p.optString("sha256").takeIf { it.isNotBlank() }

@@ -373,38 +373,61 @@ class MainActivity : AppCompatActivity() {
         val rawSlot = item.optInt("sim_slot", 0)
         val slot = ClientLogic.resolveSelectedSim(rawSlot, prefs.activeSimSlots)
         val callId = item.optString("call_id")
-        val actions = arrayOf(
-            getString(R.string.history_action_call, slot + 1),
-            getString(R.string.history_action_sms, slot + 1),
-            getString(R.string.history_action_copy),
-            getString(R.string.history_action_delete)
-        )
-        AlertDialog.Builder(this)
-            .setTitle(ClientLogic.optCleanString(item, "contact_name") ?: remote)
-            .setItems(actions) { _, which ->
-                when (which) {
-                    0 -> {
-                        if (!ClientService.connected || !ClientService.phoneOnline || ClientService.instance?.dial(remote, slot) != true) {
-                            Toast.makeText(this, getString(R.string.toast_server_offline), Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                    1 -> openSmsThread(slot, remote)
-                    2 -> {
-                        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        cm.setPrimaryClip(ClipData.newPlainText("Phone", remote))
-                        Toast.makeText(this, getString(R.string.toast_copied_val, remote), Toast.LENGTH_SHORT).show()
-                    }
-                    3 -> {
-                        dbExec.execute {
-                            db.deleteCall(callId)
-                            runOnUiThread {
-                                if (!isFinishing && !isDestroyed) refreshHistory()
+        dbExec.execute {
+            val existing = db.lookupContact(remote)
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                val contactActionLabel = getString(if (existing != null) R.string.contact_action_edit else R.string.contact_action_create)
+                val actions = arrayOf(
+                    getString(R.string.history_action_call, slot + 1),
+                    getString(R.string.history_action_sms, slot + 1),
+                    contactActionLabel,
+                    getString(R.string.history_action_copy),
+                    getString(R.string.history_action_delete)
+                )
+                AlertDialog.Builder(this)
+                    .setTitle(existing?.optString("display_name")?.takeIf { it.isNotBlank() } ?: ClientLogic.optCleanString(item, "contact_name") ?: remote)
+                    .setItems(actions) { _, which ->
+                        when (which) {
+                            0 -> {
+                                if (!ClientService.connected || !ClientService.phoneOnline || ClientService.instance?.dial(remote, slot) != true) {
+                                    Toast.makeText(this, getString(R.string.toast_server_offline), Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                            1 -> openSmsThread(slot, remote)
+                            2 -> if (existing != null) {
+                                showContactEditorDialog(
+                                    existingId = existing.optString("contact_id"),
+                                    initialName = existing.optString("display_name"),
+                                    initialPhone = existing.optString("phone_display").ifBlank { remote },
+                                    lockPhone = true
+                                )
+                            } else {
+                                showContactEditorDialog(
+                                    existingId = null,
+                                    initialName = "",
+                                    initialPhone = remote,
+                                    lockPhone = false
+                                )
+                            }
+                            3 -> {
+                                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                cm.setPrimaryClip(ClipData.newPlainText("Phone", remote))
+                                Toast.makeText(this, getString(R.string.toast_copied_val, remote), Toast.LENGTH_SHORT).show()
+                            }
+                            4 -> {
+                                dbExec.execute {
+                                    db.deleteCall(callId)
+                                    runOnUiThread {
+                                        if (!isFinishing && !isDestroyed) refreshHistory()
+                                    }
+                                }
                             }
                         }
                     }
-                }
+                    .show()
             }
-            .show()
+        }
     }
 
     private fun setupSettings() {
@@ -936,7 +959,19 @@ class MainActivity : AppCompatActivity() {
         })
     }
 
-    private fun showAddContactDialog() {
+    private fun showAddContactDialog() = showContactEditorDialog(
+        existingId = null,
+        initialName = "",
+        initialPhone = "",
+        lockPhone = false
+    )
+
+    private fun showContactEditorDialog(
+        existingId: String?,
+        initialName: String,
+        initialPhone: String,
+        lockPhone: Boolean
+    ) {
         val d = resources.displayMetrics.density
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -945,29 +980,39 @@ class MainActivity : AppCompatActivity() {
         val etName = EditText(this).apply {
             hint = getString(R.string.contact_hint_name)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS
+            setText(initialName)
+            setSelection(text.length)
             setTextColor(ContextCompat.getColor(this@MainActivity, R.color.on_surface))
             setHintTextColor(ContextCompat.getColor(this@MainActivity, R.color.on_surface_muted))
         }
         val etPhone = EditText(this).apply {
             hint = getString(R.string.contact_hint_phone)
             inputType = InputType.TYPE_CLASS_PHONE
-            setTextColor(ContextCompat.getColor(this@MainActivity, R.color.on_surface))
+            setText(initialPhone)
+            isEnabled = !lockPhone
+            setTextColor(ContextCompat.getColor(this@MainActivity, if (lockPhone) R.color.on_surface_muted else R.color.on_surface))
             setHintTextColor(ContextCompat.getColor(this@MainActivity, R.color.on_surface_muted))
         }
         box.addView(etName)
         box.addView(etPhone)
         AlertDialog.Builder(this)
-            .setTitle(getString(R.string.contact_new_title))
+            .setTitle(getString(if (existingId != null) R.string.contact_edit_title else R.string.contact_new_title))
             .setView(box)
             .setPositiveButton(getString(R.string.btn_save)) { _, _ ->
                 val name = etName.text.toString().trim()
-                val phone = ClientLogic.normalizePhone(etPhone.text.toString())
+                val phone = if (lockPhone) initialPhone.trim() else ClientLogic.normalizePhone(etPhone.text.toString())
                 if (name.isEmpty() || phone.isEmpty()) {
                     Toast.makeText(this, getString(R.string.toast_fill_name_phone), Toast.LENGTH_SHORT).show()
                     return@setPositiveButton
                 }
                 dbExec.execute {
-                    db.addLocalContact(name, phone)
+                    if (existingId != null) {
+                        db.updateContactName(existingId, name)
+                        ClientService.instance?.upsertContactOnServer(name, phone, existingId)
+                    } else {
+                        db.addLocalContact(name, phone)
+                        ClientService.instance?.upsertContactOnServer(name, phone)
+                    }
                     runOnUiThread {
                         if (!isFinishing && !isDestroyed) {
                             refreshContacts(findViewById<EditText>(R.id.etContactSearch).text.toString())
@@ -985,7 +1030,12 @@ class MainActivity : AppCompatActivity() {
         val cid = item.optString("contact_id")
         val name = item.optString("display_name")
         val num = item.optString("phone_display")
-        val actions = arrayOf(getString(R.string.contact_action_call), getString(R.string.contact_action_sms), getString(R.string.contact_action_delete))
+        val actions = arrayOf(
+            getString(R.string.contact_action_call),
+            getString(R.string.contact_action_sms),
+            getString(R.string.contact_action_edit),
+            getString(R.string.contact_action_delete)
+        )
         AlertDialog.Builder(this)
             .setTitle(name.ifBlank { num })
             .setItems(actions) { _, which ->
@@ -997,7 +1047,13 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                     1 -> openSmsThread(ClientLogic.resolveSelectedSim(prefs.defaultSimSlot, prefs.activeSimSlots), num)
-                    2 -> {
+                    2 -> showContactEditorDialog(
+                        existingId = cid,
+                        initialName = name,
+                        initialPhone = num,
+                        lockPhone = true
+                    )
+                    3 -> {
                         AlertDialog.Builder(this)
                             .setTitle(getString(R.string.contact_delete_title))
                             .setMessage(getString(R.string.contact_delete_msg, name, num))

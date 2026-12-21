@@ -121,6 +121,8 @@ class ClientLogicTest {
     fun buildWsUrl_supportsP2pAndVpsModes() {
         assertEquals("ws://100.64.1.2:8765/", ClientLogic.buildWsUrl("p2p", "100.64.1.2:8765"))
         assertEquals("ws://100.64.1.2:8765/", ClientLogic.buildWsUrl("p2p", "ws://100.64.1.2:8765/"))
+        assertEquals("ws://100.64.1.2:8765/", ClientLogic.buildWsUrl("p2p", "http://100.64.1.2:8765/"))
+        assertEquals("ws://100.64.1.2:8765/", ClientLogic.buildWsUrl("p2p", "https://100.64.1.2:8765/"))
         assertEquals(
             "wss://example.com/ws/bridge/web",
             ClientLogic.buildWsUrl("vps", "https://example.com/")
@@ -189,6 +191,7 @@ class ClientLogicTest {
         assertEquals("MTS", ClientLogic.normalizeSmsAddress("MTS"))
         assertEquals("+79991234567", ClientLogic.normalizeSmsAddress("+7 (999) 123-45-67"))
         assertEquals("http://100.64.1.2:8766/update", ClientLogic.buildBridgeUpdateUrl("100.64.1.2:8765"))
+        assertEquals("http://100.64.1.2:8766/update", ClientLogic.buildBridgeUpdateUrl("http://100.64.1.2:8765/"))
         assertEquals("http://100.64.1.2:9001/update", ClientLogic.buildBridgeUpdateUrl("ws://100.64.1.2:9000/"))
         assertEquals("http://[fd7a:115c:a1e0::1]:8766/update", ClientLogic.buildBridgeUpdateUrl("fd7a:115c:a1e0::1"))
         assertEquals("http://[fd7a:115c:a1e0::1]:9001/update", ClientLogic.buildBridgeUpdateUrl("[fd7a:115c:a1e0::1]:9000"))
@@ -446,5 +449,20 @@ class ClientLogicTest {
         assertEquals(2, ClientLogic.resolveSelectedSim(2, listOf(0, 1, 2, 3)))
         assertEquals(1, ClientLogic.resolveSelectedSim(0, listOf(1, 3)))
         assertEquals(0, ClientLogic.resolveSelectedSim(3, listOf(0, 1)))
+    }
+
+    @Test
+    fun shouldIgnoreStaleCallState_preventsEndedCallResurrection() {
+        val ended = setOf("c-dead")
+        // Stale non-terminal event for recently hung-up call must be ignored
+        assertTrue(ClientLogic.shouldIgnoreStaleCallState("c-dead", false, null, ended))
+        assertTrue(ClientLogic.shouldIgnoreStaleCallState("", false, null, emptySet()))
+        // Terminal event when no active call is ignored
+        assertTrue(ClientLogic.shouldIgnoreStaleCallState("c-dead", true, null, ended))
+        // Brand-new call state is allowed when idle
+        assertFalse(ClientLogic.shouldIgnoreStaleCallState("c-new", false, null, ended))
+        // Different call ID ignored while another call is active
+        assertTrue(ClientLogic.shouldIgnoreStaleCallState("c-other", false, "c-live", ended))
+        assertFalse(ClientLogic.shouldIgnoreStaleCallState("c-live", false, "c-live", ended))
     }
 }

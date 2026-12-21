@@ -65,6 +65,9 @@
     <string name="hint_search_contacts">Search by name or number…</string>
     <string name="cd_add_contact">Add contact</string>
     <string name="contact_new_title">New contact</string>
+    <string name="contact_edit_title">Edit contact</string>
+    <string name="contact_action_edit">Edit contact</string>
+    <string name="contact_action_create">Create contact</string>
     <string name="contact_hint_name">Name</string>
     <string name="contact_hint_phone">+15551234567</string>
     <string name="toast_fill_name_phone">Enter name and number</string>

@@ -39,6 +39,13 @@ object ClientLogic {
         return !activeCallId.isNullOrBlank() && activeCallState != "idle"
     }
 
+    /** True when a non-terminal call.state event should be ignored (blank ID or belongs to a recently ended call). */
+    fun shouldIgnoreStaleCallState(callId: String, isTerminal: Boolean, activeCallId: String?, endedCallIds: Set<String>): Boolean {
+        if (isTerminal) return activeCallId == null
+        if (callId.isBlank() || callId in endedCallIds) return true
+        return activeCallId != null && callId != activeCallId
+    }
+
     /** Returns the chronometer base timestamp excluding accumulated/active hold duration. */
     fun callChronometerBaseMs(
         connectedAtMs: Long,
@@ -282,9 +289,11 @@ object ClientLogic {
         return zipFallback
     }
 
+    private val anySchemePrefixRegex = Regex("""^(?:ws|wss|http|https)://""", RegexOption.IGNORE_CASE)
+
     /** Maps P2P WS host:port (e.g. 100.64.1.2:8765 or [fd7a::1]:8765) to OTA HTTP URL on port+1 (8766). */
     fun buildBridgeUpdateUrl(p2pAddr: String): String? {
-        val clean = p2pAddr.trim().removePrefix("ws://").removePrefix("wss://").trimEnd('/')
+        val clean = p2pAddr.trim().replaceFirst(anySchemePrefixRegex, "").trimEnd('/')
         if (clean.isBlank()) return null
         val (host, wsPort) = when {
             clean.startsWith("[") -> {
@@ -325,7 +334,12 @@ object ClientLogic {
         return if (mode == "vps" || mode == "cf") {
             SharedHelpers.buildRelayWsUrl(trimmed, "/ws/bridge/web")
         } else {
-            val base = if (trimmed.startsWith("ws://") || trimmed.startsWith("wss://")) trimmed else "ws://$trimmed"
+            val base = when {
+                trimmed.startsWith("ws://", ignoreCase = true) || trimmed.startsWith("wss://", ignoreCase = true) -> trimmed
+                trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true) ->
+                    "ws://${trimmed.replaceFirst(anySchemePrefixRegex, "")}"
+                else -> "ws://$trimmed"
+            }
             "$base/"
         }
     }

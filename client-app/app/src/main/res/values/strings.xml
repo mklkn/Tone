@@ -1,0 +1,230 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Tone Client</string>
+
+    <!-- Language dropdown -->
+    <string name="language_section_label">Language</string>
+    <string name="lang_system">System default</string>
+    <string name="lang_ru">Русский</string>
+    <string name="lang_en">English</string>
+
+    <!-- Bottom navigation -->
+    <string name="nav_calls">Calls</string>
+    <string name="nav_sms">SMS</string>
+    <string name="nav_contacts">Contacts</string>
+    <string name="nav_history">History</string>
+    <string name="nav_settings">Settings</string>
+
+    <!-- Header & status -->
+    <string name="status_off">Off</string>
+    <string name="status_online">Online</string>
+    <string name="status_offline">Offline</string>
+    <string name="status_vps_wait">VPS · server offline</string>
+    <string name="status_cf_wait">CF · waiting for server</string>
+    <string name="status_mqtt_wait">MQTT · waiting for server</string>
+    <string name="cd_toggle_client">Enable or disable Tone Client</string>
+    <string name="cd_sync">Sync</string>
+    <string name="toast_syncing">Syncing…</string>
+    <string name="toast_server_offline">Server is offline</string>
+    <string name="toast_enter_addr_token">Enter IP:port and token</string>
+
+    <!-- Dialer -->
+    <string name="hint_phone_number">Phone number</string>
+    <string name="cd_delete_digit">Delete</string>
+    <string name="btn_ussd">USSD</string>
+    <string name="btn_call">Call</string>
+
+    <!-- SMS -->
+    <string name="sms_empty">No SMS on this SIM yet</string>
+    <string name="cd_new_sms">New SMS</string>
+    <string name="cd_write_sms">Write SMS</string>
+    <string name="sms_new_title">New SMS (%1$s)</string>
+    <string name="sms_new_hint">+15551234567 or 900</string>
+    <string name="btn_open_chat">Open chat</string>
+    <string name="btn_cancel">Cancel</string>
+    <string name="btn_close">Close</string>
+    <string name="btn_save">Save</string>
+    <string name="btn_delete">Delete</string>
+    <string name="btn_clear">Clear</string>
+    <string name="cd_back">Back</string>
+    <string name="cd_call">Call</string>
+    <string name="cd_clear_thread">Clear chat</string>
+    <string name="cd_send">Send</string>
+    <string name="hint_message">Message…</string>
+    <string name="sms_clear_title">Clear entire conversation?</string>
+    <string name="sms_clear_msg">All SMS with %1$s on SIM %2$d will be removed from this phone.</string>
+    <string name="sms_msg_title">Message</string>
+    <string name="sms_copy_text">Copy text</string>
+    <string name="sms_delete_msg">Delete message</string>
+    <string name="toast_copied">Copied</string>
+    <string name="toast_copied_val">Copied: %1$s</string>
+    <string name="sms_tap_copy_otp">Tap to copy code %1$s</string>
+    <string name="toast_otp_copied">Code %1$s copied</string>
+
+    <!-- Contacts -->
+    <string name="hint_search_contacts">Search by name or number…</string>
+    <string name="cd_add_contact">Add contact</string>
+    <string name="contact_new_title">New contact</string>
+    <string name="contact_hint_name">Name</string>
+    <string name="contact_hint_phone">+15551234567</string>
+    <string name="toast_fill_name_phone">Enter name and number</string>
+    <string name="contact_action_call">Call</string>
+    <string name="contact_action_sms">Write SMS</string>
+    <string name="contact_action_delete">Delete contact</string>
+    <string name="contact_delete_title">Delete contact?</string>
+    <string name="contact_delete_msg">%1$s (%2$s) will be removed from Tone Client.</string>
+
+    <!-- History -->
+    <string name="filter_all">All</string>
+    <string name="filter_missed">Missed</string>
+    <string name="history_dir_in">In</string>
+    <string name="history_dir_out">Out</string>
+    <string name="history_action_call">Call (SIM %1$d)</string>
+    <string name="history_action_sms">Write SMS (SIM %1$d)</string>
+    <string name="history_action_copy">Copy number</string>
+    <string name="history_action_delete">Delete record</string>
+
+    <!-- USSD -->
+    <string name="ussd_loading">Loading…</string>
+    <string name="ussd_empty">No history yet</string>
+    <string name="ussd_run">Run</string>
+    <string name="ussd_sent">Sent: %1$s</string>
+
+    <!-- Settings: Connection -->
+    <string name="settings_connection">Connection</string>
+    <string name="btn_scan_qr">Scan QR code from Tone Server</string>
+    <string name="mode_p2p">P2P (Tailscale)</string>
+    <string name="mode_mqtt">No Tailscale (MQTT + E2E)</string>
+    <string name="mode_cf">Cloudflare (E2E + TURN)</string>
+    <string name="mode_vps">VPS</string>
+    <string name="settings_conn_hint">Saved once, reconnects automatically</string>
+    <string name="hint_mqtt_broker">WSS broker (empty = EMQX + HiveMQ fallback)</string>
+    <string name="hint_turn_url">TURN (opt., for strict 4G): turn:host:3478</string>
+    <string name="hint_turn_user">TURN user</string>
+    <string name="hint_turn_pass">TURN password</string>
+    <string name="hint_client_token">Token / E2E key</string>
+    <string name="btn_save_connect">Save and connect</string>
+    <string name="err_enter_addr">Enter address</string>
+    <string name="err_enter_token">Enter token</string>
+    <string name="err_enter_qr_key">Scan QR or enter key</string>
+    <string name="toast_cf_scan_qr">For Cloudflare, scan the QR code from Tone Server</string>
+    <string name="toast_saved_connecting">Saved, connecting…</string>
+    <string name="toast_camera_perm">Camera permission is required to scan QR</string>
+    <string name="qr_prompt">Point camera at Tone Server QR code</string>
+    <string name="toast_vps_qr_saved">VPS address saved — enter client token</string>
+    <string name="toast_qr_exchanging">Exchanging one-time QR (%1$s)…</string>
+    <string name="toast_qr_paired">✓ Paired! One-time QR expired.</string>
+    <string name="toast_qr_error">QR exchange error</string>
+    <string name="toast_qr_read_error">Could not read QR code</string>
+
+    <!-- Settings: SIM & Routing -->
+    <string name="settings_default_sim">Default SIM for calls:</string>
+    <string name="toast_default_sim">SIM %1$d set as default</string>
+    <string name="settings_incoming_calls">Incoming calls</string>
+    <string name="routing_pc_only">This phone only (server silent)</string>
+    <string name="routing_both">Both phones ring (server and this)</string>
+    <string name="routing_reject_offline">Reject if this phone is offline</string>
+    <string name="btn_open_setup">Setup &amp; permissions wizard</string>
+
+    <!-- Settings: Updates -->
+    <string name="settings_updates">Updates</string>
+    <string name="updates_versions_init">Client: — | Server: not connected</string>
+    <string name="updates_versions_fmt">Client: %1$s  |  Server: %2$s</string>
+    <string name="updates_server_disconnected">not connected</string>
+    <string name="sw_auto_update">Auto-check GitHub (on launch and every 12 h)</string>
+    <string name="btn_check_updates">Check GitHub for updates</string>
+    <string name="btn_update_client_gh">Update Tone Client (GitHub)</string>
+    <string name="btn_update_server_gh">Update Tone Server (GitHub)</string>
+    <string name="btn_update_server_file">Update Tone Server (APK / Magisk ZIP)</string>
+    <string name="hint_update_p2p">Uploading to server works over Tailscale P2P (port 8766)</string>
+    <string name="hint_update_switch_p2p">Switch to P2P (Tailscale) to update Tone Server</string>
+    <string name="hint_update_cf_auto">Cloudflare is configured automatically via QR from Tone Server</string>
+    <string name="upd_need_p2p">Enable P2P (Tailscale) and save server IP and token</string>
+    <string name="upd_checking">Checking releases for %1$s…</string>
+    <string name="upd_btn_client_new">Update Tone Client to %1$s</string>
+    <string name="upd_btn_client_same">Reinstall Tone Client (%1$s)</string>
+    <string name="upd_btn_server_new">Update Tone Server to %1$s</string>
+    <string name="upd_btn_server_same">Send Tone Server (%1$s)</string>
+    <string name="upd_available">Update %1$s available!</string>
+    <string name="upd_up_to_date">Up to date (%1$s).</string>
+    <string name="upd_auto_toast">Tone: update %1$s available (Settings → Updates)</string>
+    <string name="upd_check_err">Check failed: %1$s</string>
+    <string name="upd_uploading_pct">Uploading to server: %1$d%%</string>
+    <string name="upd_verifying_installing">Verifying and installing on server…</string>
+    <string name="upd_already_running">Update already in progress…</string>
+    <string name="upd_downloading">Downloading %1$s…</string>
+    <string name="upd_preparing">Preparing file…</string>
+    <string name="upd_installer_opened">Android installer opened for %1$s</string>
+    <string name="upd_allow_unknown">Allow installs from this source and tap again</string>
+    <string name="upd_client_err">Client download error: %1$s</string>
+    <string name="upd_server_rebooting">Server rebooting (installing update)…</string>
+    <string name="upd_server_err">Update error: %1$s</string>
+
+    <!-- Settings: Theme, Log & Support -->
+    <string name="settings_theme">Appearance</string>
+    <string name="cd_theme_dark">Dark theme</string>
+    <string name="cd_theme_auto">System theme</string>
+    <string name="cd_theme_light">Light theme</string>
+    <string name="settings_log">Connection log</string>
+    <string name="author_credit">Developer: mklkn</string>
+    <string name="btn_support_author">Support the author</string>
+    <string name="donation_title">Support the author</string>
+    <string name="donation_cd_copy">Copy %1$s</string>
+    <string name="donation_copied">%1$s: copied</string>
+
+    <!-- Call screen -->
+    <string name="call_unknown">Unknown</string>
+    <string name="call_state_ringing">Incoming call…</string>
+    <string name="call_state_dialing">Calling…</string>
+    <string name="call_state_connecting">Connecting WebRTC…</string>
+    <string name="call_state_holding">On hold</string>
+    <string name="call_state_active">Active</string>
+    <string name="call_btn_mute_server_mic">Mute server mic</string>
+    <string name="call_btn_server_mic_muted">Server mic muted</string>
+    <string name="call_btn_mic">Mic</string>
+    <string name="call_btn_audio">Audio</string>
+    <string name="call_btn_hold">Hold</string>
+    <string name="call_btn_hangup">End</string>
+    <string name="call_btn_answer">Answer</string>
+    <string name="route_headset">Headset</string>
+    <string name="route_earpiece">Earpiece</string>
+    <string name="route_speaker">Speaker</string>
+
+    <!-- Setup wizard -->
+    <string name="setup_title">Tone Client Setup</string>
+    <string name="setup_desc">Enable all permissions below so incoming calls open instantly and stay connected in the background. Completed items turn green.</string>
+    <string name="setup_perms_todo">Grant mic, notifications, Bluetooth</string>
+    <string name="setup_perms_done">Mic, notifications, Bluetooth — granted</string>
+    <string name="setup_overlay_todo">Display over other apps</string>
+    <string name="setup_overlay_done">Display over other apps — allowed</string>
+    <string name="setup_fullscreen_todo">Allow full-screen calls (Android 14+)</string>
+    <string name="setup_fullscreen_done">Full-screen calls (Android 14+) — allowed</string>
+    <string name="setup_battery_todo">Unrestricted battery (24/7)</string>
+    <string name="setup_battery_done">Unrestricted background battery — enabled</string>
+    <string name="setup_autostart_aosp_done">AOSP background mode — no OEM autostart needed</string>
+    <string name="setup_autostart_aosp_todo">AOSP background mode</string>
+    <string name="setup_autostart_oem_done">Autostart (%1$s) — opened</string>
+    <string name="setup_autostart_oem_todo">Enable autostart (%1$s)</string>
+    <string name="setup_done">Done — open app</string>
+
+    <!-- Notifications & history date labels -->
+    <string name="date_today">Today</string>
+    <string name="date_yesterday">Yesterday</string>
+    <string name="ota_installed_fmt">Update installed: Tone Server v%1$s</string>
+    <string name="ota_failed_fmt">Update failed (Tone Server v%1$s; OTA: %2$s)</string>
+    <string name="ch_service">Connection status</string>
+    <string name="ch_calls">Incoming calls</string>
+    <string name="ch_sms">SMS messages</string>
+    <string name="ch_alerts">Battery &amp; link alerts</string>
+    <string name="notif_incoming_fmt">Incoming · %1$s</string>
+    <string name="active_call_banner_fmt">Return to call · %1$s · %2$s</string>
+    <string name="notif_missed_fmt">Missed · %1$s</string>
+    <string name="notif_copy_code_fmt">Copy %1$s</string>
+    <string name="alert_offline_title">Tone Server offline &gt; 5 min</string>
+    <string name="alert_offline_hint_p2p">Check power, Wi-Fi, and Tailscale on the server</string>
+    <string name="alert_offline_hint_net">Check power and internet on Tone Server</string>
+    <string name="alert_battery_title">Low server battery: %1$d%%</string>
+    <string name="alert_battery_hint">Running on battery — connect charger</string>
+    <string name="alert_temp_title">Server battery overheating: %1$.1f°C</string>
+    <string name="alert_temp_hint">Check charger and ventilation</string>
+</resources>

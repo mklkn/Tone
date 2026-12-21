@@ -1,0 +1,17 @@
+name = "tone-cf-relay"
+main = "src/index.js"
+compatibility_date = "2025-05-01"
+
+[durable_objects]
+bindings = [
+  { name = "RELAY_DO", class_name = "ToneRelayDO" }
+]
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["ToneRelayDO"]
+
+# Optional custom domain if *.workers.dev is filtered in your network:
+# routes = [
+#   { pattern = "relay.example.com/*", zone_name = "example.com" }
+# ]

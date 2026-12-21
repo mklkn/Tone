@@ -1,0 +1,230 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Tone Client</string>
+
+    <!-- Language dropdown -->
+    <string name="language_section_label">Язык приложения</string>
+    <string name="lang_system">Системный</string>
+    <string name="lang_ru">Русский</string>
+    <string name="lang_en">English</string>
+
+    <!-- Bottom navigation -->
+    <string name="nav_calls">Звонки</string>
+    <string name="nav_sms">SMS</string>
+    <string name="nav_contacts">Контакты</string>
+    <string name="nav_history">История</string>
+    <string name="nav_settings">Настройки</string>
+
+    <!-- Header & status -->
+    <string name="status_off">Выключено</string>
+    <string name="status_online">Онлайн</string>
+    <string name="status_offline">Оффлайн</string>
+    <string name="status_vps_wait">VPS · сервер оффлайн</string>
+    <string name="status_cf_wait">CF · ожидание сервера</string>
+    <string name="status_mqtt_wait">MQTT · ожидание сервера</string>
+    <string name="cd_toggle_client">Включить или выключить Tone Client</string>
+    <string name="cd_sync">Синхронизировать</string>
+    <string name="toast_syncing">Синхронизация…</string>
+    <string name="toast_server_offline">Сервер сейчас не в сети</string>
+    <string name="toast_enter_addr_token">Укажите IP:порт и токен</string>
+
+    <!-- Dialer -->
+    <string name="hint_phone_number">Номер телефона</string>
+    <string name="cd_delete_digit">Удалить</string>
+    <string name="btn_ussd">USSD</string>
+    <string name="btn_call">Позвонить</string>
+
+    <!-- SMS -->
+    <string name="sms_empty">На этой SIM пока нет SMS</string>
+    <string name="cd_new_sms">Новое SMS</string>
+    <string name="cd_write_sms">Написать SMS</string>
+    <string name="sms_new_title">Новое SMS (%1$s)</string>
+    <string name="sms_new_hint">+79991234567 или 900</string>
+    <string name="btn_open_chat">Открыть чат</string>
+    <string name="btn_cancel">Отмена</string>
+    <string name="btn_close">Закрыть</string>
+    <string name="btn_save">Сохранить</string>
+    <string name="btn_delete">Удалить</string>
+    <string name="btn_clear">Очистить</string>
+    <string name="cd_back">Назад</string>
+    <string name="cd_call">Позвонить</string>
+    <string name="cd_clear_thread">Очистить диалог</string>
+    <string name="cd_send">Отправить</string>
+    <string name="hint_message">Сообщение…</string>
+    <string name="sms_clear_title">Очистить весь диалог?</string>
+    <string name="sms_clear_msg">Все SMS с %1$s на SIM %2$d будут удалены с этого телефона.</string>
+    <string name="sms_msg_title">Сообщение</string>
+    <string name="sms_copy_text">Скопировать текст</string>
+    <string name="sms_delete_msg">Удалить сообщение</string>
+    <string name="toast_copied">Скопировано</string>
+    <string name="toast_copied_val">Скопировано: %1$s</string>
+    <string name="sms_tap_copy_otp">Нажми, чтобы скопировать код %1$s</string>
+    <string name="toast_otp_copied">Код %1$s скопирован</string>
+
+    <!-- Contacts -->
+    <string name="hint_search_contacts">Поиск по имени или номеру…</string>
+    <string name="cd_add_contact">Добавить контакт</string>
+    <string name="contact_new_title">Новый контакт</string>
+    <string name="contact_hint_name">Имя</string>
+    <string name="contact_hint_phone">+79991234567</string>
+    <string name="toast_fill_name_phone">Укажите имя и номер</string>
+    <string name="contact_action_call">Позвонить</string>
+    <string name="contact_action_sms">Написать SMS</string>
+    <string name="contact_action_delete">Удалить контакт</string>
+    <string name="contact_delete_title">Удалить контакт?</string>
+    <string name="contact_delete_msg">%1$s (%2$s) будет удалён из Tone Client.</string>
+
+    <!-- History -->
+    <string name="filter_all">Все</string>
+    <string name="filter_missed">Проп.</string>
+    <string name="history_dir_in">Вх.</string>
+    <string name="history_dir_out">Исх.</string>
+    <string name="history_action_call">Позвонить (SIM %1$d)</string>
+    <string name="history_action_sms">Написать SMS (SIM %1$d)</string>
+    <string name="history_action_copy">Скопировать номер</string>
+    <string name="history_action_delete">Удалить запись</string>
+
+    <!-- USSD -->
+    <string name="ussd_loading">Загрузка…</string>
+    <string name="ussd_empty">Истории пока нет</string>
+    <string name="ussd_run">Выполнить</string>
+    <string name="ussd_sent">Отправлено: %1$s</string>
+
+    <!-- Settings: Connection -->
+    <string name="settings_connection">Подключение</string>
+    <string name="btn_scan_qr">Сканировать QR-код с Tone Server</string>
+    <string name="mode_p2p">P2P (Tailscale)</string>
+    <string name="mode_mqtt">Без Tailscale (MQTT + E2E)</string>
+    <string name="mode_cf">Cloudflare (E2E + TURN)</string>
+    <string name="mode_vps">VPS</string>
+    <string name="settings_conn_hint">Сохраняется один раз, дальше подключается само</string>
+    <string name="hint_mqtt_broker">Брокер WSS (пусто = EMQX + резерв HiveMQ)</string>
+    <string name="hint_turn_url">TURN (опц., для строгого 4G): turn:host:3478</string>
+    <string name="hint_turn_user">TURN логин</string>
+    <string name="hint_turn_pass">TURN пароль</string>
+    <string name="hint_client_token">Токен / ключ E2E</string>
+    <string name="btn_save_connect">Сохранить и подключиться</string>
+    <string name="err_enter_addr">Введите адрес</string>
+    <string name="err_enter_token">Введите токен</string>
+    <string name="err_enter_qr_key">Отсканируйте QR или введите ключ</string>
+    <string name="toast_cf_scan_qr">Для Cloudflare отсканируйте QR с Tone Server</string>
+    <string name="toast_saved_connecting">Сохранено, подключаюсь…</string>
+    <string name="toast_camera_perm">Нужно разрешение камеры для сканирования QR</string>
+    <string name="qr_prompt">Наведите камеру на QR-код Tone Server</string>
+    <string name="toast_vps_qr_saved">Адрес VPS сохранён — введите токен клиента</string>
+    <string name="toast_qr_exchanging">Обмен одноразового QR (%1$s)…</string>
+    <string name="toast_qr_paired">✓ Привязано! Временный QR сгорел.</string>
+    <string name="toast_qr_error">Ошибка обмена QR</string>
+    <string name="toast_qr_read_error">Не удалось прочитать QR</string>
+
+    <!-- Settings: SIM & Routing -->
+    <string name="settings_default_sim">SIM для звонков по умолчанию:</string>
+    <string name="toast_default_sim">SIM %1$d по умолчанию</string>
+    <string name="settings_incoming_calls">Входящие звонки</string>
+    <string name="routing_pc_only">Только этот телефон (сервер молчит)</string>
+    <string name="routing_both">Оба телефона звонят (сервер и этот)</string>
+    <string name="routing_reject_offline">Сбрасывать, если этот телефон не в сети</string>
+    <string name="btn_open_setup">Мастер настройки и разрешений</string>
+
+    <!-- Settings: Updates -->
+    <string name="settings_updates">Обновления</string>
+    <string name="updates_versions_init">Client: — | Server: не подключён</string>
+    <string name="updates_versions_fmt">Client: %1$s  |  Server: %2$s</string>
+    <string name="updates_server_disconnected">не подключён</string>
+    <string name="sw_auto_update">Автообновление с GitHub (при запуске и раз в 12 ч)</string>
+    <string name="btn_check_updates">Проверить обновления на GitHub</string>
+    <string name="btn_update_client_gh">Обновить Tone Client (GitHub)</string>
+    <string name="btn_update_server_gh">Обновить Tone Server (GitHub)</string>
+    <string name="btn_update_server_file">Обновить Tone Server (APK / Magisk ZIP)</string>
+    <string name="hint_update_p2p">Отправка на сервер работает через Tailscale P2P (порт 8766)</string>
+    <string name="hint_update_switch_p2p">Для обновления Tone Server переключитесь на P2P (Tailscale)</string>
+    <string name="hint_update_cf_auto">Cloudflare настраивается автоматически по QR с Tone Server</string>
+    <string name="upd_need_p2p">Для обновления сервера включите P2P (Tailscale) и сохраните IP и токен</string>
+    <string name="upd_checking">Проверка релизов %1$s…</string>
+    <string name="upd_btn_client_new">Обновить Tone Client до %1$s</string>
+    <string name="upd_btn_client_same">Переустановить Tone Client (%1$s)</string>
+    <string name="upd_btn_server_new">Обновить Tone Server до %1$s</string>
+    <string name="upd_btn_server_same">Отправить Tone Server (%1$s)</string>
+    <string name="upd_available">Доступно обновление %1$s!</string>
+    <string name="upd_up_to_date">Установлена актуальная версия (%1$s).</string>
+    <string name="upd_auto_toast">Tone: доступно обновление %1$s (см. Настройки → Обновления)</string>
+    <string name="upd_check_err">Ошибка проверки: %1$s</string>
+    <string name="upd_uploading_pct">Загрузка на сервер: %1$d%%</string>
+    <string name="upd_verifying_installing">Проверка и установка на сервере…</string>
+    <string name="upd_already_running">Обновление уже выполняется…</string>
+    <string name="upd_downloading">Скачивание %1$s…</string>
+    <string name="upd_preparing">Подготовка файла…</string>
+    <string name="upd_installer_opened">Открыт установщик Android для %1$s</string>
+    <string name="upd_allow_unknown">Разрешите установку из этого источника и нажмите кнопку ещё раз</string>
+    <string name="upd_client_err">Ошибка загрузки Client: %1$s</string>
+    <string name="upd_server_rebooting">Перезагрузка сервера (установка обновления)…</string>
+    <string name="upd_server_err">Ошибка обновления: %1$s</string>
+
+    <!-- Settings: Theme, Log & Support -->
+    <string name="settings_theme">Тема оформления</string>
+    <string name="cd_theme_dark">Тёмная тема</string>
+    <string name="cd_theme_auto">Автоматическая тема</string>
+    <string name="cd_theme_light">Светлая тема</string>
+    <string name="settings_log">Журнал связи</string>
+    <string name="author_credit">Разработчик: mklkn</string>
+    <string name="btn_support_author">Поддержка автора</string>
+    <string name="donation_title">Поддержка автора</string>
+    <string name="donation_cd_copy">Копировать %1$s</string>
+    <string name="donation_copied">%1$s: скопировано</string>
+
+    <!-- Call screen -->
+    <string name="call_unknown">Неизвестный</string>
+    <string name="call_state_ringing">Входящий звонок…</string>
+    <string name="call_state_dialing">Вызов…</string>
+    <string name="call_state_connecting">Подключение WebRTC…</string>
+    <string name="call_state_holding">На удержании</string>
+    <string name="call_state_active">Активный</string>
+    <string name="call_btn_mute_server_mic">Глушить микрофон сервера</string>
+    <string name="call_btn_server_mic_muted">Микрофон сервера выкл</string>
+    <string name="call_btn_mic">Микр.</string>
+    <string name="call_btn_audio">Звук</string>
+    <string name="call_btn_hold">Пауза</string>
+    <string name="call_btn_hangup">Сбросить</string>
+    <string name="call_btn_answer">Ответить</string>
+    <string name="route_headset">Наушники</string>
+    <string name="route_earpiece">Трубка</string>
+    <string name="route_speaker">Динамик</string>
+
+    <!-- Setup wizard -->
+    <string name="setup_title">Первая настройка Tone Client</string>
+    <string name="setup_desc">Включите все разрешения, чтобы входящие звонки открывались мгновенно и связь не обрывалась в фоне. Выполненные кнопки становятся зелёными.</string>
+    <string name="setup_perms_todo">Выдать микрофон, уведомления, Bluetooth</string>
+    <string name="setup_perms_done">Микрофон, уведомления, Bluetooth — выданы</string>
+    <string name="setup_overlay_todo">Открывать звонок поверх приложений</string>
+    <string name="setup_overlay_done">Звонки поверх других приложений — разрешено</string>
+    <string name="setup_fullscreen_todo">Разрешить полноэкранные звонки (Android 14+)</string>
+    <string name="setup_fullscreen_done">Полноэкранные звонки (Android 14+) — разрешено</string>
+    <string name="setup_battery_todo">Без ограничений батареи (24/7)</string>
+    <string name="setup_battery_done">Работа в фоне без ограничений — включено</string>
+    <string name="setup_autostart_aosp_done">Фоновый режим AOSP — автозапуск OEM не требуется</string>
+    <string name="setup_autostart_aosp_todo">Фоновый режим AOSP</string>
+    <string name="setup_autostart_oem_done">Автозапуск (%1$s) — открыто</string>
+    <string name="setup_autostart_oem_todo">Включить автозапуск (%1$s)</string>
+    <string name="setup_done">Готово — перейти к приложению</string>
+
+    <!-- Notifications & history date labels -->
+    <string name="date_today">Сегодня</string>
+    <string name="date_yesterday">Вчера</string>
+    <string name="ota_installed_fmt">Обновление установлено: Tone Server v%1$s</string>
+    <string name="ota_failed_fmt">Обновление не установлено (Tone Server v%1$s; OTA: %2$s)</string>
+    <string name="ch_service">Статус соединения</string>
+    <string name="ch_calls">Входящие звонки</string>
+    <string name="ch_sms">Сообщения SMS</string>
+    <string name="ch_alerts">Тревоги батареи и связи</string>
+    <string name="notif_incoming_fmt">Входящий · %1$s</string>
+    <string name="active_call_banner_fmt">Вернуться к звонку · %1$s · %2$s</string>
+    <string name="notif_missed_fmt">Пропущенный · %1$s</string>
+    <string name="notif_copy_code_fmt">Копировать %1$s</string>
+    <string name="alert_offline_title">Tone Server не в сети &gt; 5 мин</string>
+    <string name="alert_offline_hint_p2p">Проверьте питание, Wi-Fi и Tailscale на сервере</string>
+    <string name="alert_offline_hint_net">Проверьте питание и интернет на Tone Server</string>
+    <string name="alert_battery_title">Низкий заряд сервера: %1$d%%</string>
+    <string name="alert_battery_hint">Телефон работает не от зарядки — подключите питание</string>
+    <string name="alert_temp_title">Перегрев батареи сервера: %1$.1f°C</string>
+    <string name="alert_temp_hint">Рекомендуется проверить зарядку/вентиляцию</string>
+</resources>

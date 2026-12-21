@@ -1,0 +1,112 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Tone Server</string>
+    <string name="server_subtitle">Calls &amp; SMS gateway</string>
+    <string name="status_not_started">Status: stopped</string>
+    <string name="pair_ip_empty">Tailscale IP: —</string>
+
+    <!-- Language dropdown -->
+    <string name="language_section_label">Language</string>
+    <string name="lang_system">System default</string>
+    <string name="lang_ru">Русский</string>
+    <string name="lang_en">English</string>
+
+    <!-- Status & pairing card -->
+    <string name="btn_show_qr">Show QR code for client (5 min)</string>
+    <string name="btn_copy_pair_default">Copy IP and token</string>
+    <string name="btn_copy_mqtt">Copy MQTT + TURN key</string>
+    <string name="btn_copy_cf">Copy Worker URL</string>
+    <string name="btn_copy_vps">Copy VPS URL</string>
+    <string name="btn_copy_p2p">Copy IP and token (P2P)</string>
+
+    <!-- Mode & control -->
+    <string name="card_conn_control">Connection &amp; control</string>
+    <string name="mode_p2p">P2P (Tailscale)</string>
+    <string name="mode_mqtt">No Tailscale (MQTT + E2E)</string>
+    <string name="mode_cf">Cloudflare (E2E + TURN)</string>
+    <string name="mode_vps">VPS</string>
+    <string name="hint_vps_url">VPS URL (https://example.com)</string>
+    <string name="hint_cf_worker_url">Cloudflare Worker URL (https://…)</string>
+    <string name="hint_cf_phone_token">Worker secret (PHONE_TOKEN)</string>
+    <string name="btn_cf_gen_token">Generate secret</string>
+    <string name="btn_cf_help">Guide ?</string>
+    <string name="hint_mqtt_broker">WSS broker (empty = EMQX + HiveMQ fallback)</string>
+    <string name="hint_turn_url">TURN (opt., for strict 4G): turn:host:3478</string>
+    <string name="hint_turn_user">TURN user</string>
+    <string name="hint_turn_pass">TURN password</string>
+    <string name="hint_token">Access token</string>
+    <string name="btn_start">Start server</string>
+    <string name="btn_stop">Stop</string>
+    <string name="btn_sync_now">Sync calls / SMS / contacts</string>
+
+    <!-- Audio tests -->
+    <string name="card_audio_test">Audio test (during a call)</string>
+    <string name="btn_test_rx">Test RX (3s)</string>
+    <string name="btn_test_tx">Test TX (2/3)</string>
+    <string name="sw_hw_dl_mute">Hardware speaker &amp; mic mute (MediaTek HAL DL/UL_Mute)</string>
+    <string name="btn_test_silent">Silence test (DL_Mute)</string>
+
+    <!-- Setup & 24/7 -->
+    <string name="card_setup_power">Setup &amp; 24/7 power</string>
+    <string name="btn_open_setup">Setup &amp; permissions wizard</string>
+    <string name="sw_charge_limit">Charge limit 60–80% (if kernel supports it)</string>
+    <string name="card_log">Log</string>
+
+    <!-- Dialogs & messages -->
+    <string name="btn_ok">Got it</string>
+    <string name="btn_cancel">Cancel</string>
+    <string name="btn_close">Close</string>
+    <string name="btn_restart">Restart</string>
+    <string name="btn_refresh_qr">Refresh QR</string>
+    <string name="btn_rotate_key">Rotate key</string>
+    <string name="cf_help_title">Cloudflare setup (no PC)</string>
+    <string name="cf_help_msg">1. Tap \"Generate secret\" — PHONE_TOKEN is copied to clipboard.\n\n2. On your phone browser, open \"Deploy to Cloudflare\" from the repo README and sign in to a free Cloudflare account.\n\n3. Under Worker → Settings → Variables and Secrets, add Secret:\n• PHONE_TOKEN = paste the copied secret.\n• (Opt., for 4G) Realtime → TURN Server → Create TURN key → add TURN_KEY_ID and TURN_KEY_API_TOKEN.\n• CLIENT_TOKEN is not needed — the Worker generates it.\n\n4. Test in browser (VPN off): https://&lt;your-worker&gt;/healthz\n\n5. Paste the Worker URL here → Start server → Show QR → scan in Tone Client.</string>
+    <string name="toast_cf_token_copied">PHONE_TOKEN created and copied — paste it into Cloudflare</string>
+    <string name="toast_tailscale_missing">Tailscale IP not found — enable Tailscale</string>
+    <string name="toast_copied">Copied!</string>
+    <string name="active_call_title">Active call in progress</string>
+    <string name="active_call_msg">Restarting the server will interrupt call audio. Restart now?</string>
+    <string name="toast_start_first">Tap \"Start server\" first</string>
+    <string name="toast_key_rotated">Key rotated — old client disconnected</string>
+    <string name="pair_err_not_running">Start the server in the selected mode first</string>
+    <string name="pair_err_broker_changed">Broker changed — restart the server before showing QR</string>
+    <string name="pair_err_cf_changed">Worker settings changed — restart the server before showing QR</string>
+    <string name="pair_err_cf_offline">Wait until connected to Cloudflare Worker first</string>
+    <string name="pair_err_key_changed">Key changed — restart the server before showing QR</string>
+    <string name="pair_dialog_title">Pair Tone Client</string>
+    <string name="pair_note_mqtt">One-time QR (MQTT + E2E).\nPermanent key is not in the QR — it expires after 1 scan.</string>
+    <string name="pair_note_cf">One-time QR (Cloudflare E2E + TURN).\nPermanent key is not in the QR — it expires after 1 scan.</string>
+    <string name="pair_note_vps">Mode: VPS (URL only).\nEnter the client token manually in Tone Client.</string>
+    <string name="pair_note_p2p">One-time QR (P2P Tailscale, %1$s).\nPermanent key is not in the QR — it expires after 1 scan.</string>
+    <string name="pair_timer_left">One-time QR valid for %1$d:%2$02d</string>
+    <string name="pair_timer_expired">QR expired — tap \"Refresh QR\"</string>
+    <string name="pair_redeemed">✓ Client paired — one-time QR expired!</string>
+    <string name="status_line">Mode: %1$s | Service: %2$s | Client: %3$s | SIM: %4$d\nPriv-app — RX(CAP): %5$s | TX(ROUTE): %6$s\nPlatform: %7$s · %8$s</string>
+    <string name="status_client_on">online</string>
+    <string name="status_client_off">none</string>
+    <string name="status_no">NO</string>
+    <string name="pair_info_mqtt">No Tailscale (MQTT + E2E)\nBroker: %1$s\nKey: ••••%2$s</string>
+    <string name="pair_info_cf">Cloudflare (E2E + TURN)\nWorker: %1$s\nE2E key: ••••%2$s</string>
+    <string name="pair_info_vps">VPS URL: %1$s\nPhone token: ••••%2$s</string>
+    <string name="pair_info_p2p">Tailscale address: %1$s:%2$d\nToken: %3$s</string>
+    <string name="not_set">not set</string>
+    <string name="ip_not_found">not found (enable Tailscale)</string>
+
+    <!-- Setup wizard -->
+    <string name="setup_title">Tone Server Setup</string>
+    <string name="setup_desc">Enable all items below so the OS keeps the server alive 24/7. Completed items turn green.</string>
+    <string name="setup_perms_todo">Grant permissions (phone, SMS, mic, notifications)</string>
+    <string name="setup_perms_done">Permissions (phone, SMS, mic, notifications) — granted</string>
+    <string name="setup_autostart_aosp_done">AOSP background mode — no OEM autostart needed</string>
+    <string name="setup_autostart_aosp_todo">AOSP background mode</string>
+    <string name="setup_autostart_oem_done">Autostart (%1$s) — opened</string>
+    <string name="setup_autostart_oem_todo">Enable autostart (%1$s)</string>
+    <string name="setup_battery_todo">Disable battery optimization (unrestricted)</string>
+    <string name="setup_battery_done">Unrestricted background battery — enabled</string>
+    <string name="setup_dialer_todo">Set as default dialer</string>
+    <string name="setup_dialer_done">Default dialer — assigned</string>
+    <string name="setup_privapp_todo">Magisk priv-app — missing perms (flash zip)</string>
+    <string name="setup_privapp_done">Magisk priv-app (RX/TX audio) — active</string>
+    <string name="setup_tip">Tip: lock Tone Server in Recents if your ROM aggressively kills background apps.</string>
+    <string name="setup_done">Done — open server</string>
+</resources>

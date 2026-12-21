@@ -1,0 +1,14 @@
+services:
+  tone-relay:
+    build: .
+    restart: unless-stopped
+    environment:
+      HOST: "0.0.0.0"
+      PORT: "8080"
+      BRIDGE_PHONE_TOKEN_SHA256: "${BRIDGE_PHONE_TOKEN_SHA256:?set BRIDGE_PHONE_TOKEN_SHA256}"
+      BRIDGE_WEB_TOKEN: "${BRIDGE_WEB_TOKEN:?set BRIDGE_WEB_TOKEN}"
+      BRIDGE_COTURN_URLS: "${BRIDGE_COTURN_URLS:-stun:stun.l.google.com:19302}"
+      BRIDGE_COTURN_STATIC_AUTH_SECRET: "${BRIDGE_COTURN_STATIC_AUTH_SECRET:-}"
+      BRIDGE_COTURN_TTL_SECONDS: "${BRIDGE_COTURN_TTL_SECONDS:-3600}"
+    ports:
+      - "127.0.0.1:8080:8080"

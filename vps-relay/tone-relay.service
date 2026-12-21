@@ -1,0 +1,18 @@
+[Unit]
+Description=Tone Relay (headless WSS broker)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/tone-relay
+EnvironmentFile=/opt/tone-relay/.env
+ExecStart=/opt/tone-relay/.venv/bin/python /opt/tone-relay/relay.py
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

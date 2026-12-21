@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" width="108" height="108">
+  <!-- GSM Client: handset + compact minimal globe (emerald #1CCE5E for navy #182031 bg) -->
+  <path fill="#1CCE5E" d="M36.3,58.6 C39.1,64.2 43.8,68.8 49.4,71.7 L53.8,67.3 C54.3,66.8 55.1,66.6 55.8,66.8 C58.1,67.6 60.5,68.0 63.0,68.0 C64.1,68.0 65.0,68.9 65.0,70.0 L65.0,77.0 C65.0,78.1 64.1,79.0 63.0,79.0 C44.2,79.0 29.0,63.8 29.0,45.0 C29.0,43.9 29.9,43.0 31.0,43.0 L38.0,43.0 C39.1,43.0 40.0,43.9 40.0,45.0 C40.0,47.5 40.4,49.9 41.2,52.2 C41.4,52.9 41.2,53.7 40.7,54.2 L36.3,58.6 Z" />
+  <circle cx="65.5" cy="44.0" r="10.2" fill="none" stroke="#1CCE5E" stroke-width="2.9" stroke-linecap="round" />
+  <ellipse cx="65.5" cy="44.0" rx="4.9" ry="10.2" fill="none" stroke="#1CCE5E" stroke-width="2.3" />
+  <line x1="55.8" y1="44.0" x2="75.2" y2="44.0" stroke="#1CCE5E" stroke-width="2.3" stroke-linecap="round" />
+</svg>

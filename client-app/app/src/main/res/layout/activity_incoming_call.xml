@@ -1,0 +1,270 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/bg"
+    android:fitsSystemWindows="true"
+    android:gravity="center_horizontal"
+    android:orientation="vertical"
+    android:paddingHorizontal="16dp"
+    android:paddingVertical="24dp">
+
+    <TextView
+        android:id="@+id/tvCallSimBadge"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="28dp"
+        android:background="@drawable/bg_card"
+        android:paddingHorizontal="14dp"
+        android:paddingVertical="6dp"
+        android:text="SIM 1"
+        android:textColor="@color/sim1"
+        android:textSize="13sp"
+        android:textStyle="bold" />
+
+    <TextView
+        android:id="@+id/tvCallAvatar"
+        android:layout_width="96dp"
+        android:layout_height="96dp"
+        android:layout_marginTop="36dp"
+        android:background="@drawable/bg_avatar"
+        android:gravity="center"
+        android:text="?"
+        android:textColor="@color/on_primary_container"
+        android:textSize="38sp"
+        android:textStyle="bold" />
+
+    <TextView
+        android:id="@+id/tvCallTitle"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="20dp"
+        android:gravity="center"
+        android:text="+7..."
+        android:textColor="@color/on_surface"
+        android:textSize="28sp"
+        android:textStyle="bold" />
+
+    <TextView
+        android:id="@+id/tvCallSub"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:textColor="@color/on_surface_muted"
+        android:textSize="15sp" />
+
+    <TextView
+        android:id="@+id/tvCallState"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="14dp"
+        android:text="@string/call_state_dialing"
+        android:textColor="@color/on_surface_muted"
+        android:textSize="16sp" />
+
+    <TextView
+        android:id="@+id/tvCallRtcStats"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:fontFamily="monospace"
+        android:textColor="@color/on_surface_muted"
+        android:textSize="12sp" />
+
+    <View
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        android:layout_weight="1" />
+
+    <com.google.android.material.button.MaterialButton
+        android:id="@+id/btnMuteRedmi"
+        style="@style/Widget.Material3.Button.OutlinedButton"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="12dp"
+        android:minHeight="48dp"
+        android:insetTop="0dp"
+        android:insetBottom="0dp"
+        android:text="@string/call_btn_mute_server_mic"
+        android:textColor="@color/on_surface_muted"
+        android:textSize="13sp"
+        android:visibility="gone"
+        app:cornerRadius="24dp"
+        app:strokeColor="@color/outline" />
+
+    <!-- Active call controls grid -->
+    <LinearLayout
+        android:id="@+id/llActiveControls"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="28dp"
+        android:gravity="center"
+        android:orientation="horizontal"
+        android:visibility="gone">
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnCallMute"
+            style="@style/Widget.Material3.Button.TonalButton"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="6dp"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:insetBottom="0dp"
+            android:insetTop="0dp"
+            android:maxLines="1"
+            android:minHeight="64dp"
+            android:minWidth="0dp"
+            android:paddingHorizontal="4dp"
+            android:text="@string/call_btn_mic"
+            android:textColor="@color/on_surface"
+            android:textSize="11sp"
+            app:autoSizeMaxTextSize="11sp"
+            app:autoSizeMinTextSize="9sp"
+            app:autoSizeStepGranularity="1sp"
+            app:autoSizeTextType="uniform"
+            app:backgroundTint="@color/surface_high"
+            app:cornerRadius="24dp"
+            app:icon="@drawable/ic_mic"
+            app:iconGravity="textTop"
+            app:iconSize="20dp"
+            app:iconTint="@color/on_surface" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnCallRoute"
+            style="@style/Widget.Material3.Button.TonalButton"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="6dp"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:insetBottom="0dp"
+            android:insetTop="0dp"
+            android:maxLines="1"
+            android:minHeight="64dp"
+            android:minWidth="0dp"
+            android:paddingHorizontal="4dp"
+            android:text="@string/call_btn_audio"
+            android:textColor="@color/on_surface"
+            android:textSize="11sp"
+            app:autoSizeMaxTextSize="11sp"
+            app:autoSizeMinTextSize="9sp"
+            app:autoSizeStepGranularity="1sp"
+            app:autoSizeTextType="uniform"
+            app:backgroundTint="@color/surface_high"
+            app:cornerRadius="24dp"
+            app:icon="@drawable/ic_speaker"
+            app:iconGravity="textTop"
+            app:iconSize="20dp"
+            app:iconTint="@color/on_surface" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnCallHold"
+            style="@style/Widget.Material3.Button.TonalButton"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="6dp"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:insetBottom="0dp"
+            android:insetTop="0dp"
+            android:maxLines="1"
+            android:minHeight="64dp"
+            android:minWidth="0dp"
+            android:paddingHorizontal="4dp"
+            android:text="@string/call_btn_hold"
+            android:textColor="@color/on_surface"
+            android:textSize="11sp"
+            app:autoSizeMaxTextSize="11sp"
+            app:autoSizeMinTextSize="9sp"
+            app:autoSizeStepGranularity="1sp"
+            app:autoSizeTextType="uniform"
+            app:backgroundTint="@color/surface_high"
+            app:cornerRadius="24dp"
+            app:icon="@drawable/ic_pause"
+            app:iconGravity="textTop"
+            app:iconSize="20dp"
+            app:iconTint="@color/on_surface" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnCallDtmf"
+            style="@style/Widget.Material3.Button.TonalButton"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:insetBottom="0dp"
+            android:insetTop="0dp"
+            android:maxLines="1"
+            android:minHeight="64dp"
+            android:minWidth="0dp"
+            android:paddingHorizontal="4dp"
+            android:text="DTMF"
+            android:textColor="@color/on_surface"
+            android:textSize="11sp"
+            app:autoSizeMaxTextSize="11sp"
+            app:autoSizeMinTextSize="9sp"
+            app:autoSizeStepGranularity="1sp"
+            app:autoSizeTextType="uniform"
+            app:backgroundTint="@color/surface_high"
+            app:cornerRadius="24dp"
+            app:icon="@drawable/ic_dialpad"
+            app:iconGravity="textTop"
+            app:iconSize="20dp"
+            app:iconTint="@color/on_surface" />
+    </LinearLayout>
+
+    <TextView
+        android:id="@+id/tvCallAudioDevice"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="-16dp"
+        android:layout_marginBottom="16dp"
+        android:ellipsize="end"
+        android:gravity="center"
+        android:maxLines="1"
+        android:textColor="@color/primary"
+        android:textSize="13sp"
+        android:visibility="gone" />
+
+    <!-- Bottom CTA buttons -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="28dp"
+        android:gravity="center"
+        android:orientation="horizontal">
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnCallHangup"
+            android:layout_width="0dp"
+            android:layout_height="64dp"
+            android:layout_weight="1"
+            android:text="@string/call_btn_hangup"
+            android:textColor="@color/on_danger"
+            android:textSize="16sp"
+            app:backgroundTint="@color/danger"
+            app:cornerRadius="32dp"
+            app:icon="@drawable/ic_call_end"
+            app:iconGravity="textStart"
+            app:iconTint="@color/on_danger" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnCallAnswer"
+            android:layout_width="0dp"
+            android:layout_height="64dp"
+            android:layout_marginStart="16dp"
+            android:layout_weight="1"
+            android:text="@string/call_btn_answer"
+            android:textColor="@color/on_success"
+            android:textSize="16sp"
+            android:textStyle="bold"
+            android:visibility="gone"
+            app:backgroundTint="@color/success"
+            app:cornerRadius="32dp"
+            app:icon="@drawable/ic_call"
+            app:iconGravity="textStart"
+            app:iconTint="@color/on_success" />
+    </LinearLayout>
+</LinearLayout>

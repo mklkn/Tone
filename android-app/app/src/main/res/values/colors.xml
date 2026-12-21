@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg">#0F1522</color>
+    <color name="surface">#182031</color>
+    <color name="surface_high">#222D43</color>
+    <color name="outline">#303E59</color>
+    <color name="on_surface">#EEF2F6</color>
+    <color name="on_surface_muted">#97A6BA</color>
+    <color name="primary">#1CCE5E</color>
+    <color name="on_primary">#092114</color>
+    <color name="primary_container">#123526</color>
+    <color name="on_primary_container">#A9F5C4</color>
+    <color name="danger">#DC2626</color>
+    <color name="on_danger">#FFFFFF</color>
+</resources>

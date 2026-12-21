@@ -1,0 +1,704 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/bg"
+    android:fitsSystemWindows="true"
+    android:orientation="vertical">
+
+    <!-- Compact status header -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="@color/surface"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="16dp"
+        android:paddingVertical="10dp">
+
+        <View
+            android:id="@+id/viewOnlineDot"
+            android:layout_width="10dp"
+            android:layout_height="10dp"
+            android:background="@drawable/bg_avatar" />
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="10dp"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/tvHeaderStatus"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/status_offline"
+                android:textColor="@color/on_surface"
+                android:textSize="14sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tvHeaderSims"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="SIM 1 · SIM 2"
+                android:textColor="@color/on_surface_muted"
+                android:textSize="11sp" />
+        </LinearLayout>
+
+        <com.google.android.material.materialswitch.MaterialSwitch
+            android:id="@+id/swClientEnabled"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginEnd="6dp"
+            android:contentDescription="@string/cd_toggle_client" />
+
+        <ImageButton
+            android:id="@+id/btnHeaderSync"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/cd_sync"
+            android:src="@drawable/ic_sync"
+            app:tint="@color/on_surface_muted" />
+    </LinearLayout>
+
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="1dp"
+        android:background="@color/outline" />
+
+    <!-- Return-to-call banner shown whenever a call is active -->
+    <LinearLayout
+        android:id="@+id/llActiveCallBanner"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="@color/success"
+        android:clickable="true"
+        android:focusable="true"
+        android:foreground="?attr/selectableItemBackground"
+        android:gravity="center_vertical"
+        android:minHeight="44dp"
+        android:orientation="horizontal"
+        android:paddingHorizontal="16dp"
+        android:paddingVertical="8dp"
+        android:visibility="gone">
+
+        <ImageView
+            android:layout_width="18dp"
+            android:layout_height="18dp"
+            android:layout_marginEnd="10dp"
+            android:contentDescription="@null"
+            android:src="@drawable/ic_call"
+            app:tint="@color/on_success" />
+
+        <TextView
+            android:id="@+id/tvActiveCallBanner"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:textColor="@color/on_success"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
+    <!-- Main tab content -->
+    <FrameLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1">
+
+        <!-- 1. CALL / DIALER PANEL -->
+        <LinearLayout
+            android:id="@+id/panelCall"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:orientation="vertical"
+            android:paddingHorizontal="20dp"
+            android:paddingVertical="12dp">
+
+            <!-- SIM selector pills -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center"
+                android:orientation="horizontal">
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnDialSim0"
+                    style="@style/Widget.Material3.Button.TonalButton"
+                    android:layout_width="0dp"
+                    android:layout_height="48dp"
+                    android:layout_marginEnd="6dp"
+                    android:layout_weight="1"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:text="SIM 1"
+                    android:textSize="12sp"
+                    app:cornerRadius="24dp" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnDialSim1"
+                    style="@style/Widget.Material3.Button.TonalButton"
+                    android:layout_width="0dp"
+                    android:layout_height="48dp"
+                    android:layout_marginStart="6dp"
+                    android:layout_weight="1"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:text="SIM 2"
+                    android:textSize="12sp"
+                    app:cornerRadius="24dp" />
+            </LinearLayout>
+
+            <View
+                android:layout_width="0dp"
+                android:layout_height="0dp"
+                android:layout_weight="1" />
+
+            <!-- Number display + backspace -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingVertical="8dp">
+
+                <EditText
+                    android:id="@+id/etDialNumber"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:background="@android:color/transparent"
+                    android:gravity="center"
+                    android:hint="@string/hint_phone_number"
+                    android:inputType="phone"
+                    android:textColor="@color/on_surface"
+                    android:textColorHint="@color/on_surface_muted"
+                    android:textSize="30sp" />
+
+                <ImageButton
+                    android:id="@+id/btnDialBackspace"
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="@string/cd_delete_digit"
+                    android:src="@drawable/ic_backspace"
+                    app:tint="@color/on_surface_muted" />
+            </LinearLayout>
+
+            <!-- Touch dialpad -->
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal">
+                <com.google.android.material.button.MaterialButton android:id="@+id/key1" style="@style/DialKey" android:text="1" />
+                <com.google.android.material.button.MaterialButton android:id="@+id/key2" style="@style/DialKey" android:text="2" />
+                <com.google.android.material.button.MaterialButton android:id="@+id/key3" style="@style/DialKey" android:text="3" />
+            </LinearLayout>
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal">
+                <com.google.android.material.button.MaterialButton android:id="@+id/key4" style="@style/DialKey" android:text="4" />
+                <com.google.android.material.button.MaterialButton android:id="@+id/key5" style="@style/DialKey" android:text="5" />
+                <com.google.android.material.button.MaterialButton android:id="@+id/key6" style="@style/DialKey" android:text="6" />
+            </LinearLayout>
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal">
+                <com.google.android.material.button.MaterialButton android:id="@+id/key7" style="@style/DialKey" android:text="7" />
+                <com.google.android.material.button.MaterialButton android:id="@+id/key8" style="@style/DialKey" android:text="8" />
+                <com.google.android.material.button.MaterialButton android:id="@+id/key9" style="@style/DialKey" android:text="9" />
+            </LinearLayout>
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal">
+                <com.google.android.material.button.MaterialButton android:id="@+id/keyStar" style="@style/DialKey" android:text="*" />
+                <com.google.android.material.button.MaterialButton android:id="@+id/key0" style="@style/DialKey" android:text="0" />
+                <com.google.android.material.button.MaterialButton android:id="@+id/keyHash" style="@style/DialKey" android:text="#" />
+            </LinearLayout>
+
+            <!-- Call CTA + USSD trigger -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:gravity="center"
+                android:orientation="horizontal">
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnOpenUssd"
+                    style="@style/Widget.Material3.Button.OutlinedButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="56dp"
+                    android:text="@string/btn_ussd"
+                    android:textColor="@color/on_surface"
+                    app:cornerRadius="28dp"
+                    app:strokeColor="@color/outline" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnDial"
+                    android:layout_width="0dp"
+                    android:layout_height="58dp"
+                    android:layout_marginStart="12dp"
+                    android:layout_weight="1"
+                    android:text="@string/btn_call"
+                    android:textColor="@color/on_success"
+                    android:textSize="17sp"
+                    android:textStyle="bold"
+                    app:backgroundTint="@color/success"
+                    app:cornerRadius="29dp"
+                    app:icon="@drawable/ic_call"
+                    app:iconGravity="textStart"
+                    app:iconTint="@color/on_success" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <!-- 2. SMS PANEL (split by SIM + grouped threads) -->
+        <FrameLayout
+            android:id="@+id/panelSms"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:orientation="vertical"
+                android:padding="12dp">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal">
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnSmsTabSim0"
+                        style="@style/Widget.Material3.Button.TonalButton"
+                        android:layout_width="0dp"
+                        android:layout_height="48dp"
+                        android:layout_marginEnd="6dp"
+                        android:layout_weight="1"
+                        android:text="SIM 1"
+                        android:textSize="13sp"
+                        app:cornerRadius="24dp" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnSmsTabSim1"
+                        style="@style/Widget.Material3.Button.TonalButton"
+                        android:layout_width="0dp"
+                        android:layout_height="48dp"
+                        android:layout_marginStart="6dp"
+                        android:layout_weight="1"
+                        android:text="SIM 2"
+                        android:textSize="13sp"
+                        app:cornerRadius="24dp" />
+                </LinearLayout>
+
+                <androidx.recyclerview.widget.RecyclerView
+                    android:id="@+id/rvSmsThreads"
+                    android:layout_width="match_parent"
+                    android:layout_height="0dp"
+                    android:layout_marginTop="8dp"
+                    android:layout_weight="1"
+                    android:clipToPadding="false"
+                    android:paddingBottom="88dp" />
+
+                <TextView
+                    android:id="@+id/tvSmsEmpty"
+                    android:layout_width="match_parent"
+                    android:layout_height="0dp"
+                    android:layout_weight="1"
+                    android:gravity="center"
+                    android:padding="32dp"
+                    android:text="@string/sms_empty"
+                    android:textColor="@color/on_surface_muted"
+                    android:visibility="gone" />
+            </LinearLayout>
+
+            <com.google.android.material.floatingactionbutton.FloatingActionButton
+                android:id="@+id/fabNewSms"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="bottom|end"
+                android:layout_margin="16dp"
+                android:contentDescription="@string/cd_new_sms"
+                android:src="@drawable/ic_add"
+                app:backgroundTint="@color/primary"
+                app:tint="@color/on_primary" />
+        </FrameLayout>
+
+        <!-- 3. CONTACTS PANEL -->
+        <FrameLayout
+            android:id="@+id/panelContacts"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:orientation="vertical"
+                android:padding="12dp">
+
+                <EditText
+                    android:id="@+id/etContactSearch"
+                    android:layout_width="match_parent"
+                    android:layout_height="48dp"
+                    android:background="@drawable/bg_card"
+                    android:hint="@string/hint_search_contacts"
+                    android:paddingHorizontal="14dp"
+                    android:textColor="@color/on_surface"
+                    android:textColorHint="@color/on_surface_muted"
+                    android:textSize="15sp" />
+
+                <androidx.recyclerview.widget.RecyclerView
+                    android:id="@+id/rvContacts"
+                    android:layout_width="match_parent"
+                    android:layout_height="0dp"
+                    android:layout_marginTop="8dp"
+                    android:layout_weight="1"
+                    android:clipToPadding="false"
+                    android:paddingBottom="88dp" />
+            </LinearLayout>
+
+            <com.google.android.material.floatingactionbutton.FloatingActionButton
+                android:id="@+id/fabAddContact"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="bottom|end"
+                android:layout_margin="16dp"
+                android:contentDescription="@string/cd_add_contact"
+                android:src="@drawable/ic_add"
+                app:backgroundTint="@color/primary"
+                app:tint="@color/on_primary" />
+        </FrameLayout>
+
+        <!-- 4. HISTORY PANEL -->
+        <LinearLayout
+            android:id="@+id/panelHistory"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:orientation="vertical"
+            android:padding="12dp"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal">
+
+                <com.google.android.material.button.MaterialButton android:id="@+id/fltAll" style="@style/Widget.Material3.Button.TonalButton" android:layout_width="0dp" android:layout_height="48dp" android:layout_marginEnd="4dp" android:layout_weight="1" android:insetTop="0dp" android:insetBottom="0dp" android:paddingHorizontal="6dp" android:text="@string/filter_all" android:textSize="12sp" app:cornerRadius="24dp" />
+                <com.google.android.material.button.MaterialButton android:id="@+id/fltSim0" style="@style/Widget.Material3.Button.TonalButton" android:layout_width="0dp" android:layout_height="48dp" android:layout_marginEnd="4dp" android:layout_weight="1" android:insetTop="0dp" android:insetBottom="0dp" android:paddingHorizontal="6dp" android:text="SIM 1" android:textSize="12sp" app:cornerRadius="24dp" />
+                <com.google.android.material.button.MaterialButton android:id="@+id/fltSim1" style="@style/Widget.Material3.Button.TonalButton" android:layout_width="0dp" android:layout_height="48dp" android:layout_marginEnd="4dp" android:layout_weight="1" android:insetTop="0dp" android:insetBottom="0dp" android:paddingHorizontal="6dp" android:text="SIM 2" android:textSize="12sp" app:cornerRadius="24dp" />
+                <com.google.android.material.button.MaterialButton android:id="@+id/fltMissed" style="@style/Widget.Material3.Button.TonalButton" android:layout_width="0dp" android:layout_height="48dp" android:layout_weight="1" android:insetTop="0dp" android:insetBottom="0dp" android:paddingHorizontal="4dp" android:text="@string/filter_missed" android:textSize="12sp" app:cornerRadius="24dp" />
+            </LinearLayout>
+
+            <androidx.recyclerview.widget.RecyclerView
+                android:id="@+id/rvHistory"
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_marginTop="8dp"
+                android:layout_weight="1" />
+        </LinearLayout>
+
+        <!-- 5. SETTINGS PANEL -->
+        <ScrollView
+            android:id="@+id/panelSettings"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="14dp">
+
+                <!-- Connection card -->
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:background="@drawable/bg_card" android:orientation="vertical" android:padding="14dp">
+                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/settings_connection" android:textColor="@color/on_surface" android:textSize="15sp" android:textStyle="bold" />
+                    <com.google.android.material.button.MaterialButton android:id="@+id/btnScanQr" android:layout_width="match_parent" android:layout_height="48dp" android:layout_marginTop="8dp" android:text="@string/btn_scan_qr" android:textColor="@color/on_primary" android:textStyle="bold" app:backgroundTint="@color/primary" app:cornerRadius="24dp" />
+                    <RadioGroup android:id="@+id/rgConnMode" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:orientation="vertical">
+                        <RadioButton android:id="@+id/rbConnP2p" android:layout_width="match_parent" android:layout_height="42dp" android:text="@string/mode_p2p" android:textColor="@color/on_surface" android:textSize="13sp" />
+                        <RadioButton android:id="@+id/rbConnMqtt" android:layout_width="match_parent" android:layout_height="42dp" android:text="@string/mode_mqtt" android:textColor="@color/on_surface" android:textSize="13sp" />
+                        <RadioButton android:id="@+id/rbConnCf" android:layout_width="match_parent" android:layout_height="42dp" android:text="@string/mode_cf" android:textColor="@color/on_surface" android:textSize="13sp" />
+                        <RadioButton android:id="@+id/rbConnVps" android:layout_width="match_parent" android:layout_height="42dp" android:text="@string/mode_vps" android:textColor="@color/on_surface" android:textSize="13sp" />
+                    </RadioGroup>
+                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/settings_conn_hint" android:textColor="@color/on_surface_muted" android:textSize="12sp" />
+                    <com.google.android.material.textfield.TextInputLayout
+                        android:id="@+id/tilRedmiAddr"
+                        style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        app:hintEnabled="false">
+                        <com.google.android.material.textfield.TextInputEditText
+                            android:id="@+id/etRedmiAddr"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:hint="100.x.y.z:8765"
+                            android:inputType="textUri"
+                            android:textColor="@color/on_surface"
+                            android:textColorHint="@color/on_surface_muted" />
+                    </com.google.android.material.textfield.TextInputLayout>
+                    <LinearLayout
+                        android:id="@+id/llClientMqttSettings"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:orientation="vertical"
+                        android:visibility="gone">
+                        <com.google.android.material.textfield.TextInputLayout
+                            style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            app:hintEnabled="false">
+                            <com.google.android.material.textfield.TextInputEditText
+                                android:id="@+id/etClientMqttBroker"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:hint="@string/hint_mqtt_broker"
+                                android:inputType="textUri"
+                                android:textColor="@color/on_surface"
+                                android:textColorHint="@color/on_surface_muted" />
+                        </com.google.android.material.textfield.TextInputLayout>
+                        <com.google.android.material.textfield.TextInputLayout
+                            style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            app:hintEnabled="false">
+                            <com.google.android.material.textfield.TextInputEditText
+                                android:id="@+id/etClientTurnUrl"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:hint="@string/hint_turn_url"
+                                android:inputType="textUri"
+                                android:textColor="@color/on_surface"
+                                android:textColorHint="@color/on_surface_muted" />
+                        </com.google.android.material.textfield.TextInputLayout>
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:orientation="horizontal">
+                            <com.google.android.material.textfield.TextInputLayout
+                                style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                app:hintEnabled="false">
+                                <com.google.android.material.textfield.TextInputEditText
+                                    android:id="@+id/etClientTurnUser"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:hint="@string/hint_turn_user"
+                                    android:inputType="text"
+                                    android:textColor="@color/on_surface"
+                                    android:textColorHint="@color/on_surface_muted" />
+                            </com.google.android.material.textfield.TextInputLayout>
+                            <com.google.android.material.textfield.TextInputLayout
+                                style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="6dp"
+                                android:layout_weight="1"
+                                app:endIconMode="password_toggle"
+                                app:endIconTint="@color/on_surface_muted"
+                                app:hintEnabled="false">
+                                <com.google.android.material.textfield.TextInputEditText
+                                    android:id="@+id/etClientTurnPass"
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:hint="@string/hint_turn_pass"
+                                    android:inputType="textPassword"
+                                    android:textColor="@color/on_surface"
+                                    android:textColorHint="@color/on_surface_muted" />
+                            </com.google.android.material.textfield.TextInputLayout>
+                        </LinearLayout>
+                    </LinearLayout>
+                    <com.google.android.material.textfield.TextInputLayout
+                        android:id="@+id/tilClientToken"
+                        style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        app:endIconMode="password_toggle"
+                        app:endIconTint="@color/on_surface_muted"
+                        app:hintEnabled="false">
+                        <com.google.android.material.textfield.TextInputEditText
+                            android:id="@+id/etClientToken"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:hint="@string/hint_client_token"
+                            android:inputType="textPassword"
+                            android:textColor="@color/on_surface"
+                            android:textColorHint="@color/on_surface_muted" />
+                    </com.google.android.material.textfield.TextInputLayout>
+                    <com.google.android.material.button.MaterialButton android:id="@+id/btnConnect" style="@style/Widget.Material3.Button.TonalButton" android:layout_width="match_parent" android:layout_height="48dp" android:layout_marginTop="10dp" android:text="@string/btn_save_connect" android:textColor="@color/on_primary_container" android:textStyle="bold" app:backgroundTint="@color/primary_container" app:cornerRadius="24dp" />
+                </LinearLayout>
+
+                <!-- SIM defaults card -->
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" android:background="@drawable/bg_card" android:orientation="vertical" android:padding="14dp">
+                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/settings_default_sim" android:textColor="@color/on_surface" android:textSize="15sp" android:textStyle="bold" />
+                    <RadioGroup android:id="@+id/rgDefaultSim" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:orientation="horizontal">
+                        <RadioButton android:id="@+id/rbDefaultSim0" android:layout_width="0dp" android:layout_height="48dp" android:layout_weight="1" android:text="SIM 1" android:textColor="@color/on_surface" />
+                        <RadioButton android:id="@+id/rbDefaultSim1" android:layout_width="0dp" android:layout_height="48dp" android:layout_weight="1" android:text="SIM 2" android:textColor="@color/on_surface" />
+                    </RadioGroup>
+                </LinearLayout>
+
+                <!-- Incoming calls card -->
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" android:background="@drawable/bg_card" android:orientation="vertical" android:padding="14dp">
+                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/settings_incoming_calls" android:textColor="@color/on_surface" android:textSize="15sp" android:textStyle="bold" />
+                    <Spinner android:id="@+id/spRoutingMode" android:layout_width="match_parent" android:layout_height="48dp" android:layout_marginTop="6dp" />
+                    <com.google.android.material.button.MaterialButton android:id="@+id/btnOpenSetup" style="@style/Widget.Material3.Button.TonalButton" android:layout_width="match_parent" android:layout_height="48dp" android:layout_marginTop="8dp" android:text="@string/btn_open_setup" android:textColor="@color/on_primary_container" app:backgroundTint="@color/primary_container" app:cornerRadius="24dp" />
+                </LinearLayout>
+
+                <!-- Updates card (GitHub Releases + manual Tailscale APK push) -->
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" android:background="@drawable/bg_card" android:orientation="vertical" android:padding="14dp">
+                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/settings_updates" android:textColor="@color/on_surface" android:textSize="15sp" android:textStyle="bold" />
+                    <TextView android:id="@+id/tvUpdateVersions" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:text="@string/updates_versions_init" android:textColor="@color/on_surface_muted" android:textSize="12sp" />
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/swAutoUpdate"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp"
+                        android:minHeight="48dp"
+                        android:text="@string/sw_auto_update"
+                        android:textColor="@color/on_surface"
+                        android:textSize="13sp" />
+                    <com.google.android.material.button.MaterialButton android:id="@+id/btnCheckUpdates" style="@style/Widget.Material3.Button.TonalButton" android:layout_width="match_parent" android:layout_height="48dp" android:layout_marginTop="6dp" android:text="@string/btn_check_updates" android:textColor="@color/on_primary_container" app:backgroundTint="@color/primary_container" app:cornerRadius="24dp" />
+                    <TextView android:id="@+id/tvUpdateStatus" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:textColor="@color/on_surface_muted" android:textSize="12sp" android:visibility="gone" />
+                    <com.google.android.material.button.MaterialButton android:id="@+id/btnUpdateClientGh" android:layout_width="match_parent" android:layout_height="48dp" android:layout_marginTop="6dp" android:text="@string/btn_update_client_gh" android:textColor="@color/on_primary" android:textStyle="bold" android:visibility="gone" app:backgroundTint="@color/primary" app:cornerRadius="24dp" />
+                    <com.google.android.material.button.MaterialButton android:id="@+id/btnUpdateServerGh" android:layout_width="match_parent" android:layout_height="48dp" android:layout_marginTop="6dp" android:text="@string/btn_update_server_gh" android:textColor="@color/on_primary" android:textStyle="bold" android:visibility="gone" app:backgroundTint="@color/primary" app:cornerRadius="24dp" />
+                    <com.google.android.material.button.MaterialButton android:id="@+id/btnUpdateBridge" style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="match_parent" android:layout_height="48dp" android:layout_marginTop="8dp" android:text="@string/btn_update_server_file" android:textColor="@color/on_surface" app:cornerRadius="24dp" app:strokeColor="@color/outline" />
+                    <com.google.android.material.progressindicator.LinearProgressIndicator
+                        android:id="@+id/pbServerUpdate"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:max="100"
+                        android:visibility="gone"
+                        app:indicatorColor="@color/primary"
+                        app:trackColor="@color/primary_container"
+                        app:trackCornerRadius="4dp"
+                        app:trackThickness="6dp" />
+                    <TextView android:id="@+id/tvUpdateHint" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:text="@string/hint_update_p2p" android:textColor="@color/on_surface_muted" android:textSize="11sp" />
+                </LinearLayout>
+
+                <!-- Theme & language switcher card (directly above diagnostics log) -->
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" android:background="@drawable/bg_card" android:orientation="vertical" android:padding="14dp">
+                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/settings_theme" android:textColor="@color/on_surface" android:textSize="15sp" android:textStyle="bold" />
+                    <com.google.android.material.button.MaterialButtonToggleGroup
+                        android:id="@+id/tgTheme"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        app:selectionRequired="true"
+                        app:singleSelection="true">
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnThemeDark"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="0dp"
+                            android:layout_height="48dp"
+                            android:layout_weight="1"
+                            android:contentDescription="@string/cd_theme_dark"
+                            app:backgroundTint="@color/theme_toggle_bg"
+                            app:icon="@drawable/ic_dark_mode"
+                            app:iconGravity="textStart"
+                            app:iconPadding="0dp"
+                            app:iconTint="@color/theme_toggle_fg"
+                            app:strokeColor="@color/outline" />
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnThemeAuto"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="0dp"
+                            android:layout_height="48dp"
+                            android:layout_weight="1"
+                            android:contentDescription="@string/cd_theme_auto"
+                            android:text="A"
+                            android:textColor="@color/theme_toggle_fg"
+                            android:textSize="16sp"
+                            android:textStyle="bold"
+                            app:backgroundTint="@color/theme_toggle_bg"
+                            app:strokeColor="@color/outline" />
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnThemeLight"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="0dp"
+                            android:layout_height="48dp"
+                            android:layout_weight="1"
+                            android:contentDescription="@string/cd_theme_light"
+                            app:backgroundTint="@color/theme_toggle_bg"
+                            app:icon="@drawable/ic_light_mode"
+                            app:iconGravity="textStart"
+                            app:iconPadding="0dp"
+                            app:iconTint="@color/theme_toggle_fg"
+                            app:strokeColor="@color/outline" />
+                    </com.google.android.material.button.MaterialButtonToggleGroup>
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:text="@string/language_section_label"
+                        android:textColor="@color/on_surface"
+                        android:textSize="14sp"
+                        android:textStyle="bold" />
+                    <Spinner
+                        android:id="@+id/spLanguage"
+                        android:layout_width="match_parent"
+                        android:layout_height="48dp"
+                        android:layout_marginTop="4dp" />
+                </LinearLayout>
+
+                <!-- Diagnostics log -->
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" android:background="@drawable/bg_card" android:orientation="vertical" android:padding="14dp">
+                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/settings_log" android:textColor="@color/on_surface" android:textSize="14sp" android:textStyle="bold" />
+                    <TextView android:id="@+id/tvClientLog" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:fontFamily="monospace" android:minHeight="100dp" android:textColor="@color/on_surface_muted" android:textSize="11sp" />
+                </LinearLayout>
+
+                <!-- Author & support card -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:background="@drawable/bg_card"
+                    android:orientation="vertical"
+                    android:padding="14dp">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="@string/author_credit"
+                        android:textColor="@color/on_surface"
+                        android:textSize="14sp"
+                        android:textStyle="bold" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnSupportAuthor"
+                        style="@style/Widget.Material3.Button.TonalButton"
+                        android:layout_width="match_parent"
+                        android:layout_height="48dp"
+                        android:layout_marginTop="8dp"
+                        android:text="@string/btn_support_author"
+                        android:textColor="@color/on_primary_container"
+                        android:textStyle="bold"
+                        app:backgroundTint="@color/primary_container"
+                        app:cornerRadius="24dp"
+                        app:icon="@drawable/ic_dollar"
+                        app:iconGravity="textStart"
+                        app:iconPadding="8dp"
+                        app:iconTint="@color/on_primary_container" />
+                </LinearLayout>
+            </LinearLayout>
+        </ScrollView>
+    </FrameLayout>
+
+    <com.google.android.material.bottomnavigation.BottomNavigationView
+        android:id="@+id/bottomNav"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="@color/surface"
+        app:itemIconTint="@color/nav_item_tint"
+        app:itemTextColor="@color/nav_item_tint"
+        app:labelVisibilityMode="labeled"
+        app:menu="@menu/bottom_nav" />
+</LinearLayout>

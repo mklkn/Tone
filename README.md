@@ -7,7 +7,7 @@
 **🇷🇺 [Русский](#русский) &nbsp;|&nbsp; EN [English](#english)**
 
 ![Version](https://img.shields.io/badge/release-v1.0.0-0D7E3C)
-![License](https://img.shields.io/badge/license-MIT-blue)
+![License](https://img.shields.io/badge/license-MIT%20%2B%20Commons%20Clause-blue)
 ![Server](https://img.shields.io/badge/Tone%20Server-Android%2010%2B%20(Magisk)-182031)
 ![Client](https://img.shields.io/badge/Tone%20Client-Android%2010%E2%80%9315-182031)
 
@@ -129,7 +129,7 @@ keyPassword=your-key-password
 | `vps-relay/` | Headless FastAPI + WSS релей ([README](vps-relay/README.md)) |
 | `assets/icons/` | Векторные исходники иконок |
 | `docs/` | [Пример установки на Redmi Note 8 Pro](docs/EXAMPLE_REDMI_NOTE8PRO_RU.md), [спецификация VPS-протокола](docs/VPS_INTEGRATION_SPEC.md) |
-| `LICENSE` | Лицензия [MIT](LICENSE) |
+| `LICENSE` | Лицензия [MIT + Commons Clause v1.0](LICENSE) (продажа запрещена) |
 
 ---
 
@@ -226,4 +226,4 @@ To sign release builds, create a gitignored `keystore.properties` in the repo ro
 | `vps-relay/` | Headless FastAPI + WSS relay ([README](vps-relay/README.md)) |
 | `assets/icons/` | Vector icon SVG sources |
 | `docs/` | [Redmi Note 8 Pro flashing example (RU)](docs/EXAMPLE_REDMI_NOTE8PRO_RU.md), [VPS protocol spec (RU)](docs/VPS_INTEGRATION_SPEC.md) |
-| `LICENSE` | [MIT License](LICENSE) |
+| `LICENSE` | [MIT + Commons Clause v1.0](LICENSE) (no commercial sale) |

@@ -95,6 +95,11 @@ class BridgeConfig(context: Context) {
         get() = prefs.getBoolean("autostart_opened", false)
         set(value) = prefs.edit().putBoolean("autostart_opened", value).apply()
 
+    // "dark" | "auto" | "light"
+    var themeMode: String
+        get() = prefs.getString("theme_mode", "auto") ?: "auto"
+        set(value) = prefs.edit().putString("theme_mode", value).apply()
+
     // "" (system default) | "ru" | "en"
     var language: String
         get() = prefs.getString("language", "") ?: ""

@@ -1,30 +1,43 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Tone Server</string>
-    <string name="server_subtitle">Шлюз звонков и SMS</string>
-    <string name="status_not_started">Статус: не запущен</string>
-    <string name="pair_ip_empty">Tailscale IP: —</string>
+    <string name="nav_server">Сервер</string>
+    <string name="nav_settings">Настройки</string>
 
-    <!-- Language dropdown -->
-    <string name="language_section_label">Язык приложения</string>
-    <string name="lang_system">Системный</string>
-    <string name="lang_ru">Русский</string>
-    <string name="lang_en">English</string>
-
-    <!-- Status & pairing card -->
-    <string name="btn_show_qr">Показать QR-код для клиента (5 мин)</string>
-    <string name="btn_copy_pair_default">Скопировать IP и токен текстом</string>
+    <!-- Header & Home dashboard -->
+    <string name="state_stopped">Остановлен</string>
+    <string name="state_waiting">Работает · ожидание клиента</string>
+    <string name="state_connected">Работает · клиент онлайн</string>
+    <string name="headline_running">Сервер работает</string>
+    <string name="headline_stopped">Сервер остановлен</string>
+    <string name="status_client_sims_on">Клиент онлайн · SIM: %1$d</string>
+    <string name="status_client_sims_off">Клиент не подключён · SIM: %1$d</string>
+    <string name="audio_ready">✓ Аудио звонков: готово</string>
+    <string name="audio_missing_perms">! Нет прав Magisk — нажмите для настройки</string>
+    <string name="mode_row_fmt">Режим: %1$s</string>
+    <string name="btn_change">Сменить</string>
+    <string name="tailscale_hint">Tailscale не подключён. Включите VPN, чтобы получить приватный P2P-адрес.</string>
+    <string name="btn_open_tailscale">Открыть Tailscale</string>
+    <string name="toast_tailscale_not_installed">Приложение Tailscale не установлено</string>
+    <string name="btn_start">Запустить сервер</string>
+    <string name="btn_stop">Остановить сервер</string>
+    <string name="btn_show_qr">Показать QR-код (5 мин)</string>
+    <string name="card_pair_data">Данные подключения</string>
     <string name="btn_copy_mqtt">Скопировать ключ MQTT + TURN</string>
     <string name="btn_copy_cf">Скопировать URL Worker</string>
     <string name="btn_copy_vps">Скопировать URL VPS</string>
-    <string name="btn_copy_p2p">Скопировать IP и токен (P2P)</string>
+    <string name="btn_copy_p2p">Скопировать IP и токен</string>
 
-    <!-- Mode & control -->
-    <string name="card_conn_control">Подключение и управление</string>
-    <string name="mode_p2p">P2P (Tailscale)</string>
+    <!-- Settings: Connection mode -->
+    <string name="card_conn_mode">Режим подключения</string>
+    <string name="mode_p2p">Tailscale P2P (рекомендуется)</string>
+    <string name="mode_cf">Cloudflare Workers (E2E + TURN)</string>
     <string name="mode_mqtt">Без Tailscale (MQTT + E2E)</string>
-    <string name="mode_cf">Cloudflare (E2E + TURN)</string>
-    <string name="mode_vps">VPS</string>
+    <string name="mode_vps">Свой VPS</string>
+    <string name="mode_hint_p2p">Самый стабильный прямой канал WireGuard и локальный OTA (порт 8766).</string>
+    <string name="mode_hint_cf">Личный бесплатный E2E-релей из браузера телефона (без ПК).</string>
+    <string name="mode_hint_mqtt">Быстрый старт без аккаунтов через публичные WSS-брокеры.</string>
+    <string name="mode_hint_vps">Подключение через ваш собственный headless FastAPI WSS-релей.</string>
     <string name="hint_vps_url">VPS URL (https://example.com)</string>
     <string name="hint_cf_worker_url">Cloudflare Worker URL (https://…)</string>
     <string name="hint_cf_phone_token">Секрет Worker (PHONE_TOKEN)</string>
@@ -34,45 +47,62 @@
     <string name="hint_turn_url">TURN (опц., для строгого 4G): turn:host:3478</string>
     <string name="hint_turn_user">TURN логин</string>
     <string name="hint_turn_pass">TURN пароль</string>
+    <string name="btn_advanced_token">Дополнительно: токен доступа вручную</string>
     <string name="hint_token">Токен доступа</string>
-    <string name="btn_start">Запустить мост</string>
-    <string name="btn_stop">Остановить</string>
+    <string name="btn_save_apply">Сохранить и применить</string>
+    <string name="toast_settings_saved">Настройки сохранены</string>
+
+    <!-- Settings: Maintenance & 24/7 -->
+    <string name="card_setup_power">Настройка и питание 24/7</string>
+    <string name="btn_open_setup">Мастер настройки и разрешений</string>
+    <string name="sw_charge_limit">Лимит заряда 60–80% (если поддерживается ядром)</string>
     <string name="btn_sync_now">Синхронизировать звонки / SMS / контакты</string>
 
-    <!-- Audio tests -->
-    <string name="card_audio_test">Проверка звука (во время звонка)</string>
+    <!-- Settings: Theme & Language -->
+    <string name="settings_theme">Тема оформления</string>
+    <string name="cd_theme_dark">Тёмная тема</string>
+    <string name="cd_theme_auto">Автоматическая тема</string>
+    <string name="cd_theme_light">Светлая тема</string>
+    <string name="language_section_label">Язык приложения</string>
+    <string name="lang_system">Системный</string>
+    <string name="lang_ru">Русский</string>
+    <string name="lang_en">English</string>
+
+    <!-- Settings: Diagnostics (collapsed by default) -->
+    <string name="card_diagnostics">Диагностика и журнал</string>
+    <string name="diag_info_fmt">Платформа: %1$s · %2$s\nPriv-app: RX(CAP)=%3$s · TX(ROUTE)=%4$s</string>
+    <string name="diag_audio_label">Проверка звука (во время звонка)</string>
     <string name="btn_test_rx">Тест RX (3с)</string>
     <string name="btn_test_tx">Тест TX (2/3)</string>
     <string name="sw_hw_dl_mute">Аппаратное глушение динамика и микрофона (MediaTek HAL DL/UL_Mute)</string>
     <string name="btn_test_silent">Тест тишины (DL_Mute)</string>
-
-    <!-- Setup & 24/7 -->
-    <string name="card_setup_power">Настройка и питание 24/7</string>
-    <string name="btn_open_setup">Мастер настройки и разрешений</string>
-    <string name="sw_charge_limit">Лимит заряда 60–80% (если поддерживается ядром)</string>
     <string name="card_log">Журнал</string>
+    <string name="btn_copy_short">Копировать</string>
+    <string name="btn_clear_short">Очистить</string>
 
     <!-- Dialogs & messages -->
     <string name="btn_ok">Понятно</string>
     <string name="btn_cancel">Отмена</string>
     <string name="btn_close">Закрыть</string>
     <string name="btn_restart">Перезапустить</string>
+    <string name="btn_stop_confirm">Остановить</string>
     <string name="btn_refresh_qr">Обновить QR</string>
     <string name="btn_rotate_key">Сменить ключ</string>
     <string name="cf_help_title">Настройка Cloudflare (без ПК)</string>
-    <string name="cf_help_msg">1. Нажмите «Сгенерировать секрет» — PHONE_TOKEN скопируется в буфер.\n\n2. В браузере телефона откройте кнопку «Deploy to Cloudflare» из README репозитория и войдите в бесплатный аккаунт Cloudflare.\n\n3. В Worker → Settings → Variables and Secrets добавьте Secret:\n• PHONE_TOKEN = вставить скопированный секрет.\n• (Опц., для 4G) Realtime → TURN Server → Create TURN key → добавьте TURN_KEY_ID и TURN_KEY_API_TOKEN.\n• CLIENT_TOKEN не нужен — Worker создаст его сам.\n\n4. Проверьте в браузере (без VPN): https://&lt;ваш-worker&gt;/healthz\n\n5. Вставьте URL Worker сюда → «Запустить мост» → «Показать QR-код» → отсканируйте в Tone Client.</string>
+    <string name="cf_help_msg">1. Нажмите «Сгенерировать секрет» — PHONE_TOKEN скопируется в буфер.\n\n2. В браузере телефона откройте кнопку «Deploy to Cloudflare» из README репозитория и войдите в бесплатный аккаунт Cloudflare.\n\n3. В Worker → Settings → Variables and Secrets добавьте Secret:\n• PHONE_TOKEN = вставить скопированный секрет.\n• (Опц., для 4G) Realtime → TURN Server → Create TURN key → добавьте TURN_KEY_ID и TURN_KEY_API_TOKEN.\n• CLIENT_TOKEN не нужен — Worker создаст его сам.\n\n4. Проверьте в браузере (без VPN): https://&lt;ваш-worker&gt;/healthz\n\n5. Вставьте URL Worker сюда → «Сохранить и применить» → «Запустить сервер» → «Показать QR-код» → отсканируйте в Tone Client.</string>
     <string name="toast_cf_token_copied">PHONE_TOKEN создан и скопирован — вставьте его в Cloudflare</string>
     <string name="toast_tailscale_missing">Tailscale IP не найден — включите Tailscale</string>
     <string name="toast_copied">Скопировано!</string>
     <string name="active_call_title">Идёт активный звонок</string>
-    <string name="active_call_msg">Перезапуск моста прервёт звук текущего разговора. Перезапустить сейчас?</string>
-    <string name="toast_start_first">Сначала нажмите «Запустить мост»</string>
+    <string name="active_call_msg">Перезапуск сервера прервёт звук текущего разговора. Перезапустить сейчас?</string>
+    <string name="active_call_stop_msg">Остановка сервера прервёт звук текущего разговора. Остановить сейчас?</string>
+    <string name="toast_start_first">Сначала запустите сервер</string>
     <string name="toast_key_rotated">Ключ обновлён — старый клиент отключён</string>
-    <string name="pair_err_not_running">Сначала нажмите «Запустить мост» в выбранном режиме</string>
-    <string name="pair_err_broker_changed">Брокер изменён — нажмите «Запустить мост» перед показом QR</string>
-    <string name="pair_err_cf_changed">Настройки Worker изменены — нажмите «Запустить мост» перед показом QR</string>
+    <string name="pair_err_not_running">Сначала запустите сервер в выбранном режиме</string>
+    <string name="pair_err_broker_changed">Брокер изменён — нажмите «Сохранить и применить» перед показом QR</string>
+    <string name="pair_err_cf_changed">Настройки Worker изменены — нажмите «Сохранить и применить» перед показом QR</string>
     <string name="pair_err_cf_offline">Сначала дождитесь подключения к Cloudflare Worker</string>
-    <string name="pair_err_key_changed">Ключ изменён — нажмите «Запустить мост» перед показом QR</string>
+    <string name="pair_err_key_changed">Ключ изменён — нажмите «Сохранить и применить» перед показом QR</string>
     <string name="pair_dialog_title">Привязка Tone Client</string>
     <string name="pair_note_mqtt">Одноразовый QR (MQTT + E2E).\nПостоянного ключа в QR нет — после 1-го скана код сгорает.</string>
     <string name="pair_note_cf">Одноразовый QR (Cloudflare E2E + TURN).\nПостоянного ключа в QR нет — после 1-го скана код сгорает.</string>
@@ -81,16 +111,13 @@
     <string name="pair_timer_left">Одноразовый QR действителен %1$d:%2$02d</string>
     <string name="pair_timer_expired">Срок действия QR истёк — нажмите «Обновить QR»</string>
     <string name="pair_redeemed">✓ Клиент привязан — временный QR сгорел!</string>
-    <string name="status_line">Режим: %1$s | Сервис: %2$s | Клиент: %3$s | SIM: %4$d\nPriv-app — RX(CAP): %5$s | TX(ROUTE): %6$s\nПлатформа: %7$s · %8$s</string>
-    <string name="status_client_on">онлайн</string>
-    <string name="status_client_off">нет</string>
     <string name="status_no">НЕТ</string>
-    <string name="pair_info_mqtt">Без Tailscale (MQTT + E2E)\nБрокер: %1$s\nКлюч: ••••%2$s</string>
-    <string name="pair_info_cf">Cloudflare (E2E + TURN)\nWorker: %1$s\nE2E ключ: ••••%2$s</string>
-    <string name="pair_info_vps">VPS URL: %1$s\nКлюч телефона: ••••%2$s</string>
-    <string name="pair_info_p2p">Tailscale адрес: %1$s:%2$d\nТокен: %3$s</string>
+    <string name="pair_info_mqtt">Брокер: %1$s\nКлюч: ••••%2$s</string>
+    <string name="pair_info_cf">Worker: %1$s\nКлюч: ••••%2$s</string>
+    <string name="pair_info_vps">URL: %1$s\nКлюч: ••••%2$s</string>
+    <string name="pair_info_p2p">Адрес: %1$s:%2$d\nКлюч: ••••%3$s</string>
     <string name="not_set">не задан</string>
-    <string name="ip_not_found">не найден (включи Tailscale)</string>
+    <string name="ip_not_found">не найден</string>
 
     <!-- Setup wizard -->
     <string name="setup_title">Первая настройка Tone Server</string>

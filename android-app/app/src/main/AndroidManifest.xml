@@ -36,7 +36,11 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
 
-        <!-- Cleartext is required for dynamic Tailscale 100.64.0.0/10 P2P WS & port 8766 OTA; relays/GitHub enforce HTTPS/WSS in code. -->
+    <queries>
+        <package android:name="com.tailscale.ipn" />
+    </queries>
+
+    <!-- Cleartext is required for dynamic Tailscale 100.64.0.0/10 P2P WS & port 8766 OTA; relays/GitHub enforce HTTPS/WSS in code. -->
         <application
         android:name=".ServerApp"
         android:allowBackup="false"

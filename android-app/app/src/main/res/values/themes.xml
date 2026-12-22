@@ -15,9 +15,33 @@
         <item name="colorError">@color/danger</item>
         <item name="colorOnError">@color/on_danger</item>
         <item name="android:statusBarColor">@color/bg</item>
-        <item name="android:navigationBarColor">@color/surface</item>
+        <item name="android:navigationBarColor">@color/bg</item>
         <item name="android:windowBackground">@color/bg</item>
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:windowLightNavigationBar">true</item>
+        <item name="alertDialogTheme">@style/ToneAlertDialog</item>
+    </style>
+
+    <style name="ToneAlertDialog" parent="ThemeOverlay.Material3.MaterialAlertDialog">
+        <item name="android:windowBackground">@drawable/bg_dialog</item>
+        <item name="colorSurface">@color/surface</item>
+        <item name="colorOnSurface">@color/on_surface</item>
+        <item name="colorOnSurfaceVariant">@color/on_surface_muted</item>
+        <item name="colorPrimary">@color/primary</item>
+        <item name="android:textColorPrimary">@color/on_surface</item>
+        <item name="android:textColorSecondary">@color/on_surface_muted</item>
+        <item name="textColorAlertDialogListItem">@color/on_surface</item>
+        <item name="android:textColorAlertDialogListItem">@color/on_surface</item>
+        <item name="listPreferredItemHeightSmall">56dp</item>
+        <item name="android:listPreferredItemHeightSmall">56dp</item>
+        <item name="textAppearanceListItemSmall">@style/ToneDialogListItemText</item>
+        <item name="android:textAppearanceListItemSmall">@style/ToneDialogListItemText</item>
+        <item name="textAppearanceLargePopupMenu">@style/ToneDialogListItemText</item>
+    </style>
+
+    <style name="ToneDialogListItemText" parent="TextAppearance.AppCompat.Medium">
+        <item name="android:textSize">17sp</item>
+        <item name="android:textColor">@color/on_surface</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
     </style>
 </resources>

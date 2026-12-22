@@ -17,7 +17,6 @@ internal class ClientUpdateController(
     private val prefs: ClientPrefs
 ) {
     @Volatile private var uploadingApk = false
-    @Volatile private var latestRelease: ReleaseInfo? = null
     @Volatile private var serverUpdateAvailable = false
 
     fun bindViews(onPickFile: () -> Unit) {
@@ -35,11 +34,11 @@ internal class ClientUpdateController(
             checkGithubUpdates(silent = false)
         }
         btnUpdateClientGh.setOnClickListener {
-            val asset = latestRelease?.clientAsset ?: return@setOnClickListener
+            val asset = AppUpdater.latestRelease?.clientAsset ?: return@setOnClickListener
             downloadAndInstallClient(asset)
         }
         btnUpdateServerGh.setOnClickListener {
-            val asset = latestRelease?.serverAsset ?: return@setOnClickListener
+            val asset = AppUpdater.latestRelease?.serverAsset ?: return@setOnClickListener
             downloadAndPushServer(asset)
         }
         btnUpdateBridge.setOnClickListener {
@@ -49,6 +48,7 @@ internal class ClientUpdateController(
             }
             onPickFile()
         }
+        syncUpdateButtons()
     }
 
     fun syncModeVisibility() {
@@ -63,6 +63,21 @@ internal class ClientUpdateController(
         val ota = t?.optString("last_ota_status")?.takeIf { it.isNotBlank() }
         val base = activity.getString(R.string.updates_versions_fmt, clientVer, serverVer)
         activity.findViewById<TextView>(R.id.tvUpdateVersions).text = if (ota != null) "$base\nOTA: $ota" else base
+        syncUpdateButtons()
+    }
+
+    private fun syncUpdateButtons() {
+        val info = AppUpdater.latestRelease ?: return
+        val clientVer = AppUpdater.installedVersionName(activity)
+        val serverVer = ClientService.lastTelemetry?.optString("app_version")?.takeIf { it.isNotBlank() }
+        val (clientNew, serverNew) = AppUpdater.evaluateTargets(info, clientVer, serverVer)
+        serverUpdateAvailable = serverNew
+        val btnClientGh = activity.findViewById<MaterialButton>(R.id.btnUpdateClientGh)
+        val btnServerGh = activity.findViewById<MaterialButton>(R.id.btnUpdateServerGh)
+        btnClientGh.visibility = if (clientNew) View.VISIBLE else View.GONE
+        if (clientNew) btnClientGh.text = activity.getString(R.string.upd_btn_client_new, info.tag)
+        btnServerGh.visibility = if (serverNew) View.VISIBLE else View.GONE
+        if (serverNew) btnServerGh.text = activity.getString(R.string.upd_btn_server_new, info.tag)
     }
 
     fun onOtaDone() {
@@ -70,6 +85,8 @@ internal class ClientUpdateController(
         if (msg.isNotBlank()) {
             setServerProgress(false, status = msg)
             Toast.makeText(activity, msg, Toast.LENGTH_LONG).show()
+        } else {
+            setServerProgress(false)
         }
         refreshUpdateVersions()
     }
@@ -103,7 +120,7 @@ internal class ClientUpdateController(
                     val clientVer = AppUpdater.installedVersionName(activity)
                     val serverVer = ClientService.lastTelemetry?.optString("app_version")?.takeIf { it.isNotBlank() }
                     if (serverVer != null) prefs.lastUpdateCheckMs = System.currentTimeMillis()
-                    latestRelease = info
+                    AppUpdater.latestRelease = info
                     val (clientNew, serverNew) = AppUpdater.evaluateTargets(info, clientVer, serverVer)
                     serverUpdateAvailable = serverNew
                     btnClientGh.visibility = if (clientNew) View.VISIBLE else View.GONE

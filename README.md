@@ -2,11 +2,11 @@
 
 <img src="assets/icons/tone_client_logo.svg" width="96" height="96" alt="Tone Client logo" />
 
-# Tone — Remote GSM Bridge (Android ↔ Android)
+# Tone — Remote SIM (Android ↔ Android)
 
 **🇷🇺 [Русский](#русский) &nbsp;|&nbsp; EN [English](#english)**
 
-![Version](https://img.shields.io/badge/release-v1.0.3-0D7E3C)
+![Version](https://img.shields.io/badge/release-v1.0.4-0D7E3C)
 ![License](https://img.shields.io/badge/license-MIT%20%2B%20Commons%20Clause-blue)
 ![Server](https://img.shields.io/badge/Tone%20Server-Android%2010%2B%20(Magisk)-182031)
 ![Client](https://img.shields.io/badge/Tone%20Client-Android%2010%E2%80%9315-182031)
@@ -24,7 +24,10 @@
 
 ## 🇷🇺 Русский
 
-**Tone** превращает второй Android-телефон с root (Magisk) в личный телефонный шлюз (**Tone Server**), а ваш основной смартфон без root (**Tone Client**) — в удалённую трубку для звонков, SMS, USSD, контактов и истории вызовов из любой точки мира.
+> [!IMPORTANT]
+> **Только для личного использования со своими SIM-картами и устройствами.** Подробнее: [Дисклеймер](DISCLAIMER.md) · [Конфиденциальность](PRIVACY.md) · [Участие в разработке](CONTRIBUTING.md) · [Сторонние компоненты](THIRD_PARTY_NOTICES.md).
+
+**Tone** превращает второй Android-телефон с root (Magisk) в личный сервер для удалённого доступа к своей SIM-карте (**Tone Server**, Удалённая SIM), а ваш основной смартфон без root (**Tone Client**) — в удалённую трубку для звонков, SMS, USSD, контактов и истории вызовов из любой точки мира.
 
 > Приложения используют `applicationId` `ru.gsmbridge.app` / `ru.gsmbridge.client` и Magisk `id=gsmbridge_privapp` для совместимости при обновлении поверх ранних версий.
 
@@ -43,10 +46,10 @@
 
 | Режим | Нужен ПК / свой сервер? | Шифрование / NAT | Особенности |
 |---|---|---|---|
-| **Tailscale P2P** *(рекомендуется)* | Нет (нужен аккаунт Tailscale) | Mesh WireGuard (`100.64.0.0/10`) | Общий переключатель с VPN Tailscale, поддержка OTA на порт `8766` |
+| **Tailscale P2P** *(рекомендуется)* | Нет (нужен аккаунт Tailscale) | Прямая приватная P2P-сеть WireGuard (`100.64.0.0/10`) | Прямая приватная P2P-сеть Tailscale между двумя вашими телефонами, поддержка OTA на порт `8766` |
 | **Cloudflare Workers + TURN** | **Нет** (деплой из браузера телефона) | E2E `AES-256-GCM` + Cloudflare Realtime TURN (1 000 ГБ/мес бесплатно) | Подробнее: [cf-relay/README.md](cf-relay/README.md) |
-| **MQTT + E2E (без Tailscale)** | **Нет** (публичные WSS-брокеры EMQX / HiveMQ) | E2E `AES-256-GCM` + случайный 128-битный топик | Без аккаунтов; для строгого 4G можно указать свой TURN |
-| **Headless VPS Relay** | Да (свой VPS с Docker/systemd) | WSS + опциональный coturn | Без веб-интерфейса и БД; см. [vps-relay/README.md](vps-relay/README.md) |
+| **MQTT + E2E (без Tailscale)** | **Нет** (публичные WSS-брокеры EMQX / HiveMQ) | E2E `AES-256-GCM` + случайный 128-битный топик | Без аккаунтов; публичные тестовые брокеры без SLA (см. предупреждение ниже) |
+| **Headless VPS Relay** | Да (свой VPS с Docker/systemd) | E2E `AES-256-GCM` + автообновление динамического TURN (опц. coturn) | Без веб-интерфейса и БД; одноразовый QR (`/ws/bridge/pair`); см. [vps-relay/README.md](vps-relay/README.md) |
 
 ### Совместимость и проверенное железо
 
@@ -82,7 +85,7 @@
 
 **3A. Tailscale P2P *(рекомендуется — проще и стабильнее всего)***
 1. Установите приложение **Tailscale** (Google Play) на **оба** телефона и войдите в **один и тот же** аккаунт (бесплатно).
-2. Включите VPN в Tailscale на обоих телефонах — убедитесь, что на обоих появился адрес `100.x.x.x`.
+2. Включите Tailscale на обоих телефонах, чтобы поднять прямую приватную P2P-сеть между двумя вашими телефонами, и убедитесь, что на обоих появился адрес `100.x.x.x`.
 3. На **Tone Server** (режим *Tailscale P2P* выбран по умолчанию) нажмите **«Запустить сервер»**, затем **«Показать QR-код (5 мин)»**.
 4. На **Tone Client → Настройки** нажмите **«Сканировать QR-код»** и наведите камеру на экран сервера — всё сохранится и подключится само.
 
@@ -93,14 +96,17 @@
 
 **3C. MQTT + E2E *(без Tailscale, без VPS и без аккаунтов)***
 1. На **Tone Server → Настройки** выберите **Без Tailscale (MQTT + E2E)**.
-2. Поля брокера и TURN можно оставить **пустыми** (автоматически используются бесплатные EMQX и резерв HiveMQ; для звонков через строгий 4G можно указать свой TURN).
+2. Поля брокера и TURN можно оставить **пустыми** (автоматически используются публичные EMQX и резерв HiveMQ; для звонков через строгий 4G можно указать свой TURN).
 3. Нажмите **«Сохранить и применить»** → вкладка **`Сервер`** → **«Запустить сервер»** → **«Показать QR-код (5 мин)»**.
 4. На **Tone Client → Настройки** нажмите **«Сканировать QR-код»** — готово.
 
+> [!WARNING]
+> Публичные MQTT-брокеры (`broker.emqx.io`, `broker.hivemq.com`) — это сторонние тестовые песочницы без SLA, не предназначенные для корпоративных или чувствительных задач. Даже при сквозном шифровании `AES-256-GCM` брокер видит IP-адреса и временные метаданные подключений. Для полной приватности метаданных используйте собственный MQTT-брокер, свой VPS или Cloudflare Workers.
+
 **3D. Свой VPS *(если нужен собственный сервер-посредник)***
 1. На вашем Linux VPS с доменом и Docker выполните пошаговую установку из [vps-relay/README.md](vps-relay/README.md) (4 команды: скачать файлы → сгенерировать токены → заполнить `.env` с подсказками → `docker compose up -d --build`).
-2. На **Tone Server → Настройки** выберите **Свой VPS**, введите `https://ваш-домен`, раскройте *«Дополнительно: токен доступа вручную»*, вставьте `PHONE_TOKEN` → **«Сохранить и применить»** → **«Запустить сервер»**.
-3. На **Tone Client → Настройки** выберите **VPS**, введите `https://ваш-домен` (или отсканируйте QR) и вставьте `BRIDGE_WEB_TOKEN` → **«Сохранить и подключить»**.
+2. На **Tone Server → Настройки** выберите **Свой VPS**, введите `https://ваш-домен`, раскройте *«Дополнительно: токен доступа вручную»*, вставьте `PHONE_TOKEN` → **«Сохранить и применить»** → **«Запустить сервер»** → **«Показать QR-код (5 мин)»**.
+3. На **Tone Client → Настройки** нажмите **«Сканировать QR-код»** (одноразовая привязка через `/ws/bridge/pair` передаст адрес, E2E-ключ и параметры подключения; VPS-релей использует сквозное шифрование **AES-256-GCM** и автообновление динамических TURN-ключей, не видя открытого текста SMS/OTP/SDP), либо введите `https://ваш-домен` и `BRIDGE_WEB_TOKEN` вручную.
 
 #### Шаг 4 — Обновления
 - Репозиторий **`mklkn/tone`** уже встроен в **Tone Client → Настройки → Обновления** (поддерживаются `.apk` и Magisk `.zip`).
@@ -145,11 +151,11 @@ keyPassword=your-key-password
 
 ### Безопасность
 
-- **E2E-шифрование (`AES-256-GCM`)** в режимах Cloudflare и MQTT с gzip-сжатием, привязкой направления (`AAD`: `c2s`/`s2c`), проверкой метки времени (±5 мин) и защитой от повторов (`ReplayGuard`).
+- **E2E-шифрование (`AES-256-GCM`)** в режимах Cloudflare, VPS и MQTT с gzip-сжатием, привязкой направления (`AAD`: `c2s`/`s2c`), проверкой метки времени (±5 мин) и защитой от повторов (`ReplayGuard`).
 - **Одноразовый QR-обмен (5 мин):** QR содержит только временный ключ; постоянный ключ передаётся один раз и сгорает после первого использования.
 - **OTA-защита (порт `8766`):** доступ строго из диапазона Tailscale (`100.64.0.0/10`) и loopback, Bearer-токен в постоянном времени, пиннинг разрешённого IP, запрет HTTP-редиректов, проверка `SHA-256`, `packageName` и сертификата подписи (`v1+v2`).
 - **Локальное хранилище:** оба приложения используют `android:allowBackup="false"` и `MODE_PRIVATE` `SharedPreferences` (сознательный выбор вместо устаревшего `EncryptedSharedPreferences`, чтобы бесперебойно подниматься по `BOOT_COMPLETED` после перезагрузки без ручной разблокировки).
-- **VPS и Cloudflare:** релеи работают без хранения SMS, OTP, контактов и SDP.
+- **VPS и Cloudflare:** релеи работают без хранения и никогда не видят открытый текст SMS, OTP, контактов и SDP.
 
 ### Структура репозитория
 
@@ -164,6 +170,10 @@ keyPassword=your-key-password
 | `assets/icons/` | Векторные исходники иконок |
 | `docs/` | [Пример установки на Redmi Note 8 Pro](docs/EXAMPLE_REDMI_NOTE8PRO_RU.md) |
 | `LICENSE` | Лицензия [MIT + Commons Clause v1.0](LICENSE) (продажа запрещена) |
+| `DISCLAIMER.md` | [Дисклеймер и допустимое использование](DISCLAIMER.md) |
+| `PRIVACY.md` | [Политика конфиденциальности (100% self-hosted)](PRIVACY.md) |
+| `CONTRIBUTING.md` | [Правила участия и CLA](CONTRIBUTING.md) |
+| `THIRD_PARTY_NOTICES.md` | [Атрибуция сторонних библиотек и ассетов](THIRD_PARTY_NOTICES.md) |
 
 ### Поддержка автора
 
@@ -175,7 +185,10 @@ keyPassword=your-key-password
 
 ## EN English
 
-**Tone** turns a spare rooted Android phone (**Tone Server**, Magisk priv-app) into your personal remote telephony gateway, and your regular unrooted Android phone (**Tone Client**) into a full-featured handset for calls, SMS, USSD, contacts, and call history from anywhere in the world.
+> [!IMPORTANT]
+> **For personal use with your own SIM cards and devices only.** See [Disclaimer](DISCLAIMER.md) · [Privacy Policy](PRIVACY.md) · [Contributing](CONTRIBUTING.md) · [Third-Party Notices](THIRD_PARTY_NOTICES.md).
+
+**Tone** turns a spare rooted Android phone (**Tone Server**, Magisk priv-app) into your personal Remote SIM server for your own SIM cards, and your regular unrooted Android phone (**Tone Client**) into a full-featured handset for calls, SMS, USSD, contacts, and call history from anywhere in the world.
 
 > Application IDs `ru.gsmbridge.app` / `ru.gsmbridge.client` and Magisk module `id=gsmbridge_privapp` are intentionally preserved so existing installs upgrade in place without losing settings or permissions.
 
@@ -194,10 +207,10 @@ keyPassword=your-key-password
 
 | Mode | PC / VPS needed? | Encryption / NAT | Notes |
 |---|---|---|---|
-| **Tailscale P2P** *(recommended)* | No (Tailscale account) | WireGuard mesh (`100.64.0.0/10`) | Linked Tailscale VPN toggle; enables port `8766` OTA |
+| **Tailscale P2P** *(recommended)* | No (Tailscale account) | Direct private WireGuard P2P (`100.64.0.0/10`) | Direct private Tailscale P2P link between your own phones; enables port `8766` OTA |
 | **Cloudflare Workers + TURN** | **No** (deploy from phone browser) | E2E `AES-256-GCM` + Cloudflare Realtime TURN (1,000 GB/mo free) | See [cf-relay/README.md](cf-relay/README.md) |
-| **MQTT + E2E (no Tailscale)** | **No** (public WSS brokers EMQX / HiveMQ) | E2E `AES-256-GCM` + 128-bit hashed topic | Zero accounts; optional custom TURN for strict 4G |
-| **Headless VPS Relay** | Yes (Docker / systemd) | WSS + optional coturn | No web UI or DB; see [vps-relay/README.md](vps-relay/README.md) |
+| **MQTT + E2E (no Tailscale)** | **No** (public WSS brokers EMQX / HiveMQ) | E2E `AES-256-GCM` + 128-bit hashed topic | Zero accounts; public test brokers without SLA (see warning below) |
+| **Headless VPS Relay** | Yes (Docker / systemd) | E2E `AES-256-GCM` + automatic dynamic TURN refresh (optional coturn) | No web UI or DB; one-time QR (`/ws/bridge/pair`); see [vps-relay/README.md](vps-relay/README.md) |
 
 ### Compatibility & Tested Hardware
 
@@ -233,7 +246,7 @@ keyPassword=your-key-password
 
 **3A. Tailscale P2P *(recommended — simplest & most reliable)***
 1. Install **Tailscale** (Google Play) on **both** phones and sign into the **same** account.
-2. Turn Tailscale VPN ON on both devices and confirm each shows a `100.x.x.x` IP.
+2. Enable Tailscale on both devices to establish a direct private Tailscale P2P link between your own phones, and confirm each shows a `100.x.x.x` IP.
 3. On **Tone Server** (*Tailscale P2P* is default), tap **Start server** → **Show QR code (5 min)**.
 4. On **Tone Client → Settings**, tap **Scan QR** and scan the server screen.
 
@@ -245,9 +258,13 @@ keyPassword=your-key-password
 1. On **Tone Server → Settings**, choose **No Tailscale (MQTT + E2E)** (leave broker/TURN blank for public EMQX + HiveMQ fallback; optionally add your own TURN for strict 4G).
 2. Tap **Save & apply** → **`Server`** tab → **Start server** → **Show QR code (5 min)** → scan in **Tone Client**.
 
+> [!WARNING]
+> Public MQTT brokers (`broker.emqx.io`, `broker.hivemq.com`) are third-party test sandboxes with no SLA and are not intended for corporate or sensitive workloads. Even with `AES-256-GCM` end-to-end encryption, the broker still observes IP addresses and timing metadata. Use your own MQTT broker, VPS, or Cloudflare Workers for full metadata privacy.
+
 **3D. Self-hosted VPS**
 1. Follow the 4-command Docker setup in [vps-relay/README.md](vps-relay/README.md) (download files → generate tokens → edit commented `.env` → `docker compose up -d --build`).
-2. Enter `https://your-domain` and `PHONE_TOKEN` on **Tone Server** (under *Advanced: manual access token*), then `https://your-domain` + `BRIDGE_WEB_TOKEN` on **Tone Client**.
+2. Enter `https://your-domain` and `PHONE_TOKEN` on **Tone Server** (under *Advanced: manual access token*), tap **Save & apply** → **Start server** → **Show QR code (5 min)**.
+3. Scan the one-time QR code in **Tone Client** (`/ws/bridge/pair`) — VPS mode uses the same **AES-256-GCM** end-to-end encryption as Cloudflare/MQTT plus automatic dynamic TURN refresh, so the VPS relay never sees plaintext SMS, OTPs, or SDP (manual entry with `BRIDGE_WEB_TOKEN` is also supported).
 
 #### Step 4 — Updates
 - **`mklkn/tone`** is built into **Tone Client → Settings → Updates** (supports `.apk` and Magisk `.zip`).
@@ -271,10 +288,10 @@ To sign release builds, create a gitignored `keystore.properties` in the repo ro
 
 ### Security Model
 
-- **AES-256-GCM E2E encryption** (Cloudflare & MQTT modes) with gzip compression, directional AAD (`c2s`/`s2c`), ±5-minute timestamp validation, and `ReplayGuard`.
+- **AES-256-GCM E2E encryption** (Cloudflare, VPS & MQTT modes) with gzip compression, directional AAD (`c2s`/`s2c`), ±5-minute timestamp validation, and `ReplayGuard`.
 - **One-time 5-minute QR pairing** — permanent keys are never placed in QR codes.
 - **Hardened local OTA (port `8766`)** — Tailscale/loopback only, constant-time Bearer token check, resolved-IP pinning, redirects disabled, SHA-256 + package + `v1+v2` certificate match verification.
-- **Stateless relays** — neither Cloudflare Worker nor VPS relay logs or stores SMS, OTPs, contacts, or SDP.
+- **Stateless blind relays** — neither Cloudflare Worker nor VPS relay sees plaintext SMS, OTPs, contacts, or SDP, and neither stores or logs them.
 - **Local storage** — `android:allowBackup="false"` with `MODE_PRIVATE` `SharedPreferences` (chosen intentionally over deprecated `EncryptedSharedPreferences` for reliable unattended `BOOT_COMPLETED` startup after power loss).
 
 ### Repository Layout
@@ -290,6 +307,10 @@ To sign release builds, create a gitignored `keystore.properties` in the repo ro
 | `assets/icons/` | Vector icon SVG sources |
 | `docs/` | [Redmi Note 8 Pro flashing example (RU)](docs/EXAMPLE_REDMI_NOTE8PRO_RU.md) |
 | `LICENSE` | [MIT + Commons Clause v1.0](LICENSE) (no commercial sale) |
+| `DISCLAIMER.md` | [Disclaimer & acceptable use](DISCLAIMER.md) |
+| `PRIVACY.md` | [Privacy policy (100% self-hosted)](PRIVACY.md) |
+| `CONTRIBUTING.md` | [Contribution guidelines & CLA](CONTRIBUTING.md) |
+| `THIRD_PARTY_NOTICES.md` | [Third-party library & asset attributions](THIRD_PARTY_NOTICES.md) |
 
 ### Support
 

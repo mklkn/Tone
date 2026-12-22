@@ -16,7 +16,7 @@
     <string name="audio_missing_perms">! Magisk priv-app missing — tap to fix</string>
     <string name="mode_row_fmt">Mode: %1$s</string>
     <string name="btn_change">Change</string>
-    <string name="tailscale_hint">Tailscale VPN is off. Enable it to get a private P2P address.</string>
+    <string name="tailscale_hint">Tailscale is off. Enable it to get a private P2P address.</string>
     <string name="btn_open_tailscale">Open Tailscale</string>
     <string name="toast_tailscale_not_installed">Tailscale app is not installed</string>
     <string name="btn_start">Start server</string>
@@ -36,9 +36,10 @@
     <string name="mode_vps">Self-hosted VPS</string>
     <string name="mode_hint_p2p">Most reliable direct WireGuard link with local port 8766 OTA.</string>
     <string name="mode_hint_cf">Free personal E2E relay deployed from your phone browser (no PC needed).</string>
-    <string name="mode_hint_mqtt">Quickest start without accounts via public encrypted WSS brokers.</string>
-    <string name="mode_hint_vps">Connect through your own headless FastAPI WSS relay.</string>
+    <string name="mode_hint_mqtt">Quickest start via encrypted WSS brokers. Public EMQX/HiveMQ brokers are test sandboxes with no SLA and observe connection IP/metadata.</string>
+    <string name="mode_hint_vps">Connect through your own headless FastAPI WSS+E2E relay.</string>
     <string name="hint_vps_url">VPS URL (https://example.com)</string>
+    <string name="hint_vps_phone_token">VPS phone token (PHONE_TOKEN)</string>
     <string name="hint_cf_worker_url">Cloudflare Worker URL (https://…)</string>
     <string name="hint_cf_phone_token">Worker secret (PHONE_TOKEN)</string>
     <string name="btn_cf_gen_token">Generate secret</string>
@@ -89,7 +90,7 @@
     <string name="btn_refresh_qr">Refresh QR</string>
     <string name="btn_rotate_key">Rotate key</string>
     <string name="cf_help_title">Cloudflare setup (no PC)</string>
-    <string name="cf_help_msg">1. Tap \"Generate secret\" — PHONE_TOKEN is copied to clipboard.\n\n2. On your phone browser, open \"Deploy to Cloudflare\" from the repo README and sign in to a free Cloudflare account.\n\n3. Under Worker → Settings → Variables and Secrets, add Secret:\n• PHONE_TOKEN = paste the copied secret.\n• (Opt., for 4G) Realtime → TURN Server → Create TURN key → add TURN_KEY_ID and TURN_KEY_API_TOKEN.\n• CLIENT_TOKEN is not needed — the Worker generates it.\n\n4. Test in browser (VPN off): https://&lt;your-worker&gt;/healthz\n\n5. Paste the Worker URL here → Save &amp; apply → Start server → Show QR → scan in Tone Client.</string>
+    <string name="cf_help_msg">1. Tap \"Generate secret\" — PHONE_TOKEN is copied to clipboard.\n\n2. On your phone browser, open \"Deploy to Cloudflare\" from the repo README and sign in to a free Cloudflare account.\n\n3. Under Worker → Settings → Variables and Secrets, add Secret:\n• PHONE_TOKEN = paste the copied secret.\n• (Opt., for 4G) Realtime → TURN Server → Create TURN key → add TURN_KEY_ID and TURN_KEY_API_TOKEN.\n• CLIENT_TOKEN is not needed — the Worker generates it.\n\n4. Test a direct connection in browser: https://&lt;your-worker&gt;/healthz\n\n5. Paste the Worker URL here → Save &amp; apply → Start server → Show QR → scan in Tone Client.</string>
     <string name="toast_cf_token_copied">PHONE_TOKEN created and copied — paste it into Cloudflare</string>
     <string name="toast_tailscale_missing">Tailscale IP not found — enable Tailscale</string>
     <string name="toast_copied">Copied!</string>
@@ -102,11 +103,13 @@
     <string name="pair_err_broker_changed">Broker changed — tap \"Save &amp; apply\" before showing QR</string>
     <string name="pair_err_cf_changed">Worker settings changed — tap \"Save &amp; apply\" before showing QR</string>
     <string name="pair_err_cf_offline">Wait until connected to Cloudflare Worker first</string>
+    <string name="pair_err_vps_changed">VPS settings changed — tap \"Save &amp; apply\" before showing QR</string>
+    <string name="pair_err_vps_offline">Wait until connected to VPS relay first</string>
     <string name="pair_err_key_changed">Key changed — tap \"Save &amp; apply\" before showing QR</string>
     <string name="pair_dialog_title">Pair Tone Client</string>
     <string name="pair_note_mqtt">One-time QR (MQTT + E2E).\nPermanent key is not in the QR — it expires after 1 scan.</string>
     <string name="pair_note_cf">One-time QR (Cloudflare E2E + TURN).\nPermanent key is not in the QR — it expires after 1 scan.</string>
-    <string name="pair_note_vps">Mode: VPS (URL only).\nEnter the client token manually in Tone Client.</string>
+    <string name="pair_note_vps">One-time QR (VPS E2E).\nPermanent key is not in the QR — it expires after 1 scan.</string>
     <string name="pair_note_p2p">One-time QR (P2P Tailscale, %1$s).\nPermanent key is not in the QR — it expires after 1 scan.</string>
     <string name="pair_timer_left">One-time QR valid for %1$d:%2$02d</string>
     <string name="pair_timer_expired">QR expired — tap \"Refresh QR\"</string>
@@ -136,4 +139,8 @@
     <string name="setup_privapp_done">Magisk priv-app (RX/TX audio) — active</string>
     <string name="setup_tip">Tip: lock Tone Server in Recents if your ROM aggressively kills background apps.</string>
     <string name="setup_done">Done — open server</string>
+
+    <!-- About & Licenses -->
+    <string name="author_credit">Developer: mklkn</string>
+    <string name="btn_licenses">Licenses &amp; terms</string>
 </resources>

@@ -81,34 +81,41 @@ class TelephonyController(
 
     @SuppressLint("MissingPermission")
     fun sendUssd(code: String, simSlot: Int, onResult: (String, String?) -> Unit) {
+        val cleanCode = code.replace(Regex("\\s+"), "")
+        if (cleanCode.isEmpty()) {
+            onResult("error", "Empty USSD code")
+            return
+        }
         val tm = context.getSystemService(Context.TELEPHONY_SERVICE) as TelephonyManager
         val subId = dualSim.getSubscriptionIdForSlot(simSlot)
         val subTm = if (subId != null) tm.createForSubscriptionId(subId) else tm
         val handler = Handler(Looper.getMainLooper())
-        try {
-            subTm.sendUssdRequest(
-                code,
-                object : TelephonyManager.UssdResponseCallback() {
-                    override fun onReceiveUssdResponse(
-                        telephonyManager: TelephonyManager,
-                        request: String,
-                        response: CharSequence
-                    ) {
-                        onResult("ok", response.toString())
-                    }
+        handler.post {
+            try {
+                subTm.sendUssdRequest(
+                    cleanCode,
+                    object : TelephonyManager.UssdResponseCallback() {
+                        override fun onReceiveUssdResponse(
+                            telephonyManager: TelephonyManager,
+                            request: String,
+                            response: CharSequence
+                        ) {
+                            onResult("ok", response.toString())
+                        }
 
-                    override fun onReceiveUssdResponseFailed(
-                        telephonyManager: TelephonyManager,
-                        request: String,
-                        failureCode: Int
-                    ) {
-                        onResult("error", "USSD failureCode=$failureCode")
-                    }
-                },
-                handler
-            )
-        } catch (e: Exception) {
-            onResult("error", "${e.javaClass.simpleName}: ${e.message}")
+                        override fun onReceiveUssdResponseFailed(
+                            telephonyManager: TelephonyManager,
+                            request: String,
+                            failureCode: Int
+                        ) {
+                            onResult("error", "USSD failureCode=$failureCode")
+                        }
+                    },
+                    handler
+                )
+            } catch (e: Exception) {
+                onResult("error", "${e.javaClass.simpleName}: ${e.message}")
+            }
         }
     }
 

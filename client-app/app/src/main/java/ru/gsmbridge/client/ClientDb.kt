@@ -12,9 +12,25 @@ import java.util.UUID
 class ClientDb(context: Context) : SQLiteOpenHelper(context, "gsm_client.db", null, 3) {
 
     companion object {
+        private data class CachedContact(
+            val contactId: String,
+            val phoneNorm: String,
+            val phoneDisplay: String,
+            val displayName: String,
+            val isLocal: Int
+        ) {
+            fun toJson(): JSONObject = JSONObject().apply {
+                put("contact_id", contactId)
+                put("phone_norm", phoneNorm)
+                put("phone_display", phoneDisplay)
+                put("display_name", displayName)
+                put("is_local", isLocal)
+            }
+        }
+
         // Shared across all ClientDb instances in the process so edits in MainActivity are immediately visible in ClientService.
         private val cacheLock = Any()
-        @Volatile private var contactTailCache: Map<String, String>? = null
+        @Volatile private var contactTailCache: Map<String, CachedContact>? = null
         internal fun invalidateContactCache() {
             synchronized(cacheLock) { contactTailCache = null }
         }
@@ -73,6 +89,7 @@ class ClientDb(context: Context) : SQLiteOpenHelper(context, "gsm_client.db", nu
         db.execSQL("CREATE TABLE IF NOT EXISTS deleted_remote_contacts (contact_id TEXT PRIMARY KEY)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_sms_sim_addr_ts ON sms(sim_slot, address, ts DESC)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_calls_started ON calls(started_at DESC)")
+        invalidateContactCache()
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -85,6 +102,7 @@ class ClientDb(context: Context) : SQLiteOpenHelper(context, "gsm_client.db", nu
             runCatching { db.execSQL("ALTER TABLE contacts ADD COLUMN is_local INTEGER NOT NULL DEFAULT 0") }
             db.execSQL("CREATE TABLE IF NOT EXISTS deleted_remote_contacts (contact_id TEXT PRIMARY KEY)")
         }
+        invalidateContactCache()
     }
 
     fun upsertCalls(items: JSONArray) {
@@ -158,7 +176,7 @@ class ClientDb(context: Context) : SQLiteOpenHelper(context, "gsm_client.db", nu
         val id = o.optString("external_id").ifBlank { return }
         val dir = o.optString("direction", "incoming")
         val slot = o.optInt("sim_slot", 0)
-        val addr = o.optString("address", "")
+        val addr = ClientLogic.normalizeSmsAddress(o.optString("address", ""))
         val body = o.optString("body", "")
         val ts = o.optLong("ts", System.currentTimeMillis())
 
@@ -206,11 +224,13 @@ class ClientDb(context: Context) : SQLiteOpenHelper(context, "gsm_client.db", nu
     }
 
     fun deleteSmsThread(simSlot: Int, address: String) {
-        writableDatabase.delete("sms", "sim_slot = ? AND address = ?", arrayOf(simSlot.toString(), address))
+        val cleanAddr = ClientLogic.normalizeSmsAddress(address)
+        writableDatabase.delete("sms", "sim_slot = ? AND address = ?", arrayOf(simSlot.toString(), cleanAddr))
     }
 
     /** Marks unread SMS in a thread as read locally; returns (canonical android:* IDs, maxTs of newly-read rows). */
     fun markThreadRead(simSlot: Int, address: String): Pair<List<String>, Long> {
+        val cleanAddr = ClientLogic.normalizeSmsAddress(address)
         val db = writableDatabase
         val readIds = mutableListOf<String>()
         var maxTs = 0L
@@ -219,7 +239,7 @@ class ClientDb(context: Context) : SQLiteOpenHelper(context, "gsm_client.db", nu
         try {
             db.rawQuery(
                 "SELECT external_id, ts FROM sms WHERE sim_slot = ? AND address = ? AND is_read = 0",
-                arrayOf(simSlot.toString(), address)
+                arrayOf(simSlot.toString(), cleanAddr)
             ).use { c ->
                 while (c.moveToNext()) {
                     hadUnread = true
@@ -234,7 +254,7 @@ class ClientDb(context: Context) : SQLiteOpenHelper(context, "gsm_client.db", nu
                     "sms",
                     ContentValues().apply { put("is_read", 1) },
                     "sim_slot = ? AND address = ? AND is_read = 0",
-                    arrayOf(simSlot.toString(), address)
+                    arrayOf(simSlot.toString(), cleanAddr)
                 )
             }
             db.setTransactionSuccessful()
@@ -280,18 +300,17 @@ class ClientDb(context: Context) : SQLiteOpenHelper(context, "gsm_client.db", nu
     fun listSmsThreads(simSlot: Int, limit: Int = 100): List<JSONObject> {
         val rows = queryJson(
             """
-            SELECT s.address, s.body AS last_body, s.ts AS last_ts, s.direction, s.sim_slot,
-                   (SELECT COUNT(*) FROM sms u WHERE u.sim_slot = s.sim_slot AND u.address = s.address AND u.is_read = 0) AS unread_count
-            FROM sms s
-            WHERE s.rowid IN (
-                SELECT rowid FROM sms s2
-                WHERE s2.sim_slot = ?
-                  AND s2.rowid = (
-                      SELECT s3.rowid FROM sms s3
-                      WHERE s3.sim_slot = s2.sim_slot AND s3.address = s2.address
-                      ORDER BY s3.ts DESC, s3.rowid DESC LIMIT 1
-                  )
-            )
+            SELECT s.address, s.body AS last_body, s.ts AS last_ts, s.direction, s.sim_slot, agg.unread_count
+            FROM (
+                SELECT address,
+                       MAX(ts) AS max_ts,
+                       rowid AS last_rowid,
+                       SUM(CASE WHEN is_read = 0 THEN 1 ELSE 0 END) AS unread_count
+                FROM sms
+                WHERE sim_slot = ?
+                GROUP BY address
+            ) agg
+            JOIN sms s ON s.rowid = agg.last_rowid
             ORDER BY s.ts DESC, s.rowid DESC LIMIT ?
             """.trimIndent(),
             arrayOf(simSlot.toString(), limit.toString())
@@ -304,32 +323,7 @@ class ClientDb(context: Context) : SQLiteOpenHelper(context, "gsm_client.db", nu
 
     fun listSmsThread(simSlot: Int, address: String, limit: Int = 200): List<JSONObject> = queryJson(
         "SELECT * FROM sms WHERE sim_slot = ? AND address = ? ORDER BY ts ASC LIMIT ?",
-        arrayOf(simSlot.toString(), address, limit.toString())
-    )
-
-    fun upsertUssd(requestId: String, simSlot: Int, code: String, status: String, response: String?) {
-        val cv = ContentValues().apply {
-            put("request_id", requestId)
-            put("sim_slot", simSlot)
-            put("code", code)
-            put("status", status)
-            put("response", response)
-            put("created_at", System.currentTimeMillis())
-        }
-        writableDatabase.insertWithOnConflict("ussd", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
-    }
-
-    fun updateUssdResult(requestId: String, status: String, response: String?) {
-        writableDatabase.update(
-            "ussd",
-            ContentValues().apply { put("status", status); put("response", response) },
-            "request_id = ?",
-            arrayOf(requestId)
-        )
-    }
-
-    fun listUssd(limit: Int = 20): List<JSONObject> = queryJson(
-        "SELECT * FROM ussd ORDER BY created_at DESC LIMIT ?", arrayOf(limit.toString())
+        arrayOf(simSlot.toString(), ClientLogic.normalizeSmsAddress(address), limit.toString())
     )
 
     fun replaceContacts(items: JSONArray, isPartial: Boolean = false) {
@@ -350,12 +344,22 @@ class ClientDb(context: Context) : SQLiteOpenHelper(context, "gsm_client.db", nu
                 val phoneNorm = o.optString("phone_norm")
                 val displayName = o.optString("display_name")
                 if (phoneNorm.isNotBlank() && displayName.isNotBlank()) {
-                    // Drop optimistic local:* placeholder only once the server echoes back the same number and name.
-                    db.delete(
-                        "contacts",
-                        "is_local = 1 AND phone_norm = ? AND display_name = ?",
-                        arrayOf(phoneNorm, displayName)
-                    )
+                    // Drop optimistic local:* placeholder only once the server echoes back the same number (10-digit tail) and name.
+                    val digits = phoneNorm.filter { it.isDigit() }
+                    if (digits.length >= 7) {
+                        val tail = digits.takeLast(10)
+                        db.delete(
+                            "contacts",
+                            "is_local = 1 AND display_name = ? AND (phone_norm = ? OR phone_norm LIKE ?)",
+                            arrayOf(displayName, phoneNorm, "%$tail")
+                        )
+                    } else {
+                        db.delete(
+                            "contacts",
+                            "is_local = 1 AND phone_norm = ? AND display_name = ?",
+                            arrayOf(phoneNorm, displayName)
+                        )
+                    }
                 }
                 val cv = ContentValues().apply {
                     put("contact_id", cid)
@@ -404,12 +408,7 @@ class ClientDb(context: Context) : SQLiteOpenHelper(context, "gsm_client.db", nu
     fun lookupContact(number: String): JSONObject? {
         val digits = number.filter { it.isDigit() }
         if (digits.length < 7) return null
-        val tail = digits.takeLast(10)
-        val rows = queryJson("SELECT * FROM contacts ORDER BY is_local DESC", emptyArray())
-        return rows.firstOrNull { r ->
-            val nd = r.optString("phone_norm").filter { it.isDigit() }
-            nd.length >= 7 && nd.takeLast(10) == tail
-        }
+        return getContactTailCache()[digits.takeLast(10)]?.toJson()
     }
 
     fun deleteContact(contactId: String) {
@@ -448,21 +447,30 @@ class ClientDb(context: Context) : SQLiteOpenHelper(context, "gsm_client.db", nu
     fun lookupContactName(number: String): String? {
         val digits = number.filter { it.isDigit() }
         if (digits.length < 7) return null
-        val tail = digits.takeLast(10)
-        val cache = contactTailCache ?: synchronized(cacheLock) {
-            contactTailCache ?: buildContactTailCache().also { contactTailCache = it }
-        }
-        return cache[tail]
+        return getContactTailCache()[digits.takeLast(10)]?.displayName?.takeIf { it.isNotBlank() }
     }
 
-    private fun buildContactTailCache(): Map<String, String> {
-        val map = HashMap<String, String>()
-        readableDatabase.rawQuery("SELECT phone_norm, display_name FROM contacts ORDER BY is_local ASC", null).use { c ->
+    private fun getContactTailCache(): Map<String, CachedContact> =
+        contactTailCache ?: synchronized(cacheLock) {
+            contactTailCache ?: buildContactTailCache().also { contactTailCache = it }
+        }
+
+    private fun buildContactTailCache(): Map<String, CachedContact> {
+        val map = HashMap<String, CachedContact>()
+        // Ordered is_local ASC so local edits (is_local=1) overwrite synced remote rows (is_local=0).
+        readableDatabase.rawQuery(
+            "SELECT contact_id, phone_norm, phone_display, display_name, is_local FROM contacts ORDER BY is_local ASC",
+            null
+        ).use { c ->
             while (c.moveToNext()) {
-                val normDigits = (c.getString(0) ?: "").filter { it.isDigit() }
-                val name = c.getString(1) ?: ""
-                if (normDigits.length >= 7 && name.isNotBlank()) {
-                    map[normDigits.takeLast(10)] = name
+                val cid = c.getString(0) ?: ""
+                val phoneNorm = c.getString(1) ?: ""
+                val phoneDisplay = c.getString(2) ?: ""
+                val name = c.getString(3) ?: ""
+                val isLocal = c.getInt(4)
+                val normDigits = phoneNorm.filter { it.isDigit() }
+                if (normDigits.length >= 7) {
+                    map[normDigits.takeLast(10)] = CachedContact(cid, phoneNorm, phoneDisplay, name, isLocal)
                 }
             }
         }

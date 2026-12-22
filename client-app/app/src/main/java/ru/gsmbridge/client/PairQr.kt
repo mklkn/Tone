@@ -13,7 +13,8 @@ object PairQr {
         val turnUrl: String,
         val turnUser: String,
         val turnPass: String,
-        val cfClientToken: String = ""
+        val cfClientToken: String = "",
+        val vpsClientToken: String = ""
     )
 
     fun parseJson(raw: String, nowMs: Long = System.currentTimeMillis()) = PairQrShared.parseJson(raw, nowMs)
@@ -23,7 +24,9 @@ object PairQr {
         if (token.isEmpty()) error("Server did not return permanent key")
         val resolvedMode = p.optString("mode").trim().ifBlank { fallbackMode }
         val cfClientToken = p.optString("cf_client_token").trim()
+        val vpsClientToken = p.optString("vps_client_token").trim().ifEmpty { cfClientToken }
         if (resolvedMode == "cf" && cfClientToken.isEmpty()) error("Server did not return cf_client_token")
+        if (resolvedMode == "vps" && vpsClientToken.isEmpty()) error("Server did not return vps_client_token")
         PairGrant(
             mode = resolvedMode,
             token = token,
@@ -32,7 +35,8 @@ object PairQr {
             turnUrl = p.optString("turn_url").trim(),
             turnUser = p.optString("turn_user").trim(),
             turnPass = p.optString("turn_pass").trim(),
-            cfClientToken = cfClientToken
+            cfClientToken = cfClientToken,
+            vpsClientToken = vpsClientToken
         )
     }
 }

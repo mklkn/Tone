@@ -22,9 +22,9 @@ class BridgeConfig(context: Context) {
         get() = prefs.getString("cf_phone_token", "")?.trim() ?: ""
         set(value) = prefs.edit().putString("cf_phone_token", value.trim()).apply()
 
-    var cfClientToken: String
-        get() = prefs.getString("cf_client_token", "")?.trim() ?: ""
-        set(value) = prefs.edit().putString("cf_client_token", value.trim()).apply()
+    var vpsPhoneToken: String
+        get() = prefs.getString("vps_phone_token", "")?.trim() ?: ""
+        set(value) = prefs.edit().putString("vps_phone_token", value.trim()).apply()
 
     var mqttBrokerUrl: String
         get() = prefs.getString("mqtt_broker_url", "")?.trim() ?: ""
@@ -64,14 +64,6 @@ class BridgeConfig(context: Context) {
     var routingMode: String
         get() = prefs.getString("routing_mode", "pc_only_silent") ?: "pc_only_silent"
         set(value) = prefs.edit().putString("routing_mode", value).apply()
-
-    var ringTimeoutSec: Int
-        get() = prefs.getInt("ring_timeout_sec", 45)
-        set(value) = prefs.edit().putInt("ring_timeout_sec", value).apply()
-
-    var defaultSimSlot: Int
-        get() = prefs.getInt("default_sim_slot", 0)
-        set(value) = prefs.edit().putInt("default_sim_slot", value).apply()
 
     var serviceEnabled: Boolean
         get() = prefs.getBoolean("service_enabled", false)
@@ -120,14 +112,26 @@ class BridgeConfig(context: Context) {
         merged.count { it !in before }
     }
 
+    fun migrateLegacyVpsTokenIfNeeded() {
+        if (mode == "vps" && vpsPhoneToken.isBlank() && serverBaseUrl.isNotBlank()) {
+            val legacy = prefs.getString("bearer_token", "")?.trim().orEmpty()
+            if (legacy.isNotBlank()) {
+                vpsPhoneToken = legacy
+                bearerToken = generateToken()
+            }
+        }
+    }
+
     fun wsUrl(): String = SharedHelpers.buildRelayWsUrl(serverBaseUrl, "/ws/bridge/phone")
+
+    fun vpsWsUrl(path: String): String = SharedHelpers.buildRelayWsUrl(serverBaseUrl, path)
 
     fun cfWsUrl(path: String): String = SharedHelpers.buildRelayWsUrl(cfWorkerUrl, path)
 
     fun isConfigured(): Boolean = when (mode) {
         "p2p", "mqtt" -> bearerToken.isNotBlank()
         "cf" -> cfWorkerUrl.isNotBlank() && cfPhoneToken.isNotBlank() && bearerToken.isNotBlank()
-        else -> serverBaseUrl.isNotBlank() && bearerToken.isNotBlank()
+        else -> serverBaseUrl.isNotBlank() && vpsPhoneToken.isNotBlank() && bearerToken.isNotBlank()
     }
 
     companion object {
@@ -165,6 +169,7 @@ class BridgeConfig(context: Context) {
                 val ifaces = NetworkInterface.getNetworkInterfaces() ?: return null
                 for (ni in ifaces) {
                     if (!ni.isUp || ni.isLoopback) continue
+                    if (!SharedHelpers.isTailscaleInterfaceName(ni.name)) continue
                     for (addr in ni.inetAddresses) {
                         if (addr !is Inet4Address || addr.isLoopbackAddress) continue
                         addr.hostAddress?.let { candidates.add(it) }

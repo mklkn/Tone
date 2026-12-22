@@ -151,7 +151,8 @@ export class ToneRelayDO extends DurableObject {
     }
     const mode = request.headers.get("x-tone-mode") || "main";
     const role = request.headers.get("x-tone-role") || "";
-    if (mode === "pair") return this.handlePairUpgrade(role);
+    const room = request.headers.get("x-tone-room") || "";
+    if (mode === "pair") return this.handlePairUpgrade(role, room);
     return this.handleMainUpgrade(role, request);
   }
 
@@ -172,11 +173,13 @@ export class ToneRelayDO extends DurableObject {
     const iceServers = await this.getCachedIceServers();
 
     if (role === "phone") {
-      for (const old of this.ctx.getWebSockets("phone")) {
-        try { old.close(4000, "replaced"); } catch {}
-      }
       const clientToken = await this.getOrCreateClientToken();
       this.ctx.acceptWebSocket(server, ["phone"]);
+      for (const old of this.ctx.getWebSockets("phone")) {
+        if (old !== server) {
+          try { old.close(4000, "replaced"); } catch {}
+        }
+      }
       const clientCount = this.ctx.getWebSockets("client").length;
       safeSend(server, ctrlMsg("relay.welcome", {
         phone_online: true,
@@ -203,32 +206,36 @@ export class ToneRelayDO extends DurableObject {
     return new Response(null, { status: 101, webSocket: client });
   }
 
-  async handlePairUpgrade(role) {
+  async handlePairUpgrade(role, room) {
     const now = Date.now();
     if (role === "server") {
-      for (const old of this.ctx.getWebSockets("pair-server")) {
-        try { old.close(4000, "replaced"); } catch {}
-      }
-      for (const old of this.ctx.getWebSockets("pair-client")) {
-        try { old.close(4000, "replaced"); } catch {}
-      }
-      const exp = now + PAIR_TTL_MS;
-      await this.ctx.storage.put({ expiresAt: exp, used: false });
-      if (typeof this.ctx.storage.setAlarm === "function") {
-        await this.ctx.storage.setAlarm(exp);
-      }
+      if (!ROOM_HEX_RE.test(room)) return jsonResp({ ok: false, error: "bad_pair_request" }, 400);
       const pair = new WebSocketPair();
       const [client, server] = Object.values(pair);
       this.ctx.acceptWebSocket(server, ["pair-server"]);
+      for (const old of this.ctx.getWebSockets("pair-client")) {
+        try { old.close(4000, "replaced"); } catch {}
+      }
+      for (const old of this.ctx.getWebSockets("pair-server")) {
+        if (old !== server) {
+          try { old.close(4000, "replaced"); } catch {}
+        }
+      }
+      const exp = now + PAIR_TTL_MS;
+      await this.ctx.storage.put({ room, expiresAt: exp, used: false });
+      if (typeof this.ctx.storage.setAlarm === "function") {
+        await this.ctx.storage.setAlarm(exp);
+      }
       return new Response(null, { status: 101, webSocket: client });
     }
 
     if (role === "client") {
+      const savedRoom = (await this.ctx.storage.get("room")) || "";
       const expiresAt = (await this.ctx.storage.get("expiresAt")) || 0;
       const used = (await this.ctx.storage.get("used")) || false;
       const servers = this.ctx.getWebSockets("pair-server");
       const clients = this.ctx.getWebSockets("pair-client");
-      if (used || expiresAt <= now || servers.length === 0 || clients.length > 0) {
+      if (!room || savedRoom !== room || used || expiresAt <= now || servers.length === 0 || clients.length > 0) {
         return jsonResp({ ok: false, error: "pair_unavailable" }, 410);
       }
       await this.ctx.storage.put("used", true);
@@ -285,10 +292,13 @@ export class ToneRelayDO extends DurableObject {
   async handleSocketGone(ws) {
     const tags = this.ctx.getTags(ws);
     if (tags.includes("pair-server")) {
-      for (const c of this.ctx.getWebSockets("pair-client")) {
-        try { c.close(1000, "pair_closed"); } catch {}
+      const remainingServers = this.ctx.getWebSockets("pair-server").filter((s) => s !== ws);
+      if (remainingServers.length === 0) {
+        for (const c of this.ctx.getWebSockets("pair-client")) {
+          try { c.close(1000, "pair_closed"); } catch {}
+        }
+        await this.ctx.storage.deleteAll();
       }
-      await this.ctx.storage.deleteAll();
       return;
     }
     if (tags.includes("phone")) {
@@ -334,10 +344,13 @@ export default {
     }
 
     if (url.pathname === "/ws/bridge/web") {
+      const provided = extractClientToken(request);
+      if (!provided) {
+        return jsonResp({ ok: false, error: "unauthorized" }, 401);
+      }
       const expectedEnv = (env.CLIENT_TOKEN || "").trim();
       if (expectedEnv) {
-        const provided = extractClientToken(request);
-        if (!provided || !timingSafeEqualStr(await sha256Hex(provided), await sha256Hex(expectedEnv))) {
+        if (!timingSafeEqualStr(await sha256Hex(provided), await sha256Hex(expectedEnv))) {
           return jsonResp({ ok: false, error: "unauthorized" }, 401);
         }
       }
@@ -357,10 +370,11 @@ export default {
       if (role === "server" && !(await isPhoneAuthorized(request, env))) {
         return jsonResp({ ok: false, error: "unauthorized" }, 401);
       }
-      const stub = env.RELAY_DO.get(env.RELAY_DO.idFromName(`pair:${room}`));
+      const stub = env.RELAY_DO.get(env.RELAY_DO.idFromName("pair"));
       const h = new Headers(request.headers);
       h.set("x-tone-mode", "pair");
       h.set("x-tone-role", role);
+      h.set("x-tone-room", room);
       return stub.fetch(new Request(request.url, { headers: h }));
     }
 

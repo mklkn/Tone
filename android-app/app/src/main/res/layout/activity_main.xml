@@ -79,13 +79,16 @@
         <ScrollView
             android:id="@+id/panelServer"
             android:layout_width="match_parent"
-            android:layout_height="match_parent">
+            android:layout_height="match_parent"
+            android:clipToPadding="false">
 
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="vertical"
-                android:padding="16dp">
+                android:paddingHorizontal="16dp"
+                android:paddingTop="16dp"
+                android:paddingBottom="96dp">
 
                 <!-- Primary status & action card -->
                 <LinearLayout
@@ -118,7 +121,7 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="12dp"
-                        android:background="@color/primary_container"
+                        android:background="@drawable/bg_banner"
                         android:clickable="true"
                         android:focusable="true"
                         android:foreground="?attr/selectableItemBackground"
@@ -168,7 +171,8 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="10dp"
-                        android:background="@color/danger_bg"
+                        android:background="@drawable/bg_banner"
+                        android:backgroundTint="@color/danger_bg"
                         android:orientation="vertical"
                         android:padding="12dp"
                         android:visibility="gone">
@@ -273,13 +277,16 @@
             android:id="@+id/panelSettings"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
+            android:clipToPadding="false"
             android:visibility="gone">
 
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="vertical"
-                android:padding="14dp">
+                android:paddingHorizontal="14dp"
+                android:paddingTop="14dp"
+                android:paddingBottom="96dp">
 
                 <!-- Connection mode card -->
                 <LinearLayout
@@ -343,24 +350,50 @@
                         android:textColor="@color/on_surface_muted"
                         android:textSize="12sp" />
 
-                    <com.google.android.material.textfield.TextInputLayout
-                        android:id="@+id/tilVpsUrl"
-                        style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                    <LinearLayout
+                        android:id="@+id/llVpsSettings"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="8dp"
-                        android:visibility="gone"
-                        app:hintEnabled="false">
+                        android:orientation="vertical"
+                        android:visibility="gone">
 
-                        <com.google.android.material.textfield.TextInputEditText
-                            android:id="@+id/etServerUrl"
+                        <com.google.android.material.textfield.TextInputLayout
+                            android:id="@+id/tilVpsUrl"
+                            style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:hint="@string/hint_vps_url"
-                            android:inputType="textUri"
-                            android:textColor="@color/on_surface"
-                            android:textColorHint="@color/on_surface_muted" />
-                    </com.google.android.material.textfield.TextInputLayout>
+                            app:hintEnabled="false">
+
+                            <com.google.android.material.textfield.TextInputEditText
+                                android:id="@+id/etServerUrl"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:hint="@string/hint_vps_url"
+                                android:inputType="textUri"
+                                android:textColor="@color/on_surface"
+                                android:textColorHint="@color/on_surface_muted" />
+                        </com.google.android.material.textfield.TextInputLayout>
+
+                        <com.google.android.material.textfield.TextInputLayout
+                            style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            app:endIconMode="password_toggle"
+                            app:endIconTint="@color/on_surface_muted"
+                            app:hintEnabled="false">
+
+                            <com.google.android.material.textfield.TextInputEditText
+                                android:id="@+id/etVpsPhoneToken"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:hint="@string/hint_vps_phone_token"
+                                android:inputType="textPassword"
+                                android:textColor="@color/on_surface"
+                                android:textColorHint="@color/on_surface_muted" />
+                        </com.google.android.material.textfield.TextInputLayout>
+                    </LinearLayout>
 
                     <LinearLayout
                         android:id="@+id/llCfSettings"
@@ -891,21 +924,44 @@
                             android:textSize="11sp" />
                     </LinearLayout>
                 </LinearLayout>
+
+                <!-- About & Licenses card -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:background="@drawable/bg_card"
+                    android:orientation="vertical"
+                    android:padding="14dp">
+
+                    <TextView
+                        android:id="@+id/tvAuthorCredit"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/author_credit"
+                        android:textColor="@color/on_surface_muted"
+                        android:textSize="13sp" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnLicenses"
+                        style="@style/Widget.Material3.Button.OutlinedButton"
+                        android:layout_width="match_parent"
+                        android:layout_height="48dp"
+                        android:layout_marginTop="10dp"
+                        android:text="@string/btn_licenses"
+                        android:textColor="@color/on_surface"
+                        app:cornerRadius="24dp"
+                        app:strokeColor="@color/outline" />
+                </LinearLayout>
             </LinearLayout>
         </ScrollView>
+
+        <!-- Floating fluid navigation capsule (no background dock behind it) -->
+        <ru.gsmbridge.shared.FluidNavBar
+            android:id="@+id/fluidNavBar"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="bottom|center_horizontal"
+            android:layout_marginBottom="14dp" />
     </FrameLayout>
-
-    <View
-        android:layout_width="match_parent"
-        android:layout_height="1dp"
-        android:background="@color/outline" />
-
-    <com.google.android.material.bottomnavigation.BottomNavigationView
-        android:id="@+id/bottomNav"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:background="@color/surface"
-        app:itemIconTint="@color/nav_item_tint"
-        app:itemTextColor="@color/nav_item_tint"
-        app:menu="@menu/bottom_nav" />
 </LinearLayout>

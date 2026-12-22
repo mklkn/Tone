@@ -19,6 +19,8 @@ import java.net.Socket
 import java.net.URI
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -27,17 +29,20 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Verifies: Tailscale IP, Bearer token, SHA-256, packageName, and installed signing cert match.
  */
 class BridgeUpdateServer(
-    private val context: Context,
+    private val context: Context?,
     private val port: Int,
     private val expectedToken: String,
     private val onLog: (String) -> Unit
 ) {
     @Volatile private var running = false
     private var serverSocket: ServerSocket? = null
+    private var clientPool: ExecutorService? = null
 
     fun start() {
         if (running) return
         running = true
+        val pool = Executors.newFixedThreadPool(2)
+        clientPool = pool
         Thread {
             runCatching {
                 val ss = ServerSocket().apply {
@@ -49,11 +54,11 @@ class BridgeUpdateServer(
                 while (running) {
                     val sock = runCatching { ss.accept() }.getOrNull() ?: break
                     val remoteIp = sock.inetAddress?.hostAddress ?: ""
-                    if (!P2pWsServer.isTailscaleOrLoopback(remoteIp)) {
+                    if (!P2pWsServer.isTailscaleOrLoopback(remoteIp) || !P2pWsServer.isAllowedLocalAddress(sock.localAddress)) {
                         runCatching { sock.close() }
                         continue
                     }
-                    Thread { handleClient(sock) }.start()
+                    runCatching { pool.execute { handleClient(sock) } }.onFailure { runCatching { sock.close() } }
                 }
             }.onFailure { if (running) onLog("OTA server err: ${it.message}") }
         }.start()
@@ -63,13 +68,15 @@ class BridgeUpdateServer(
         running = false
         runCatching { serverSocket?.close() }
         serverSocket = null
+        runCatching { clientPool?.shutdownNow() }
+        clientPool = null
     }
 
     private fun handleClient(sock: Socket) {
         sock.soTimeout = 120_000
         sock.use { s ->
             val remoteIp = s.inetAddress?.hostAddress ?: ""
-            if (!P2pWsServer.isTailscaleOrLoopback(remoteIp)) {
+            if (!P2pWsServer.isTailscaleOrLoopback(remoteIp) || !P2pWsServer.isAllowedLocalAddress(s.localAddress)) {
                 writeJson(s, 403, """{"ok":false,"detail":"tailscale_only"}""")
                 return
             }
@@ -102,18 +109,22 @@ class BridgeUpdateServer(
                 return
             }
 
+            val ctx = context ?: run {
+                writeJson(s, 500, """{"ok":false,"detail":"server_error"}""")
+                return
+            }
             if (!installing.compareAndSet(false, true)) {
                 writeJson(s, 409, """{"ok":false,"detail":"update_in_progress"}""")
                 return
             }
             var handedOffToInstaller = false
-            val apkFile = File(File(context.cacheDir, "ota").apply { mkdirs() }, "bridge_update.apk")
+            val apkFile = File(File(ctx.cacheDir, "ota").apply { mkdirs() }, "bridge_update.apk")
             try {
                 runCatching {
                     if (apkFile.exists()) apkFile.delete()
                     val startMs = System.currentTimeMillis()
                     onLog("OTA receiving ${len / 1024} KB from $remoteIp...")
-                    showOtaNotification(context, "Receiving update: 0%", progress = 0)
+                    showOtaNotification(ctx, "Receiving update: 0%", progress = 0)
                     val md = MessageDigest.getInstance("SHA-256")
                     var remaining = len
                     var received = 0L
@@ -130,24 +141,24 @@ class BridgeUpdateServer(
                             val pct = ((received * 100L) / len).toInt().coerceIn(0, 100)
                             if (pct == 100 || pct - lastPct >= 5) {
                                 lastPct = pct
-                                showOtaNotification(context, "Receiving update: $pct%", progress = pct)
+                                showOtaNotification(ctx, "Receiving update: $pct%", progress = pct)
                             }
                         }
                     }
                     onLog("OTA received in ${System.currentTimeMillis() - startMs}ms, verifying...")
-                    showOtaNotification(context, "Verifying update…", progress = -1)
+                    showOtaNotification(ctx, "Verifying update…", progress = -1)
                     val actualSha = md.digest().joinToString("") { "%02x".format(it) }
                     if (actualSha != expectedSha) {
                         apkFile.delete()
-                        showOtaNotification(context, "OTA failed: sha256_mismatch", progress = null, ongoing = false)
+                        showOtaNotification(ctx, "OTA failed: sha256_mismatch", progress = null, ongoing = false)
                         writeJson(s, 400, """{"ok":false,"detail":"sha256_mismatch"}""")
                         return
                     }
-                    val checkErr = verifyPackageAndSignature(context, apkFile)
+                    val checkErr = verifyPackageAndSignature(ctx, apkFile)
                     if (checkErr != null) {
                         apkFile.delete()
                         onLog("OTA rejected: $checkErr")
-                        showOtaNotification(context, "OTA rejected: $checkErr", progress = null, ongoing = false)
+                        showOtaNotification(ctx, "OTA rejected: $checkErr", progress = null, ongoing = false)
                         writeJson(s, 403, """{"ok":false,"detail":"$checkErr"}""")
                         return
                     }
@@ -155,11 +166,11 @@ class BridgeUpdateServer(
                     writeJson(s, 200, """{"ok":true,"detail":"installing"}""")
                     // Delay so HTTP 200 flushes cleanly before pm install restarts this process.
                     handedOffToInstaller = true
-                    runPmInstallAsync(context, apkFile, delayMs = 400L, onLog = onLog)
+                    runPmInstallAsync(ctx, apkFile, delayMs = 400L, onLog = onLog)
                 }.onFailure {
                     runCatching { apkFile.delete() }
                     onLog("OTA err: ${it.message}")
-                    showOtaNotification(context, "OTA failed: ${it.message ?: "server_error"}", progress = null, ongoing = false)
+                    showOtaNotification(ctx, "OTA failed: ${it.message ?: "server_error"}", progress = null, ongoing = false)
                     runCatching { writeJson(s, 500, """{"ok":false,"detail":"server_error"}""") }
                 }
             } finally {
@@ -212,7 +223,7 @@ class BridgeUpdateServer(
 
         private fun showOtaNotification(context: Context, text: String, progress: Int? = null, ongoing: Boolean = true) {
             val b = NotificationCompat.Builder(context, BridgeService.CHANNEL_ID)
-                .setSmallIcon(R.drawable.ic_server)
+                .setSmallIcon(R.drawable.ic_notif_server)
                 .setContentTitle("Tone Server OTA")
                 .setContentText(text)
                 .setOnlyAlertOnce(true)

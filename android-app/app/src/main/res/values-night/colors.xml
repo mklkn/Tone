@@ -15,4 +15,8 @@
     <color name="danger">#DC2626</color>
     <color name="danger_bg">#3B141A</color>
     <color name="on_danger">#FFFFFF</color>
+    <color name="nav_capsule_bg">#182031</color>
+    <color name="nav_capsule_border">#1FFFFFFF</color>
+    <color name="nav_pill_bg">#22FFFFFF</color>
+    <color name="nav_pill_border">#28FFFFFF</color>
 </resources>

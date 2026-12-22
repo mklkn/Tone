@@ -78,8 +78,8 @@ object PairQr {
                     put("pk", pairKey.trim())
                 }
                 "vps" -> {
-                    // Never leak the phone bearer token into a client QR (VPS uses separate tokens).
-                    put("a", vpsUrl.trim())
+                    put("a", vpsUrl.trim().trimEnd('/'))
+                    put("pk", pairKey.trim())
                 }
             }
         }

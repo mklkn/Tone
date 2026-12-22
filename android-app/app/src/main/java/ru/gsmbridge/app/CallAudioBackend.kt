@@ -245,17 +245,55 @@ object RootHelper {
         }
     }
 
-    /** Safely toggles charging only on known Xiaomi/MTK sysfs nodes if present and writable. */
-    fun setChargingEnabled(enabled: Boolean): Pair<Boolean, String> {
-        val candidates = listOf(
+    internal fun buildChargeControlScript(
+        enabled: Boolean,
+        skipTargets: Set<String> = emptySet(),
+        preferredTarget: String? = null
+    ): String {
+        val accFlag = if (enabled) "-e" else "-d"
+        val sysfsCandidates = listOf(
+            "/sys/devices/platform/charger/bypass_charger" to (if (enabled) "0" else "1"),
+            "/sys/class/power_supply/mtk-master-charger/charging_enabled" to (if (enabled) "1" else "0"),
+            "/proc/mtk_battery_cmd/current_cmd" to (if (enabled) "0 0" else "0 1"),
+            "/sys/class/power_supply/battery/input_suspend" to (if (enabled) "0" else "1"),
             "/sys/class/power_supply/battery/charging_enabled" to (if (enabled) "1" else "0"),
             "/sys/class/power_supply/battery/battery_charging_enabled" to (if (enabled) "1" else "0"),
-            "/sys/class/power_supply/battery/input_suspend" to (if (enabled) "0" else "1")
+            "/sys/class/power_supply/battery/mmi_charging_enable" to (if (enabled) "1" else "0"),
+            "/sys/devices/platform/battery/ChargerEnable" to (if (enabled) "1" else "0")
         )
-        for ((path, value) in candidates) {
-            val (code, out) = exec("if [ -f '$path' ] && [ -w '$path' ]; then echo $value > '$path' && echo OK || echo FAIL; else echo MISSING; fi", 6)
-            if (code == 0 && out.trim() == "OK") return true to "$path=$value"
+        val steps = mutableListOf<String>()
+        val accStep = "ACC=\$(command -v acc || ([ -x /sbin/acc ] && echo /sbin/acc) || ([ -x /dev/.vr25/acc/acca ] && echo /dev/.vr25/acc/acca)); " +
+            "if [ -n \"\$ACC\" ] && \"\$ACC\" $accFlag >/dev/null 2>&1; then echo 'OK:acc'; exit 0; fi"
+        fun sysfsStep(path: String, value: String): String =
+            "if [ -e '$path' ] && echo '$value' > '$path' 2>/dev/null; then echo 'OK:$path'; exit 0; fi"
+
+        val orderedSysfs = if (preferredTarget != null && preferredTarget != "acc") {
+            sysfsCandidates.filter { it.first == preferredTarget } + sysfsCandidates.filter { it.first != preferredTarget }
+        } else {
+            sysfsCandidates
         }
-        return false to "supported sysfs charge node not found"
+        val tryAccFirst = preferredTarget == null || preferredTarget == "acc"
+        if (tryAccFirst && "acc" !in skipTargets) steps.add(accStep)
+        for ((path, value) in orderedSysfs) {
+            if (path !in skipTargets) steps.add(sysfsStep(path, value))
+        }
+        if (!tryAccFirst && "acc" !in skipTargets) steps.add(accStep)
+        steps.add("echo 'FAIL'; exit 1")
+        return steps.joinToString("; ")
+    }
+
+    /** Safely toggles charging via ACC or known MediaTek/Xiaomi sysfs/proc nodes in a single su invocation. */
+    fun setChargingEnabled(
+        enabled: Boolean,
+        skipTargets: Set<String> = emptySet(),
+        preferredTarget: String? = null
+    ): Pair<Boolean, String> {
+        val script = buildChargeControlScript(enabled, skipTargets, preferredTarget)
+        val (code, out) = exec(script, 10)
+        val okLine = out.lineSequence().map { it.trim() }.firstOrNull { it.startsWith("OK:") }
+        if (code == 0 && okLine != null) {
+            return true to okLine.removePrefix("OK:")
+        }
+        return false to "supported charge control node not found"
     }
 }

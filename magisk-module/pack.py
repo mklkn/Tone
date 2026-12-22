@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import shutil
 import sys
 import zipfile
@@ -14,13 +15,50 @@ def to_lf_bytes(path: Path) -> bytes:
     return path.read_bytes().replace(b"\r\n", b"\n").replace(b"\r", b"\n")
 
 
-def read_module_version(module_prop: Path) -> str:
+def read_module_prop(module_prop: Path) -> tuple[str, int]:
+    version = None
+    version_code = None
     for line in module_prop.read_text(encoding="utf-8").splitlines():
         if line.startswith("version="):
-            ver = line.split("=", 1)[1].strip()
-            if ver:
-                return ver
-    raise SystemExit(f"Missing version= in {module_prop}")
+            version = line.split("=", 1)[1].strip() or None
+        elif line.startswith("versionCode="):
+            raw_code = line.split("=", 1)[1].strip()
+            if raw_code:
+                try:
+                    version_code = int(raw_code)
+                except ValueError as exc:
+                    raise SystemExit(f"Invalid versionCode={raw_code!r} in {module_prop}") from exc
+    if not version:
+        raise SystemExit(f"Missing version= in {module_prop}")
+    if version_code is None:
+        raise SystemExit(f"Missing versionCode= in {module_prop}")
+    return version, version_code
+
+
+def verify_apk_metadata(apk_path: Path, expected_version_name: str, expected_version_code: int, label: str) -> None:
+    meta_path = apk_path.parent / "output-metadata.json"
+    if not meta_path.is_file():
+        return
+    try:
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        elements = meta.get("elements") or []
+        elem = next((e for e in elements if e.get("outputFile") == apk_path.name), None)
+        if elem is None and elements:
+            elem = elements[0]
+        if not isinstance(elem, dict):
+            raise ValueError("missing elements entry")
+        actual_name = str(elem.get("versionName", ""))
+        actual_code = int(elem.get("versionCode"))
+    except Exception as exc:
+        raise SystemExit(f"ERROR: Failed to parse {meta_path}: {exc}") from exc
+
+    if actual_name != expected_version_name or actual_code != expected_version_code:
+        raise SystemExit(
+            f"ERROR: Stale {label} APK detected ({meta_path}): "
+            f"found versionName={actual_name!r}, versionCode={actual_code}, "
+            f"expected versionName={expected_version_name!r}, versionCode={expected_version_code} "
+            f"(from magisk-module/module.prop). Rebuild {label} before running pack.py."
+        )
 
 
 def sha256_file(path: Path) -> str:
@@ -41,7 +79,11 @@ def main() -> int:
         print("Build android-app first: gradle testDebugUnitTest assembleRelease --no-daemon", file=sys.stderr)
         return 1
 
-    version = read_module_version(magisk / "module.prop")
+    version, version_code = read_module_prop(magisk / "module.prop")
+    expected_version_name = version.lstrip("v")
+    verify_apk_metadata(server_apk, expected_version_name, version_code, "android-app")
+    if client_apk.is_file():
+        verify_apk_metadata(client_apk, expected_version_name, version_code, "client-app")
     dist = root / "dist"
     dist.mkdir(exist_ok=True)
 
@@ -67,7 +109,7 @@ def main() -> int:
             zi = zipfile.ZipInfo(arcname)
             zi.compress_type = zipfile.ZIP_DEFLATED
             zi.create_system = 3  # Unix
-            zi.external_attr = (mode & 0o7777) << 16
+            zi.external_attr = (0o100000 | (mode & 0o7777)) << 16
             zf.writestr(zi, data)
 
     with zipfile.ZipFile(out_zip, "r") as zf:

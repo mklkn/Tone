@@ -83,21 +83,45 @@ object SharedHelpers {
         return target to md.digest().joinToString("") { "%02x".format(it) }
     }
 
-    /** Builds a TLS WSS URL for a relay endpoint, allowing ws:// only on exact loopback hosts. */
-    fun buildRelayWsUrl(rawBaseUrl: String, path: String): String {
-        val trimmed = rawBaseUrl.trim().trimEnd('/')
-        val candidate = if (trimmed.contains("://")) trimmed else "wss://$trimmed"
+    private val KNOWN_RELAY_WS_SUFFIXES = listOf(
+        "/ws/bridge/phone",
+        "/ws/bridge/web",
+        "/ws/bridge/pair",
+        "/ws/pair"
+    )
+
+    private fun normalizeWsScheme(rawUrl: String): String {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isEmpty()) return ""
+        val schemeEnd = trimmed.indexOf("://")
+        val scheme = if (schemeEnd > 0) trimmed.substring(0, schemeEnd).lowercase(Locale.ROOT) else ""
+        val rest = if (schemeEnd > 0) trimmed.substring(schemeEnd + 3) else trimmed
+        val candidate = "wss://$rest"
         val host = runCatching { URI(candidate).host?.lowercase(Locale.ROOT)?.trim('[', ']') }.getOrNull()
         val isLocal = host == "127.0.0.1" || host == "localhost" || host == "::1"
-        val base = when {
-            trimmed.startsWith("wss://") -> trimmed
-            trimmed.startsWith("ws://") -> if (isLocal) trimmed else "wss://" + trimmed.removePrefix("ws://")
-            trimmed.startsWith("https://") -> "wss://" + trimmed.removePrefix("https://")
-            trimmed.startsWith("http://") -> if (isLocal) "ws://" + trimmed.removePrefix("http://") else "wss://" + trimmed.removePrefix("http://")
-            else -> "wss://$trimmed"
+        return when (scheme) {
+            "wss", "https", "mqtts" -> "wss://$rest"
+            "ws", "http", "mqtt" -> if (isLocal) "ws://$rest" else "wss://$rest"
+            "" -> "wss://$trimmed"
+            else -> trimmed
+        }
+    }
+
+    /** Normalizes an MQTT-over-WebSocket broker URL (mqtts/https -> wss, mqtt/http/ws -> ws on loopback else wss). */
+    fun normalizeMqttBrokerUrl(raw: String): String = normalizeWsScheme(raw)
+
+    /** Builds a TLS WSS URL for a relay endpoint, allowing ws:// only on exact loopback hosts. */
+    fun buildRelayWsUrl(rawBaseUrl: String, path: String): String {
+        var base = normalizeWsScheme(rawBaseUrl).trimEnd('/')
+        val baseLower = base.lowercase(Locale.ROOT)
+        for (suffix in KNOWN_RELAY_WS_SUFFIXES) {
+            if (baseLower.endsWith(suffix)) {
+                base = base.dropLast(suffix.length).trimEnd('/')
+                break
+            }
         }
         val cleanPath = if (path.startsWith("/")) path else "/$path"
-        return if (base.contains("/ws/")) base else "$base$cleanPath"
+        return if (base.contains("/ws/", ignoreCase = true)) base else "$base$cleanPath"
     }
 
     fun preferOpusFec(sdp: String): String =
@@ -170,6 +194,11 @@ object SharedHelpers {
             "samsung" in mfg -> "OneUI"
             else -> "AOSP"
         }
+    }
+
+    fun isTailscaleInterfaceName(name: String?): Boolean {
+        val n = name?.trim()?.lowercase(Locale.ROOT) ?: return false
+        return n.startsWith("tun") || n.startsWith("tailscale")
     }
 
     fun isTailscaleOrLoopback(rawIp: String): Boolean {

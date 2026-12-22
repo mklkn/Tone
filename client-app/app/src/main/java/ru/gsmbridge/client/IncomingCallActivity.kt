@@ -1,11 +1,11 @@
 package ru.gsmbridge.client
 
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.HapticFeedbackConstants
 import android.view.View
-import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.OnBackPressedCallback
@@ -13,6 +13,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.button.MaterialButton
+import ru.gsmbridge.shared.MotionTokens
 
 class IncomingCallActivity : AppCompatActivity() {
 
@@ -111,12 +112,13 @@ class IncomingCallActivity : AppCompatActivity() {
     }
 
     private fun render() {
-        val st = ClientService.activeCallState
+        val snap = ClientService.callSnapshot
+        val st = snap.state
         if (st == "idle") {
             finishAndRemoveTask()
             return
         }
-        val slot = ClientService.activeCallSim
+        val slot = snap.simSlot
         var simLabel = prefs.formatSimEndpoint(slot)
         ClientService.lastTelemetry?.optJSONArray("sims")?.let { arr ->
             for (i in 0 until arr.length()) {
@@ -132,9 +134,9 @@ class IncomingCallActivity : AppCompatActivity() {
         tvSim.text = simLabel
         tvSim.setTextColor(ContextCompat.getColor(this, simColors(slot).first))
 
-        val num = ClientService.activeCallNumber
-        val contact = ClientService.activeCallContact
-        val title = ClientService.callCallerName(this)
+        val num = snap.number
+        val contact = snap.contact
+        val title = snap.callerName(this)
         tvTitle.text = title
         tvSub.text = if (contact.isNotBlank()) num else ""
         tvAvatar.text = title.firstOrNull { it.isLetterOrDigit() }?.uppercase() ?: "?"
@@ -144,20 +146,20 @@ class IncomingCallActivity : AppCompatActivity() {
         llActive.visibility = if (isIncomingRinging) View.GONE else View.VISIBLE
         btnMuteRedmi.visibility = if (isIncomingRinging) View.GONE else View.VISIBLE
 
-        val effectiveState = if (ClientService.activeCallHeld && st == "active") "holding" else st
-        tvState.text = ClientService.formatCallState(this, effectiveState, ClientService.effectiveCallConnectedBaseMs())
-        val muted = ClientService.activeCallMuted
+        val effectiveState = snap.effectiveState()
+        tvState.text = ClientService.formatCallState(this, effectiveState, snap.effectiveConnectedBaseMs())
+        val muted = snap.muted
         btnMute.setIconResource(if (muted) R.drawable.ic_mic_off else R.drawable.ic_mic)
         btnMute.backgroundTintList = ContextCompat.getColorStateList(this, if (muted) R.color.primary_container else R.color.surface_high)
         val muteFg = ContextCompat.getColorStateList(this, if (muted) R.color.on_primary_container else R.color.on_surface)
         btnMute.setTextColor(muteFg)
         btnMute.iconTint = muteFg
-        val held = ClientService.activeCallHeld
+        val held = snap.held
         btnHold.backgroundTintList = ContextCompat.getColorStateList(this, if (held) R.color.primary_container else R.color.surface_high)
         val holdFg = ContextCompat.getColorStateList(this, if (held) R.color.on_primary_container else R.color.on_surface)
         btnHold.setTextColor(holdFg)
         btnHold.iconTint = holdFg
-        val redmiMuted = ClientService.activeCallRedmiMicMuted
+        val redmiMuted = snap.redmiMicMuted
         btnMuteRedmi.text = getString(if (redmiMuted) R.string.call_btn_server_mic_muted else R.string.call_btn_mute_server_mic)
         btnMuteRedmi.setTextColor(ContextCompat.getColor(this, if (redmiMuted) R.color.on_primary_container else R.color.on_surface_muted))
         btnMuteRedmi.backgroundTintList = ContextCompat.getColorStateList(this, if (redmiMuted) R.color.primary_container else R.color.bg)
@@ -202,25 +204,50 @@ class IncomingCallActivity : AppCompatActivity() {
     }
 
     private fun showDtmfSheet() {
+        val d = resources.displayMetrics.density
         val dlg = BottomSheetDialog(this)
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(ContextCompat.getColor(this@IncomingCallActivity, R.color.surface))
-            setPadding(32, 32, 32, 48)
+            background = GradientDrawable().apply {
+                setColor(ContextCompat.getColor(this@IncomingCallActivity, R.color.surface))
+                cornerRadii = floatArrayOf(24 * d, 24 * d, 24 * d, 24 * d, 0f, 0f, 0f, 0f)
+            }
+            setPadding((16 * d).toInt(), (14 * d).toInt(), (16 * d).toInt(), (24 * d).toInt())
         }
+        val handle = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams((36 * d).toInt(), (4 * d).toInt()).apply {
+                gravity = android.view.Gravity.CENTER_HORIZONTAL
+                bottomMargin = (14 * d).toInt()
+            }
+            background = GradientDrawable().apply {
+                setColor(ContextCompat.getColor(this@IncomingCallActivity, R.color.outline))
+                cornerRadius = 2 * d
+            }
+        }
+        root.addView(handle)
         val rows = listOf(listOf("1","2","3"), listOf("4","5","6"), listOf("7","8","9"), listOf("*","0","#"))
         for (row in rows) {
             val lr = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            for (d in row) {
-                val b = Button(this).apply {
-                    text = d
+            for (digit in row) {
+                val b = MaterialButton(this).apply {
+                    text = digit
                     textSize = 22f
+                    isAllCaps = false
+                    insetTop = 0
+                    insetBottom = 0
+                    cornerRadius = (28 * d).toInt()
+                    elevation = 0f
+                    stateListAnimator = null
                     setTextColor(ContextCompat.getColor(this@IncomingCallActivity, R.color.on_surface))
-                    setBackgroundColor(ContextCompat.getColor(this@IncomingCallActivity, R.color.surface_high))
-                    layoutParams = LinearLayout.LayoutParams(0, 150, 1f).apply { setMargins(8, 8, 8, 8) }
+                    backgroundTintList = ContextCompat.getColorStateList(this@IncomingCallActivity, R.color.surface_high)
+                    layoutParams = LinearLayout.LayoutParams(0, (58 * d).toInt(), 1f).apply {
+                        val m = (5 * d).toInt()
+                        setMargins(m, m, m, m)
+                    }
+                    MotionTokens.attachPressSquash(this, 0.93f)
                     setOnClickListener {
                         it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                        ClientService.instance?.sendDtmf(d)
+                        ClientService.instance?.sendDtmf(digit)
                     }
                 }
                 lr.addView(b)

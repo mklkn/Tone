@@ -313,6 +313,13 @@ class ClientLogicTest {
             "Обновление установлено: Tone Server v0.5.3",
             ClientService.evaluateOtaTelemetry(until, true, "exit=1: old", now, "0.5.3", "")
         )
+        assertEquals(
+            "Обновление установлено: Tone Server v0.5.4",
+            ClientService.evaluateOtaTelemetry(until, false, "", now, "0.5.4", "", prevServerVersion = "0.5.3")
+        )
+        assertNull(
+            ClientService.evaluateOtaTelemetry(until, false, "", now, "0.5.3", "", prevServerVersion = "0.5.3")
+        )
     }
 
     @Test
@@ -464,5 +471,33 @@ class ClientLogicTest {
         // Different call ID ignored while another call is active
         assertTrue(ClientLogic.shouldIgnoreStaleCallState("c-other", false, "c-live", ended))
         assertFalse(ClientLogic.shouldIgnoreStaleCallState("c-live", false, "c-live", ended))
+    }
+
+    @Test
+    fun callSnapshot_tracksHoldStateAndEffectiveChronometerBase() {
+        val base = CallSnapshot(
+            callId = "c-1",
+            number = "+79991112233",
+            state = "active",
+            connectedAtMs = 1_000L
+        )
+        assertEquals("active", base.effectiveState())
+        assertEquals(1_000L, base.effectiveConnectedBaseMs(nowMs = 10_000L))
+
+        val held1 = base.withHold(true, nowMs = 10_000L)
+        assertTrue(held1.held)
+        assertEquals("holding", held1.effectiveState())
+        assertEquals(10_000L, held1.holdStartedAtMs)
+        // Re-applying hold must not overwrite original holdStartedAtMs
+        val heldAgain = held1.withHold(true, nowMs = 13_000L)
+        assertEquals(10_000L, heldAgain.holdStartedAtMs)
+        assertEquals(6_000L, heldAgain.effectiveConnectedBaseMs(nowMs = 15_000L))
+
+        val resumed = heldAgain.withHold(false, nowMs = 20_000L)
+        assertFalse(resumed.held)
+        assertEquals("active", resumed.effectiveState())
+        assertEquals(0L, resumed.holdStartedAtMs)
+        assertEquals(10_000L, resumed.heldTotalMs)
+        assertEquals(11_000L, resumed.effectiveConnectedBaseMs(nowMs = 25_000L))
     }
 }

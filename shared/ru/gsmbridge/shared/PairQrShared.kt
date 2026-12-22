@@ -14,6 +14,7 @@ object PairQrShared {
         val expMs: Long
     )
 
+    @Suppress("UNUSED_PARAMETER")
     fun parseJson(raw: String, nowMs: Long = System.currentTimeMillis()): Result<PairPayload> = runCatching {
         val o = JSONObject(raw.trim())
         if (o.optInt("v", 0) != 2) error("Outdated QR — refresh QR on Tone Server (v0.5.1+)")
@@ -21,11 +22,10 @@ object PairQrShared {
         if (mode !in setOf("p2p", "mqtt", "vps", "cf")) error("Unknown mode in QR")
         val exp = o.optLong("exp", 0L)
         if (exp <= 0L) error("QR missing expiration timestamp")
-        if (mode == "vps" && nowMs > exp) error("QR expired (5 min)")
         val addr = o.optString("a").trim()
         val pairKey = o.optString("pk").trim()
         if ((mode == "p2p" || mode == "vps" || mode == "cf") && addr.isEmpty()) error("QR missing server address")
-        if ((mode == "p2p" || mode == "mqtt" || mode == "cf") && pairKey.isEmpty()) error("QR missing one-time key")
+        if (pairKey.isEmpty()) error("QR missing one-time key")
         PairPayload(
             mode = mode,
             addr = addr,

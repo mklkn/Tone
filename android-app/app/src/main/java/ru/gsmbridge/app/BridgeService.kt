@@ -67,7 +67,9 @@ class BridgeService : Service() {
         @Volatile var activeMqttBrokerUrl = ""
         @Volatile var activeCfWorkerUrl = ""
         @Volatile var activeCfPhoneToken = ""
-        @Volatile var activeCfClientToken = ""
+        @Volatile var activeVpsUrl = ""
+        @Volatile var activeVpsPhoneToken = ""
+        @Volatile var activeRelayClientToken = ""
         @Volatile private var chargeLimitUnsupported = false
         var onLog: ((String) -> Unit)? = null
         var onPairRedeemed: (() -> Unit)? = null
@@ -88,15 +90,13 @@ class BridgeService : Service() {
     private lateinit var telephony: TelephonyController
     private lateinit var webRtc: WebRtcBridge
 
-    private var wsClient: BridgeWsClient? = null
-    private var cfClient: CfE2eWsClient? = null
+    private var relayClient: CfE2eWsClient? = null
     private var mqttClient: MqttE2eClient? = null
     private var p2pServer: P2pWsServer? = null
     private var updateServer: BridgeUpdateServer? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var telemetryJob: Job? = null
-    private var reconnectJob: Job? = null
     private var mqttReconnectJob: Job? = null
     @Volatile private var lastMqttClientSeenMs: Long = 0L
     private var connectivityManager: ConnectivityManager? = null
@@ -104,6 +104,8 @@ class BridgeService : Service() {
     @Volatile private var lastTailscaleIp: String? = null
     @Volatile private var lastClientCount: Int = 0
     @Volatile private var chargeLimitPaused: Boolean? = null
+    @Volatile private var lastChargeTarget: String? = null
+    private val ineffectiveChargeTargets = ConcurrentHashMap.newKeySet<String>()
     @Volatile private var dynamicIceServers: List<PeerConnection.IceServer> = emptyList()
     private val pendingSmsParts = ConcurrentHashMap<String, AtomicInteger>()
     private val pendingSmsFailed = ConcurrentHashMap.newKeySet<String>()
@@ -147,6 +149,7 @@ class BridgeService : Service() {
         instance = this
         isRunning = true
         config = BridgeConfig(this)
+        config.migrateLegacyVpsTokenIfNeeded()
         activeMode = config.mode
         activeBearerToken = config.bearerToken
         dualSim = DualSimManager(this)
@@ -165,7 +168,7 @@ class BridgeService : Service() {
             val carrier = dualSim.getCarrierNameForSlot(slot) ?: ""
             val subId = dualSim.getSubscriptionIdForSlot(slot) ?: -1
             if (event == "call.incoming") {
-                if (activeMode == "cf") cfClient?.requestIceRefresh()
+                if (activeMode == "cf" || activeMode == "vps") relayClient?.requestIceRefresh()
                 val contactName = telephony.lookupContactName(number)
                 sendPeer("call.incoming", JSONObject().apply {
                     put("call_id", callId)
@@ -204,8 +207,8 @@ class BridgeService : Service() {
         when (activeMode) {
             "p2p" -> startP2pServer()
             "mqtt" -> startMqttServer()
-            "cf" -> startCfServer()
-            else -> startVpsClient()
+            "cf", "vps" -> startRelayServer(activeMode)
+            else -> startP2pServer()
         }
         startTelemetryLoop()
     }
@@ -238,8 +241,8 @@ class BridgeService : Service() {
                 updateNotification(label)
             }
         }
-        if (activeMode == "vps" && wsClient?.isConnected != true && wsClient?.shouldReconnect() == true) {
-            scheduleReconnect()
+        if ((activeMode == "vps" || activeMode == "cf") && relayClient?.isConnected != true && relayClient?.shouldReconnect() == true) {
+            scheduleMqttReconnect()
         }
     }
 
@@ -274,25 +277,6 @@ class BridgeService : Service() {
         updateNotification("P2P listening $ip:${config.p2pPort}")
     }
 
-    private fun startVpsClient() {
-        val c = BridgeWsClient(
-            config = config,
-            onMessage = { type, payload -> handlePeerMessage(type, payload) },
-            onStateChange = { connected, detail ->
-                wssConnected = connected
-                emitLog(detail)
-                updateNotification(if (connected) "VPS online (WSS)" else detail)
-                if (connected) {
-                    scope.launch { flushPendingSms() }
-                } else if (wsClient?.shouldReconnect() == true) {
-                    scheduleReconnect()
-                }
-            }
-        )
-        wsClient = c
-        c.connect()
-    }
-
     private fun startMqttServer() {
         activeMqttBrokerUrl = config.mqttBrokerUrl
         val c = MqttE2eClient(
@@ -304,6 +288,7 @@ class BridgeService : Service() {
                 if (!pcOnline) {
                     pcOnline = true
                     emitLog("Client online (MQTT+E2E)")
+                    scope.launch { flushPendingSms() }
                 }
                 if (type == "sync.request") {
                     sendPeer("phone.welcome", JSONObject().apply {
@@ -332,35 +317,52 @@ class BridgeService : Service() {
         updateNotification("MQTT+E2E connecting...")
     }
 
-    private fun startCfServer() {
-        activeCfWorkerUrl = config.cfWorkerUrl
-        activeCfPhoneToken = config.cfPhoneToken
-        activeCfClientToken = ""
+    private fun startRelayServer(mode: String) {
+        val isVps = mode == "vps"
+        val label = if (isVps) "VPS" else "Cloudflare"
+        if (isVps) {
+            activeVpsUrl = config.serverBaseUrl
+            activeVpsPhoneToken = config.vpsPhoneToken
+        } else {
+            activeCfWorkerUrl = config.cfWorkerUrl
+            activeCfPhoneToken = config.cfPhoneToken
+        }
+        activeRelayClientToken = ""
         val c = CfE2eWsClient(
             config = config,
+            mode = mode,
             onControl = { type, p ->
                 when (type) {
                     "relay.welcome" -> {
+                        val wasOnline = pcOnline
                         pcOnline = p.optBoolean("pc_online", false)
                         val ct = p.optString("client_token").trim()
-                        if (ct.isNotBlank()) {
-                            config.cfClientToken = ct
-                            activeCfClientToken = ct
-                        }
+                        if (ct.isNotBlank()) activeRelayClientToken = ct
                         p.optJSONArray("ice_servers")?.let { parseIceServers(it) }
-                        if (pcOnline) scope.launch { flushPendingSms() }
-                        emitLog("Cloudflare welcome: client=${if (pcOnline) "online" else "offline"}")
+                        if (pcOnline) {
+                            if (!wasOnline) sendPeer("phone.telemetry", buildTelemetry())
+                            scope.launch { flushPendingSms() }
+                        }
+                        emitLog("$label welcome: client=${if (pcOnline) "online" else "offline"}")
                     }
                     "relay.presence" -> {
+                        val wasOnline = pcOnline
                         pcOnline = p.optBoolean("online", false)
-                        if (pcOnline) scope.launch { flushPendingSms() }
-                        emitLog("Client presence (CF): ${if (pcOnline) "online" else "offline"}")
+                        if (pcOnline) {
+                            if (!wasOnline) sendPeer("phone.telemetry", buildTelemetry())
+                            scope.launch { flushPendingSms() }
+                        }
+                        emitLog("Client presence ($label): ${if (pcOnline) "online" else "offline"}")
                     }
                     "relay.ice" -> p.optJSONArray("ice_servers")?.let { parseIceServers(it) }
                 }
             },
             onMessage = { type, payload ->
-                if (!pcOnline) pcOnline = true
+                if (!pcOnline) {
+                    pcOnline = true
+                    sendPeer("phone.telemetry", buildTelemetry())
+                    scope.launch { flushPendingSms() }
+                }
                 if (type == "sync.request") {
                     sendPeer("phone.welcome", JSONObject().apply {
                         put("settings", settingsJson())
@@ -374,29 +376,31 @@ class BridgeService : Service() {
             onStateChange = { connected, detail ->
                 wssConnected = connected
                 emitLog(detail)
-                updateNotification(if (connected) "Cloudflare E2E online" else "CF: reconnecting (5s)...")
+                updateNotification(if (connected) "$label E2E online" else "$label: reconnecting (5s)...")
                 if (connected) {
-                    sendPeer("phone.telemetry", buildTelemetry())
+                    if (pcOnline) sendPeer("phone.telemetry", buildTelemetry())
                 } else {
-                    activeCfClientToken = ""
-                    if (isRunning && activeMode == "cf" && cfClient?.shouldReconnect() == true) {
+                    pcOnline = false
+                    activeRelayClientToken = ""
+                    if (isRunning && (activeMode == "cf" || activeMode == "vps") && relayClient?.shouldReconnect() == true) {
                         scheduleMqttReconnect()
                     }
                 }
-            }
+            },
+            onLog = { emitLog(it) }
         )
-        cfClient = c
+        relayClient = c
         c.connect()
-        updateNotification("Cloudflare E2E connecting...")
+        updateNotification("$label E2E connecting...")
     }
 
     private fun scheduleMqttReconnect() {
         if (mqttReconnectJob?.isActive == true) return
         mqttReconnectJob = scope.launch {
-            delay(5_000)
+            delay(RECONNECT_DELAY_MS)
             if (!isRunning) return@launch
             if (activeMode == "mqtt" && mqttClient?.isConnected != true) mqttClient?.connect()
-            else if (activeMode == "cf" && cfClient?.isConnected != true) cfClient?.connect()
+            else if ((activeMode == "cf" || activeMode == "vps") && relayClient?.isConnected != true) relayClient?.connect()
         }
     }
 
@@ -404,8 +408,8 @@ class BridgeService : Service() {
         return when (activeMode) {
             "p2p" -> p2pServer?.sendToClients(type, payload) ?: false
             "mqtt" -> mqttClient?.send(type, payload) ?: false
-            "cf" -> cfClient?.send(type, payload) ?: false
-            else -> wsClient?.send(type, payload) ?: false
+            "cf", "vps" -> relayClient?.send(type, payload) ?: false
+            else -> false
         }
     }
 
@@ -427,7 +431,7 @@ class BridgeService : Service() {
                         put("body", body)
                         put("ts", ts)
                     }
-                    val delivered = if ((activeMode == "cf" || activeMode == "vps") && !pcOnline) false else sendPeer("sms.incoming", payload)
+                    val delivered = if (!pcOnline) false else sendPeer("sms.incoming", payload)
                     if (delivered) {
                         emitLog("Incoming SMS (SIM ${slot + 1}) sent")
                     } else {
@@ -461,7 +465,7 @@ class BridgeService : Service() {
                 emitLog("Settings updated: mode=${config.routingMode}")
             }
             "call.dial" -> {
-                if (activeMode == "cf") cfClient?.requestIceRefresh()
+                if (activeMode == "cf" || activeMode == "vps") relayClient?.requestIceRefresh()
                 val num = p.optString("remote_number")
                 val slot = p.optInt("sim_slot", 0)
                 val callId = p.optString("call_id").ifBlank { UUID.randomUUID().toString() }
@@ -503,6 +507,7 @@ class BridgeService : Service() {
                 val slot = p.optInt("sim_slot", 0)
                 val address = p.optString("address")
                 val body = p.optString("body")
+                pendingSmsParts.remove(extId)
                 pendingSmsFailed.remove(extId)
                 telephony.sendSms(extId, address, body, slot) { st, err ->
                     sendPeer("sms.status", JSONObject().apply {
@@ -538,15 +543,20 @@ class BridgeService : Service() {
                 val rid = p.optString("request_id")
                 val slot = p.optInt("sim_slot", 0)
                 val code = p.optString("code")
+                val subId = dualSim.getSubscriptionIdForSlot(slot)
+                emitLog("USSD SIM ${slot + 1} (sub=${subId ?: -1}): $code")
                 telephony.sendUssd(code, slot) { st, resp ->
-                    sendPeer("ussd.result", JSONObject().apply {
-                        put("request_id", rid)
-                        put("status", st)
-                        put("response", resp ?: "")
-                    })
+                    scope.launch {
+                        emitLog("USSD SIM ${slot + 1} -> $st: ${resp?.take(80) ?: ""}")
+                        sendPeer("ussd.result", JSONObject().apply {
+                            put("request_id", rid)
+                            put("status", st)
+                            put("response", resp ?: "")
+                        })
+                    }
                 }
             }
-            "contacts.sync_request", "sync.request" -> scope.launch { pushSyncOverWs() }
+            "sync.request" -> scope.launch { pushSyncOverWs() }
             "contact.upsert" -> {
                 val name = p.optString("display_name").trim()
                 val phone = p.optString("phone").trim()
@@ -576,20 +586,26 @@ class BridgeService : Service() {
                     onDone = { sendPeer("phone.telemetry", buildTelemetry()) }
                 )
             }
-            "diagnostics.request" -> emitLog("Remote REST diagnostics disabled (vps-relay is WSS-only)")
             "webrtc.offer" -> {
                 val callId = p.optString("call_id")
+                if (callId.isNotBlank() && webRtc.hasActivePeerFor(callId)) {
+                    emitLog("WebRTC duplicate offer ignored (call=$callId)")
+                    return
+                }
                 val sdp = p.optString("sdp")
                 val iceServers = defaultIceServers()
                 emitLog("WebRTC offer received (call=$callId)")
                 webRtc.handleOffer(callId, sdp, iceServers)
             }
-            "webrtc.answer" -> webRtc.handleAnswer(p.optString("sdp"))
-            "webrtc.ice" -> webRtc.addIceCandidate(
-                candidate = p.optString("candidate"),
-                sdpMid = p.optString("sdp_mid").ifBlank { null },
-                mLineIndex = p.optInt("sdp_m_line_index", 0)
-            )
+            "webrtc.ice" -> {
+                val cid = p.optString("call_id")
+                if (cid.isNotBlank() && cid != webRtc.activeCallId) return
+                webRtc.addIceCandidate(
+                    candidate = p.optString("candidate"),
+                    sdpMid = p.optString("sdp_mid").ifBlank { null },
+                    mLineIndex = p.optInt("sdp_m_line_index", 0)
+                )
+            }
         }
     }
 
@@ -635,7 +651,7 @@ class BridgeService : Service() {
     }
 
     private fun flushPendingSms() {
-        if ((activeMode == "cf" || activeMode == "vps") && !pcOnline) return
+        if (!pcOnline) return
         val items = synchronized(pendingSmsLock) {
             if (!pendingSmsFile.exists()) return
             runCatching { JSONArray(pendingSmsFile.readText()) }.getOrNull() ?: return
@@ -643,7 +659,7 @@ class BridgeService : Service() {
         if (items.length() == 0) return
         val sentIds = mutableSetOf<String>()
         for (i in 0 until items.length()) {
-            if ((activeMode == "cf" || activeMode == "vps") && !pcOnline) break
+            if (!pcOnline) break
             val obj = items.optJSONObject(i) ?: continue
             val extId = obj.optString("external_id")
             if (sendPeer("sms.incoming", obj) && extId.isNotBlank()) sentIds.add(extId)
@@ -669,80 +685,106 @@ class BridgeService : Service() {
 
     private fun applySettings(s: JSONObject) {
         if (s.has("routing_mode")) config.routingMode = s.optString("routing_mode")
-        if (s.has("ring_timeout_sec")) config.ringTimeoutSec = s.optInt("ring_timeout_sec")
-        if (s.has("default_sim_slot")) config.defaultSimSlot = s.optInt("default_sim_slot")
+        if (s.has("charge_limit_enabled")) {
+            setChargeLimitEnabled(s.optBoolean("charge_limit_enabled", config.chargeLimitEnabled))
+        }
+    }
+
+    fun setChargeLimitEnabled(enabled: Boolean) {
+        config.chargeLimitEnabled = enabled
+        chargeLimitUnsupported = false
+        ineffectiveChargeTargets.clear()
+        scope.launch {
+            val b = readBatteryInfo()
+            checkChargeLimit(b.pct, b.activelyCharging)
+            sendPeer("phone.telemetry", buildTelemetry(b))
+        }
     }
 
     private fun settingsJson(): JSONObject = JSONObject().apply {
         put("routing_mode", config.routingMode)
-        put("ring_timeout_sec", config.ringTimeoutSec)
-        put("default_sim_slot", config.defaultSimSlot)
+        put("charge_limit_enabled", config.chargeLimitEnabled)
     }
+
+    private data class BatterySnapshot(
+        val pct: Int,
+        val plugged: Boolean,
+        val activelyCharging: Boolean,
+        val tempC: Double
+    )
 
     private fun startTelemetryLoop() {
         telemetryJob?.cancel()
         telemetryJob = scope.launch {
             while (isActive) {
-                val (pct, charging, tempC) = readBatteryInfo()
-                checkChargeLimit(pct)
+                val bat = readBatteryInfo()
+                checkChargeLimit(bat.pct, bat.activelyCharging)
                 if (activeMode == "mqtt" && pcOnline && lastMqttClientSeenMs > 0L &&
                     System.currentTimeMillis() - lastMqttClientSeenMs > 65_000L
                 ) {
                     pcOnline = false
                     emitLog("Client offline (MQTT timeout)")
                 }
-                val connected = when (activeMode) {
+                val shouldSend = when (activeMode) {
                     "p2p" -> p2pServer?.hasClients() == true
                     "mqtt" -> mqttClient?.isConnected == true
-                    "cf" -> cfClient?.isConnected == true
-                    else -> wsClient?.isConnected == true
+                    "cf", "vps" -> relayClient?.isConnected == true && pcOnline
+                    else -> false
                 }
-                if (connected) sendPeer("phone.telemetry", buildTelemetry(pct, charging, tempC))
+                if (shouldSend) sendPeer("phone.telemetry", buildTelemetry(bat))
                 delay(20_000)
             }
         }
     }
 
-    private fun checkChargeLimit(batteryPct: Int) {
+    private fun checkChargeLimit(batteryPct: Int, activelyCharging: Boolean) {
         if (!config.chargeLimitEnabled) {
             if (chargeLimitPaused == true) {
-                val (ok, detail) = RootHelper.setChargingEnabled(true)
+                val (ok, detail) = RootHelper.setChargingEnabled(true, ineffectiveChargeTargets, lastChargeTarget)
                 chargeLimitPaused = false
+                lastChargeTarget = null
                 emitLog("Charge limit disabled — charging restored (ok=$ok: $detail)")
             }
             return
         }
         if (chargeLimitUnsupported || batteryPct <= 0) return
-        if (batteryPct >= 80 && chargeLimitPaused != true) {
-            val (ok, detail) = RootHelper.setChargingEnabled(false)
+        if (batteryPct >= 80 && (chargeLimitPaused != true || activelyCharging)) {
+            if (chargeLimitPaused == true && activelyCharging) {
+                lastChargeTarget?.let { ineffectiveChargeTargets.add(it) }
+                lastChargeTarget = null
+            }
+            val (ok, target) = RootHelper.setChargingEnabled(false, ineffectiveChargeTargets, lastChargeTarget)
             if (ok) {
                 chargeLimitPaused = true
-                emitLog("Charge limit: $batteryPct% -> paused charging ($detail)")
+                lastChargeTarget = target
+                emitLog("Charge limit: $batteryPct% -> paused charging ($target)")
             } else {
                 chargeLimitUnsupported = true
-                emitLog("Charge limit not supported on this kernel: $detail")
+                emitLog("Charge limit not supported on this kernel: $target")
             }
         } else if (batteryPct <= 60 && chargeLimitPaused != false) {
-            val (ok, detail) = RootHelper.setChargingEnabled(true)
+            val (ok, target) = RootHelper.setChargingEnabled(true, ineffectiveChargeTargets, lastChargeTarget)
             if (ok) {
                 chargeLimitPaused = false
-                emitLog("Charge limit: $batteryPct% -> resumed charging ($detail)")
+                lastChargeTarget = target
+                emitLog("Charge limit: $batteryPct% -> resumed charging ($target)")
             } else {
                 chargeLimitUnsupported = true
-                emitLog("Charge limit not supported on this kernel: $detail")
+                emitLog("Charge limit not supported on this kernel: $target")
             }
         }
     }
 
-    private fun readBatteryInfo(): Triple<Int, Boolean, Double> {
+    private fun readBatteryInfo(): BatterySnapshot {
         val bi = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         val level = bi?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
         val scale = bi?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
         val plugged = bi?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0
+        val status = bi?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
         val temp = bi?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1) ?: -1
         val pct = if (level >= 0 && scale > 0) level * 100 / scale else -1
         val tempC = if (temp > 0) temp / 10.0 else 0.0
-        return Triple(pct, plugged != 0, tempC)
+        return BatterySnapshot(pct, plugged != 0, status == BatteryManager.BATTERY_STATUS_CHARGING, tempC)
     }
 
     fun startPairSession(mode: String): Pair<String, Long> {
@@ -787,49 +829,65 @@ class BridgeService : Service() {
             )
             pairMqttClient = localPm
             localPm.connect()
-        } else if (mode == "cf") {
+        } else if (mode == "cf" || mode == "vps") {
+            val isVps = mode == "vps"
+            val label = if (isVps) "VPS" else "Cloudflare"
             val room = MqttE2eCodec.topicId(pairKey)
             val pairKeySpec = MqttE2eCodec.deriveKey(pairKey)
             val pairReplay = ReplayGuard()
-            val url = config.cfWsUrl("/ws/pair?room=$room&role=server")
+            val url = if (isVps) {
+                SharedHelpers.buildRelayWsUrl(config.serverBaseUrl, "/ws/bridge/pair?room=$room&role=server")
+            } else {
+                config.cfWsUrl("/ws/pair?room=$room&role=server")
+            }
+            val phoneToken = if (isVps) config.vpsPhoneToken else config.cfPhoneToken
             val http = pairCfHttp ?: OkHttpClient.Builder()
                 .connectTimeout(15, TimeUnit.SECONDS)
                 .readTimeout(0, TimeUnit.MILLISECONDS)
                 .pingInterval(20, TimeUnit.SECONDS)
                 .build().also { pairCfHttp = it }
-            val req = Request.Builder()
-                .url(url)
-                .header("Authorization", "Bearer ${config.cfPhoneToken}")
-                .build()
-            pairCfSocket = http.newWebSocket(req, object : WebSocketListener() {
-                override fun onMessage(webSocket: WebSocket, text: String) {
-                    val (type, _) = MqttE2eCodec.openEnvelope(
-                        pairKeySpec, "c2s", pairReplay, text.toByteArray(Charsets.UTF_8)
-                    ) ?: return
-                    if (type == "pair.claim") {
-                        val grant = redeemPairSession(pairKey, "cf") ?: run {
-                            webSocket.close(1011, "pair_unavailable")
-                            if (pairCfSocket === webSocket) {
-                                pairCfSocket = null
-                                cancelPairSession()
+            val req = runCatching {
+                Request.Builder()
+                    .url(url)
+                    .header("Authorization", "Bearer $phoneToken")
+                    .build()
+            }.getOrElse { err ->
+                emitLog("Pair $label invalid URL or token: ${err.message}")
+                return pairKey to exp
+            }
+            pairCfSocket = runCatching {
+                http.newWebSocket(req, object : WebSocketListener() {
+                    override fun onMessage(webSocket: WebSocket, text: String) {
+                        val (type, _) = MqttE2eCodec.openEnvelope(
+                            pairKeySpec, "c2s", pairReplay, text.toByteArray(Charsets.UTF_8)
+                        ) ?: return
+                        if (type == "pair.claim") {
+                            val grant = redeemPairSession(pairKey, mode) ?: run {
+                                webSocket.close(1011, "pair_unavailable")
+                                if (pairCfSocket === webSocket) {
+                                    pairCfSocket = null
+                                    cancelPairSession()
+                                }
+                                return
                             }
-                            return
-                        }
-                        val sealed = MqttE2eCodec.sealEnvelope(pairKeySpec, "s2c", "pair.grant", grant)
-                        webSocket.send(String(sealed, Charsets.UTF_8))
-                        emitLog("Cloudflare: client claimed keys via one-time QR")
-                        scope.launch {
-                            delay(1_500)
-                            if (pairCfSocket === webSocket) cancelPairSession()
-                            else webSocket.close(1000, "paired")
+                            val sealed = MqttE2eCodec.sealEnvelope(pairKeySpec, "s2c", "pair.grant", grant)
+                            webSocket.send(String(sealed, Charsets.UTF_8))
+                            emitLog("$label: client claimed keys via one-time QR")
+                            scope.launch {
+                                delay(1_500)
+                                if (pairCfSocket === webSocket) cancelPairSession()
+                                else webSocket.close(1000, "paired")
+                            }
                         }
                     }
-                }
 
-                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                    if (pairCfSocket === webSocket) emitLog("Pair CF err: ${t.message}")
-                }
-            })
+                    override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                        if (pairCfSocket === webSocket) emitLog("Pair $label err: ${t.message}")
+                    }
+                })
+            }.onFailure { err ->
+                emitLog("Pair $label connect err: ${err.message}")
+            }.getOrNull()
         }
         return pairKey to exp
     }
@@ -845,8 +903,8 @@ class BridgeService : Service() {
     }
 
     private fun redeemPairSession(candidate: String, mode: String): JSONObject? {
-        val cfToken = activeCfClientToken
-        if (mode == "cf" && cfToken.isBlank()) return null
+        val relayToken = activeRelayClientToken
+        if ((mode == "cf" || mode == "vps") && relayToken.isBlank()) return null
         if (!pairStore.redeem(candidate, mode)) return null
         pairExpiryJob?.cancel()
         pairExpiryJob = null
@@ -854,8 +912,16 @@ class BridgeService : Service() {
         val grant = JSONObject().apply {
             put("mode", mode)
             put("token", config.bearerToken)
-            put("addr", if (mode == "cf") config.cfWorkerUrl else if (ip != null) "$ip:${config.p2pPort}" else "")
-            if (mode == "cf") put("cf_client_token", cfToken)
+            put(
+                "addr",
+                when (mode) {
+                    "cf" -> config.cfWorkerUrl
+                    "vps" -> config.serverBaseUrl
+                    else -> if (ip != null) "$ip:${config.p2pPort}" else ""
+                }
+            )
+            if (mode == "cf") put("cf_client_token", relayToken)
+            if (mode == "vps") put("vps_client_token", relayToken)
             put("mqtt_broker", config.mqttBrokerUrl)
             put("turn_url", config.turnUrl)
             put("turn_user", config.turnUser)
@@ -865,27 +931,31 @@ class BridgeService : Service() {
         return grant
     }
 
-    private fun buildTelemetry(pct: Int? = null, charging: Boolean? = null, tempC: Double? = null): JSONObject {
-        val (bPct, bCharging, bTempC) = if (pct != null && charging != null && tempC != null) {
-            Triple(pct, charging, tempC)
-        } else {
-            readBatteryInfo()
-        }
+    private fun buildTelemetry(snapshot: BatterySnapshot? = null): JSONObject {
+        val bat = snapshot ?: readBatteryInfo()
 
         val cm = applicationContext.getSystemService(CONNECTIVITY_SERVICE) as? ConnectivityManager
         val nc = runCatching { cm?.getNetworkCapabilities(cm.activeNetwork) }.getOrNull()
         val wifiOk = nc?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+        val cellOk = nc?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
+        val netType = when {
+            wifiOk -> "Wi-Fi"
+            cellOk -> dualSim.getActiveDataNetworkType() ?: "Mobile"
+            else -> ""
+        }
         val rssi = nc?.signalStrength?.takeIf { wifiOk && it != Int.MIN_VALUE && it in -127..-1 }
 
         return JSONObject().apply {
             put("app_version", runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull() ?: "?")
             put("audio_backend", if (SharedHelpers.isMediaTekHal()) "mtk_webrtc_incall" else "aosp_webrtc_incall")
-            put("battery_pct", bPct)
-            put("is_charging", bCharging)
-            put("battery_temp_c", bTempC)
+            put("battery_pct", bat.pct)
+            put("is_charging", bat.plugged)
+            put("battery_temp_c", bat.tempC)
             put("wifi_connected", wifiOk)
+            put("net_type", netType)
             put("wifi_rssi", rssi ?: JSONObject.NULL)
             put("routing_mode", config.routingMode)
+            put("charge_limit_enabled", config.chargeLimitEnabled)
             if (BridgeUpdateServer.lastOtaStatus.isNotBlank()) put("last_ota_status", BridgeUpdateServer.lastOtaStatus)
             put("sims", dualSim.buildSimsJson())
         }
@@ -928,17 +998,6 @@ class BridgeService : Service() {
         return out
     }
 
-    private fun scheduleReconnect() {
-        if (reconnectJob?.isActive == true) return
-        reconnectJob = scope.launch {
-            delay(RECONNECT_DELAY_MS)
-            if (wsClient?.shouldReconnect() == true && wsClient?.isConnected != true) {
-                emitLog("Reconnecting WSS (${RECONNECT_DELAY_MS / 1000}s)...")
-                wsClient?.connect()
-            }
-        }
-    }
-
     private fun acquireLocks() {
         val pm = getSystemService(POWER_SERVICE) as PowerManager
         wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "gsmbridge:wakelock").apply {
@@ -964,7 +1023,7 @@ class BridgeService : Service() {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("Tone Server")
             .setContentText(text)
-            .setSmallIcon(android.R.drawable.sym_action_call)
+            .setSmallIcon(R.drawable.ic_notif_server)
             .setOngoing(true)
             .build()
     }
@@ -988,7 +1047,9 @@ class BridgeService : Service() {
         activeMqttBrokerUrl = ""
         activeCfWorkerUrl = ""
         activeCfPhoneToken = ""
-        activeCfClientToken = ""
+        activeVpsUrl = ""
+        activeVpsPhoneToken = ""
+        activeRelayClientToken = ""
         activeBearerToken = ""
         BridgeInCallService.onCallEvent = null
         runCatching { unregisterReceiver(smsSentReceiver) }
@@ -996,7 +1057,9 @@ class BridgeService : Service() {
         networkCallback = null
         if (chargeLimitPaused == true) {
             chargeLimitPaused = false
-            Thread { runCatching { RootHelper.setChargingEnabled(true) } }.start()
+            val skip = ineffectiveChargeTargets.toSet()
+            val pref = lastChargeTarget
+            Thread { runCatching { RootHelper.setChargingEnabled(true, skip, pref) } }.start()
         }
         // Preserve active-call silence if BridgeService is restarted mid-call; restoreRinger() clears it on hangup.
         if (BridgeInCallService.currentCall == null) {
@@ -1007,12 +1070,11 @@ class BridgeService : Service() {
         mqttReconnectJob?.cancel()
         mqttClient?.disconnect()
         mqttClient = null
-        cfClient?.disconnect()
-        cfClient = null
+        relayClient?.disconnect()
+        relayClient = null
         pairCfHttp?.dispatcher?.executorService?.shutdown()
         pairCfHttp?.connectionPool?.evictAll()
         pairCfHttp = null
-        wsClient?.disconnect()
         updateServer?.stop()
         updateServer = null
         runCatching { p2pServer?.stop(500) }

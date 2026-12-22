@@ -167,14 +167,27 @@ const env = makeEnv();
   await mainDo.webSocketMessage(clientServerWs, JSON.stringify({ type: "relay.ice_request" }));
   assert.equal(JSON.parse(clientServerWs.sent[2]).type, "relay.ice");
 
-  // Disconnect notifies phone
+  // Phone reconnect must NOT emit a false relay.presence { online: false } flap
+  const sentBeforeReconnect = clientServerWs.sent.length;
+  const rPhone2 = await worker.fetch(new Request("https://w.example/ws/bridge/phone", {
+    headers: { Upgrade: "websocket", Authorization: `Bearer ${phoneTok}` },
+  }), env);
+  assert.equal(rPhone2.status, 101);
+  const phoneServerWs2 = rPhone2.webSocket.peer;
+  assert.equal(phoneServerWs.closed.code, 4000);
+  await mainDo.webSocketClose(phoneServerWs);
+  const reconnectMsgs = clientServerWs.sent.slice(sentBeforeReconnect).map((m) => JSON.parse(m));
+  assert.equal(reconnectMsgs.some((m) => m.type === "relay.presence" && m.payload.online === false), false);
+
+  // Disconnect notifies active phone
   await mainDo.webSocketClose(clientServerWs);
-  assert.equal(JSON.parse(phoneServerWs.sent[phoneServerWs.sent.length - 1]).payload.online, false);
+  assert.equal(JSON.parse(phoneServerWs2.sent[phoneServerWs2.sent.length - 1]).payload.online, false);
 }
 
-// 4. One-time pair room: server auth required, single client allowed, second rejected
+// 4. Single "pair" DO: server auth required, wrong room rejected, single client allowed, second rejected
 {
   const room = "0123456789abcdef0123456789abcdef";
+  const wrongRoom = "fedcba9876543210fedcba9876543210";
   const badSrv = await worker.fetch(new Request(`https://w.example/ws/pair?room=${room}&role=server`, {
     headers: { Upgrade: "websocket", Authorization: "Bearer bad" },
   }), env);
@@ -190,6 +203,11 @@ const env = makeEnv();
   }), env);
   assert.equal(okSrv.status, 101);
 
+  const wrongRoomCli = await worker.fetch(new Request(`https://w.example/ws/pair?room=${wrongRoom}&role=client`, {
+    headers: { Upgrade: "websocket" },
+  }), env);
+  assert.equal(wrongRoomCli.status, 410);
+
   const okCli = await worker.fetch(new Request(`https://w.example/ws/pair?room=${room}&role=client`, {
     headers: { Upgrade: "websocket" },
   }), env);
@@ -200,7 +218,7 @@ const env = makeEnv();
   }), env);
   assert.equal(secondCli.status, 410);
 
-  const pairDo = env.RELAY_DO.get(`pair:${room}`)._entry.inst;
+  const pairDo = env.RELAY_DO.get("pair")._entry.inst;
   await pairDo.webSocketMessage(okCli.webSocket.peer, "ENC_CLAIM");
   assert.equal(okSrv.webSocket.peer.sent[0], "ENC_CLAIM");
   await pairDo.alarm();
@@ -225,6 +243,13 @@ const env = makeEnv();
       },
     },
   };
+
+  // Tokenless /ws/bridge/web is rejected at edge WITHOUT instantiating "main" DO
+  const noTokCli = await worker.fetch(new Request("https://w.example/ws/bridge/web", {
+    headers: { Upgrade: "websocket" },
+  }), zEnv);
+  assert.equal(noTokCli.status, 401);
+  assert.equal(zDos.has("main"), false);
 
   // Client rejected before phone initializes client_token
   const earlyCli = await worker.fetch(new Request("https://w.example/ws/bridge/web", {

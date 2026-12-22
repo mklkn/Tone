@@ -15,9 +15,10 @@
         <item name="colorError">@color/danger</item>
         <item name="colorOnError">@color/on_danger</item>
         <item name="android:statusBarColor">@color/bg</item>
-        <item name="android:navigationBarColor">@color/surface</item>
+        <item name="android:navigationBarColor">@color/bg</item>
         <item name="android:windowBackground">@color/bg</item>
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:windowLightNavigationBar">false</item>
+        <item name="alertDialogTheme">@style/ToneAlertDialog</item>
     </style>
 </resources>

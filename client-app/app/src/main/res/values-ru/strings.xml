@@ -12,7 +12,6 @@
     <string name="nav_calls">Звонки</string>
     <string name="nav_sms">SMS</string>
     <string name="nav_contacts">Контакты</string>
-    <string name="nav_history">История</string>
     <string name="nav_settings">Настройки</string>
 
     <!-- Header & status -->
@@ -88,8 +87,6 @@
     <string name="history_action_delete">Удалить запись</string>
 
     <!-- USSD -->
-    <string name="ussd_loading">Загрузка…</string>
-    <string name="ussd_empty">Истории пока нет</string>
     <string name="ussd_run">Выполнить</string>
     <string name="ussd_sent">Отправлено: %1$s</string>
 
@@ -102,6 +99,7 @@
     <string name="mode_vps">VPS</string>
     <string name="settings_conn_hint">Сохраняется один раз, дальше подключается само</string>
     <string name="hint_mqtt_broker">Брокер WSS (пусто = EMQX + резерв HiveMQ)</string>
+    <string name="hint_mqtt_public_warn">Если оставить пустым, используются публичные брокеры (EMQX/HiveMQ). Трафик шифруется E2E, но для постоянной работы лучше указать свой брокер.</string>
     <string name="hint_turn_url">TURN (опц., для строгого 4G): turn:host:3478</string>
     <string name="hint_turn_user">TURN логин</string>
     <string name="hint_turn_pass">TURN пароль</string>
@@ -111,10 +109,10 @@
     <string name="err_enter_token">Введите токен</string>
     <string name="err_enter_qr_key">Отсканируйте QR или введите ключ</string>
     <string name="toast_cf_scan_qr">Для Cloudflare отсканируйте QR с Tone Server</string>
+    <string name="toast_vps_scan_qr">Для VPS отсканируйте QR с Tone Server</string>
     <string name="toast_saved_connecting">Сохранено, подключаюсь…</string>
     <string name="toast_camera_perm">Нужно разрешение камеры для сканирования QR</string>
     <string name="qr_prompt">Наведите камеру на QR-код Tone Server</string>
-    <string name="toast_vps_qr_saved">Адрес VPS сохранён — введите токен клиента</string>
     <string name="toast_qr_exchanging">Обмен одноразового QR (%1$s)…</string>
     <string name="toast_qr_paired">✓ Привязано! Временный QR сгорел.</string>
     <string name="toast_qr_error">Ошибка обмена QR</string>
@@ -177,9 +175,17 @@
     <string name="cd_theme_dark">Тёмная тема</string>
     <string name="cd_theme_auto">Автоматическая тема</string>
     <string name="cd_theme_light">Светлая тема</string>
+    <string name="settings_server_power">Питание сервера</string>
+    <string name="sw_server_charge_limit">Ограничить зарядку сервера до 80% (root)</string>
+    <string name="ussd_result_title">Ответ USSD</string>
+    <string name="ussd_empty_response">Пустой ответ</string>
+    <string name="ussd_fail_hint_neg1">Модем или оператор отклонил USSD-запрос (-1).\n\nЧастые причины:\n• Выбрана другая SIM или SIM в роуминге\n• Оператор вернул интерактивное меню (Android USSD API поддерживает только одиночный ответ)\n• Оператор отклоняет USSD через VoLTE / LTE IMS</string>
+    <string name="ussd_fail_hint_neg2">Мобильная связь временно недоступна (-2). Проверьте сеть на выбранной SIM.</string>
+    <string name="cd_open_dialpad">Открыть клавиатуру</string>
     <string name="settings_log">Журнал связи</string>
     <string name="author_credit">Разработчик: mklkn</string>
     <string name="btn_support_author">Поддержка автора</string>
+    <string name="btn_licenses">Лицензии и правила</string>
     <string name="donation_title">Поддержка автора</string>
     <string name="donation_cd_copy">Копировать %1$s</string>
     <string name="donation_copied">%1$s: скопировано</string>

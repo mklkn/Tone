@@ -5,8 +5,12 @@ import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Color
+import android.graphics.Typeface
 import android.net.Uri
 import android.provider.Settings
+import android.view.Gravity
+import android.widget.LinearLayout
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.os.LocaleListCompat
 import com.google.android.material.button.MaterialButton
@@ -14,6 +18,15 @@ import com.google.android.material.button.MaterialButton
 /** Shared setup/checklist UI helpers used by both Tone Server and Tone Client. */
 object SetupUi {
     val LANGUAGE_CODES = listOf("", "ru", "en")
+
+    fun applyTheme(mode: String) {
+        val night = when (mode) {
+            "dark" -> AppCompatDelegate.MODE_NIGHT_YES
+            "light" -> AppCompatDelegate.MODE_NIGHT_NO
+            else -> AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM
+        }
+        AppCompatDelegate.setDefaultNightMode(night)
+    }
 
     fun applyLanguage(tag: String) {
         val locales = if (tag.isBlank()) LocaleListCompat.getEmptyLocaleList()
@@ -82,5 +95,65 @@ object SetupUi {
             button.strokeColor = ColorStateList.valueOf(outlineColor)
             button.strokeWidth = (1 * button.context.resources.displayMetrics.density).toInt().coerceAtLeast(1)
         }
+    }
+
+    /** Shows a Tone-styled context menu with large, bright, tactile rounded buttons. */
+    fun showActionMenu(
+        context: Context,
+        title: String,
+        items: List<String>,
+        surfaceHighColor: Int,
+        outlineColor: Int,
+        onSurfaceColor: Int,
+        dangerBgColor: Int,
+        dangerTextColor: Int,
+        destructiveIndices: Set<Int> = emptySet(),
+        onSelect: (Int) -> Unit
+    ) {
+        val d = context.resources.displayMetrics.density
+        val padH = (20 * d).toInt()
+        val gap = (10 * d).toInt()
+        val box = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(padH, (12 * d).toInt(), padH, (18 * d).toInt())
+        }
+        val dlg = AlertDialog.Builder(context)
+            .setTitle(title)
+            .setView(box)
+            .create()
+
+        items.forEachIndexed { idx, label ->
+            val isDestructive = idx in destructiveIndices
+            val btn = MaterialButton(context).apply {
+                text = label
+                textSize = 16.5f
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                isAllCaps = false
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                insetTop = 0
+                insetBottom = 0
+                minHeight = (54 * d).toInt()
+                minimumHeight = minHeight
+                cornerRadius = (14 * d).toInt()
+                elevation = 0f
+                stateListAnimator = null
+                setPadding((18 * d).toInt(), (12 * d).toInt(), (18 * d).toInt(), (12 * d).toInt())
+                backgroundTintList = ColorStateList.valueOf(if (isDestructive) dangerBgColor else surfaceHighColor)
+                setTextColor(if (isDestructive) dangerTextColor else onSurfaceColor)
+                strokeColor = ColorStateList.valueOf(if (isDestructive) Color.TRANSPARENT else outlineColor)
+                strokeWidth = if (isDestructive) 0 else (1 * d).toInt().coerceAtLeast(1)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { if (idx > 0) topMargin = gap }
+                MotionTokens.attachPressSquash(this, 0.97f)
+                setOnClickListener {
+                    dlg.dismiss()
+                    onSelect(idx)
+                }
+            }
+            box.addView(btn)
+        }
+        dlg.show()
     }
 }

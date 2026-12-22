@@ -1,6 +1,7 @@
-"""Headless stateless WebSocket relay for Tone Server <-> VPS <-> Tone Client.
+"""Headless stateless E2E WebSocket relay for Tone Server <-> VPS <-> Tone Client.
 
-No web UI, no database, no SMS/OTP/SDP written to disk or logged.
+No web UI, no database, no SMS/OTP/SDP/plaintext written to disk or logged.
+All application frames are opaque E2E ciphertext forwarded verbatim.
 """
 
 from __future__ import annotations
@@ -12,10 +13,12 @@ import hmac
 import json
 import logging
 import os
+import re
 import sys
 import time
 import uuid
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from typing import Any
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
@@ -37,29 +40,15 @@ COTURN_URLS = [
 COTURN_SECRET = os.getenv("BRIDGE_COTURN_STATIC_AUTH_SECRET", "")
 COTURN_TTL = int(os.getenv("BRIDGE_COTURN_TTL_SECONDS", "3600"))
 PHONE_HEARTBEAT_TIMEOUT_S = int(os.getenv("BRIDGE_HEARTBEAT_TIMEOUT_S", "50"))
-MAX_WS_MSG_BYTES = 524_288
+MAX_WS_MSG_BYTES = 262_144
+MAX_PAIR_MSG_BYTES = 16_384
+PAIR_TTL_S = 300
+ROOM_HEX_RE = re.compile(r"^[0-9a-f]{32}$")
+SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 
 
-def now_ms() -> int:
-    return int(time.time() * 1000)
-
-
-def envelope(msg_type: str, payload: dict[str, Any]) -> str:
-    return json.dumps(
-        {"type": msg_type, "id": str(uuid.uuid4()), "ts": now_ms(), "payload": payload},
-        ensure_ascii=False,
-    )
-
-
-def parse_ws_message(raw: str) -> tuple[str, dict[str, Any]] | None:
-    try:
-        msg = json.loads(raw)
-    except ValueError:
-        return None
-    if not isinstance(msg, dict):
-        return None
-    payload = msg.get("payload")
-    return str(msg.get("type", "")), (payload if isinstance(payload, dict) else {})
+def ctrl_msg(msg_type: str, payload: dict[str, Any]) -> str:
+    return json.dumps({"type": msg_type, "payload": payload}, ensure_ascii=False)
 
 
 def generate_ice_servers(role: str) -> list[dict[str, Any]]:
@@ -83,51 +72,57 @@ def _extract_bearer(header_value: str) -> str:
     return header_value[7:].strip() if header_value.startswith("Bearer ") else ""
 
 
+def _is_phone_authorized(ws: WebSocket) -> bool:
+    token = _extract_bearer(ws.headers.get("authorization", ""))
+    if not token:
+        return False
+    digest = hashlib.sha256(token.encode()).hexdigest()
+    return hmac.compare_digest(digest, PHONE_TOKEN_SHA256)
+
+
+@dataclass
+class PairSession:
+    room: str
+    expires_at: float
+    server_ws: WebSocket
+    client_ws: WebSocket | None = None
+    used: bool = False
+
+
 class RelayHub:
     def __init__(self) -> None:
         self.phone_ws: WebSocket | None = None
         self.phone_last_seen: float = 0.0
         self.clients: dict[str, WebSocket] = {}
-        self.active_client_id: str | None = None
+        self.pair_session: PairSession | None = None
 
-    async def send_phone(self, msg_type: str, payload: dict[str, Any]) -> bool:
+    async def send_phone_raw(self, raw: str) -> bool:
         ws = self.phone_ws
         if ws is None:
             return False
         try:
-            await ws.send_text(envelope(msg_type, payload))
+            await ws.send_text(raw)
             return True
         except Exception:
             return False
 
-    async def send_client(self, client_id: str, msg_type: str, payload: dict[str, Any]) -> bool:
-        ws = self.clients.get(client_id)
-        if ws is None:
-            return False
-        try:
-            await ws.send_text(envelope(msg_type, payload))
-            return True
-        except Exception:
-            self.clients.pop(client_id, None)
-            return False
-
-    async def broadcast_clients(
-        self, msg_type: str, payload: dict[str, Any], exclude_id: str | None = None
-    ) -> None:
-        data = envelope(msg_type, payload)
+    async def broadcast_clients_raw(self, raw: str) -> None:
         dead: list[str] = []
         for cid, ws in list(self.clients.items()):
-            if cid == exclude_id:
-                continue
             try:
-                await ws.send_text(data)
+                await ws.send_text(raw)
             except Exception:
                 dead.append(cid)
         for cid in dead:
             self.clients.pop(cid, None)
 
-    async def notify_presence(self) -> None:
-        await self.send_phone("pc.presence", {"online": bool(self.clients), "active_tabs": len(self.clients)})
+    async def notify_phone_presence(self) -> None:
+        await self.send_phone_raw(
+            ctrl_msg("relay.presence", {"online": bool(self.clients), "count": len(self.clients)})
+        )
+
+    async def notify_clients_presence(self, online: bool) -> None:
+        await self.broadcast_clients_raw(ctrl_msg("relay.presence", {"online": online}))
 
 
 hub = RelayHub()
@@ -136,14 +131,16 @@ hub = RelayHub()
 async def heartbeat_watchdog() -> None:
     while True:
         await asyncio.sleep(10)
-        if hub.phone_ws is not None and (time.time() - hub.phone_last_seen) > PHONE_HEARTBEAT_TIMEOUT_S:
+        timed_out = hub.phone_ws
+        if timed_out is not None and (time.time() - hub.phone_last_seen) > PHONE_HEARTBEAT_TIMEOUT_S:
             logger.warning("phone heartbeat timed out")
             try:
-                await hub.phone_ws.close(code=4408)
+                await timed_out.close(code=4408)
             except Exception:
                 pass
-            hub.phone_ws = None
-            await hub.broadcast_clients("phone.status", {"online": False})
+            if hub.phone_ws is timed_out:
+                hub.phone_ws = None
+                await hub.notify_clients_presence(False)
 
 
 def _configured_bind_host() -> str:
@@ -152,20 +149,32 @@ def _configured_bind_host() -> str:
             return sys.argv[i + 1]
         if arg.startswith("--host="):
             return arg.split("=", 1)[1]
-    return os.getenv("HOST", "127.0.0.1")
+    return os.getenv("BRIDGE_HOST") or os.getenv("HOST", "127.0.0.1")
 
 
 def enforce_non_loopback_secrets(bind_host: str | None = None) -> None:
+    """Refuses default, placeholder, empty, or malformed tokens on ALL bind hosts
+    (including 127.0.0.1 behind nginx) unless TONE_ALLOW_DEV_TOKENS=1 is set on loopback."""
     host = bind_host if bind_host is not None else _configured_bind_host()
     is_loopback = host in ("127.0.0.1", "localhost", "::1")
+    allow_dev = os.getenv("TONE_ALLOW_DEV_TOKENS", "").strip().lower() in ("1", "true", "yes")
     phone_hash = PHONE_TOKEN_SHA256.strip().lower()
+    web_tok = WEB_TOKEN.strip()
     empty_phone = not phone_hash or phone_hash == hashlib.sha256(b"").hexdigest()
-    empty_web = not WEB_TOKEN.strip()
-    using_default_phone = phone_hash == hashlib.sha256(b"dev-phone-token").hexdigest()
-    if not is_loopback and (using_default_phone or WEB_TOKEN == "dev-web-token" or empty_phone or empty_web):
+    invalid_phone_hash = not bool(SHA256_HEX_RE.fullmatch(phone_hash))
+    empty_web = not web_tok
+    using_default_phone = phone_hash in (
+        hashlib.sha256(b"dev-phone-token").hexdigest(),
+        "replace_with_64_char_sha256_hex",
+    )
+    using_default_web = web_tok in ("dev-web-token", "replace_with_random_client_token")
+    if (
+        empty_phone or invalid_phone_hash or empty_web or using_default_phone or using_default_web
+    ) and not (is_loopback and allow_dev):
         raise SystemExit(
-            "Refusing non-loopback bind with default or empty tokens. "
-            "Set BRIDGE_PHONE_TOKEN_SHA256/BRIDGE_PHONE_TOKEN and BRIDGE_WEB_TOKEN."
+            "Refusing startup with default, placeholder, empty, or non-SHA256-hex tokens. "
+            "Set BRIDGE_PHONE_TOKEN_SHA256 (64-char hex) and BRIDGE_WEB_TOKEN "
+            "(or TONE_ALLOW_DEV_TOKENS=1 on loopback for local tests)."
         )
 
 
@@ -179,41 +188,60 @@ async def lifespan(_app: FastAPI):
         task.cancel()
 
 
-app = FastAPI(title="Tone Relay (Headless)", version="1.0.0", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+app = FastAPI(
+    title="Tone Relay (Headless E2E)",
+    version="2.0.0",
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
+    lifespan=lifespan,
+)
 
 
 @app.get("/healthz")
 def healthz() -> dict[str, Any]:
-    return {"ok": True, "phone_online": hub.phone_ws is not None, "clients": len(hub.clients)}
+    return {"ok": True, "mode": "vps-e2e-relay"}
+
+
+def _is_ice_request(raw: str) -> bool:
+    if len(raw) >= 256 or "relay.ice_request" not in raw:
+        return False
+    try:
+        obj = json.loads(raw)
+    except ValueError:
+        return False
+    return isinstance(obj, dict) and obj.get("type") == "relay.ice_request"
 
 
 @app.websocket("/ws/bridge/phone")
 async def ws_phone(ws: WebSocket) -> None:
-    token = _extract_bearer(ws.headers.get("authorization", ""))
-    digest = hashlib.sha256(token.encode()).hexdigest()
-    if not token or not hmac.compare_digest(digest, PHONE_TOKEN_SHA256):
+    if not _is_phone_authorized(ws):
         await ws.close(code=4401)
         return
 
     await ws.accept()
-    if hub.phone_ws is not None:
-        try:
-            await hub.phone_ws.close(code=4000)
-        except Exception:
-            pass
+    prev_phone = hub.phone_ws
     hub.phone_ws = ws
     hub.phone_last_seen = time.time()
+    if prev_phone is not None and prev_phone is not ws:
+        try:
+            await prev_phone.close(code=4000)
+        except Exception:
+            pass
+
     await ws.send_text(
-        envelope(
-            "phone.welcome",
+        ctrl_msg(
+            "relay.welcome",
             {
+                "phone_online": True,
                 "pc_online": bool(hub.clients),
-                "active_tabs": len(hub.clients),
+                "client_count": len(hub.clients),
+                "client_token": WEB_TOKEN,
                 "ice_servers": generate_ice_servers("phone"),
             },
         )
     )
-    await hub.broadcast_clients("phone.status", {"online": True})
+    await hub.notify_clients_presence(True)
     logger.info("phone connected")
 
     try:
@@ -222,30 +250,16 @@ async def ws_phone(ws: WebSocket) -> None:
             if len(raw.encode("utf-8")) > MAX_WS_MSG_BYTES:
                 continue
             hub.phone_last_seen = time.time()
-            parsed = parse_ws_message(raw)
-            if parsed is None:
+            if _is_ice_request(raw):
+                await ws.send_text(ctrl_msg("relay.ice", {"ice_servers": generate_ice_servers("phone")}))
                 continue
-            mtype, payload = parsed
-            if mtype == "ping":
-                await ws.send_text(envelope("pong", {}))
-            elif mtype in ("webrtc.offer", "webrtc.answer", "webrtc.ice"):
-                if hub.active_client_id:
-                    await hub.send_client(hub.active_client_id, mtype, payload)
-                else:
-                    await hub.broadcast_clients(mtype, payload)
-            elif mtype:
-                if mtype == "call.state" and payload.get("state") in ("ended", "missed", "rejected", "failed"):
-                    hub.active_client_id = None
-                elif mtype == "call.hangup":
-                    hub.active_client_id = None
-                await hub.broadcast_clients(mtype, payload)
-    except WebSocketDisconnect:
+            await hub.broadcast_clients_raw(raw)
+    except (WebSocketDisconnect, KeyError):
         pass
     finally:
         if hub.phone_ws is ws:
             hub.phone_ws = None
-            hub.active_client_id = None
-            await hub.broadcast_clients("phone.status", {"online": False})
+            await hub.notify_clients_presence(False)
             logger.info("phone disconnected")
 
 
@@ -260,15 +274,15 @@ async def ws_client(ws: WebSocket) -> None:
     cid = str(uuid.uuid4())
     hub.clients[cid] = ws
     await ws.send_text(
-        envelope(
-            "phone.welcome",
+        ctrl_msg(
+            "relay.welcome",
             {
                 "phone_online": hub.phone_ws is not None,
-                "ice_servers": generate_ice_servers("web"),
+                "ice_servers": generate_ice_servers("client"),
             },
         )
     )
-    await hub.notify_presence()
+    await hub.notify_phone_presence()
     logger.info("client connected count=%d", len(hub.clients))
 
     try:
@@ -276,41 +290,121 @@ async def ws_client(ws: WebSocket) -> None:
             raw = await ws.receive_text()
             if len(raw.encode("utf-8")) > MAX_WS_MSG_BYTES:
                 continue
-            parsed = parse_ws_message(raw)
-            if parsed is None:
+            if _is_ice_request(raw):
+                await ws.send_text(ctrl_msg("relay.ice", {"ice_servers": generate_ice_servers("client")}))
                 continue
-            mtype, payload = parsed
-            if mtype == "ping":
-                await ws.send_text(envelope("pong", {}))
-            elif mtype in ("call.dial", "call.answer", "webrtc.offer", "webrtc.answer", "webrtc.ice"):
-                hub.active_client_id = cid
-                if mtype == "call.answer":
-                    await hub.broadcast_clients("call.answered_elsewhere", {"call_id": payload.get("call_id")}, exclude_id=cid)
-                sent = await hub.send_phone(mtype, payload)
-                if not sent and mtype == "call.dial":
-                    hub.active_client_id = None
-                    await ws.send_text(envelope("call.state", {"call_id": payload.get("call_id", ""), "state": "failed"}))
-            elif mtype:
-                sent = await hub.send_phone(mtype, payload)
-                if mtype in ("call.reject", "call.hangup") and hub.active_client_id == cid:
-                    hub.active_client_id = None
-                if not sent and mtype == "sms.send":
-                    await ws.send_text(envelope("sms.status", {"external_id": payload.get("external_id", ""), "status": "failed", "error_text": "phone_offline"}))
-                elif not sent and mtype == "ussd.send":
-                    await ws.send_text(envelope("ussd.result", {"request_id": payload.get("request_id", ""), "status": "error", "response": "phone_offline"}))
-    except WebSocketDisconnect:
+            await hub.send_phone_raw(raw)
+    except (WebSocketDisconnect, KeyError):
         pass
     finally:
         hub.clients.pop(cid, None)
-        if hub.active_client_id == cid:
-            hub.active_client_id = None
-        await hub.notify_presence()
+        await hub.notify_phone_presence()
         logger.info("client disconnected count=%d", len(hub.clients))
+
+
+@app.websocket("/ws/bridge/pair")
+@app.websocket("/ws/pair")
+async def ws_pair(ws: WebSocket) -> None:
+    room = (ws.query_params.get("room") or "").strip().lower()
+    role = (ws.query_params.get("role") or "").strip().lower()
+    if not ROOM_HEX_RE.fullmatch(room) or role not in ("server", "client"):
+        await ws.close(code=4400)
+        return
+
+    if role == "server":
+        if not _is_phone_authorized(ws):
+            await ws.close(code=4401)
+            return
+        await ws.accept()
+        prev = hub.pair_session
+        session = PairSession(
+            room=room,
+            expires_at=time.time() + PAIR_TTL_S,
+            server_ws=ws,
+            client_ws=None,
+            used=False,
+        )
+        hub.pair_session = session
+        if prev is not None:
+            for old_ws in (prev.client_ws, prev.server_ws):
+                if old_ws is not None and old_ws is not ws:
+                    try:
+                        await old_ws.close(code=4000)
+                    except Exception:
+                        pass
+        try:
+            while True:
+                raw = await ws.receive_text()
+                if time.time() >= session.expires_at:
+                    await ws.close(code=1000)
+                    break
+                if len(raw.encode("utf-8")) > MAX_PAIR_MSG_BYTES:
+                    continue
+                target = session.client_ws
+                if target is not None:
+                    try:
+                        await target.send_text(raw)
+                    except Exception:
+                        pass
+        except (WebSocketDisconnect, KeyError):
+            pass
+        finally:
+            if session.client_ws is not None:
+                try:
+                    await session.client_ws.close(code=1000)
+                except Exception:
+                    pass
+                session.client_ws = None
+            if hub.pair_session is session:
+                hub.pair_session = None
+        return
+
+    # role == "client"
+    session = hub.pair_session
+    now = time.time()
+    if (
+        session is None
+        or session.room != room
+        or session.used
+        or now >= session.expires_at
+        or session.server_ws is None
+        or session.client_ws is not None
+    ):
+        await ws.close(code=4410, reason="pair_unavailable")
+        return
+
+    session.used = True
+    session.client_ws = ws
+    await ws.accept()
+    try:
+        while True:
+            raw = await ws.receive_text()
+            if time.time() >= session.expires_at:
+                await ws.close(code=1000)
+                break
+            if len(raw.encode("utf-8")) > MAX_PAIR_MSG_BYTES:
+                continue
+            try:
+                await session.server_ws.send_text(raw)
+            except Exception:
+                break
+    except (WebSocketDisconnect, KeyError):
+        pass
+    finally:
+        if session.client_ws is ws:
+            session.client_ws = None
 
 
 if __name__ == "__main__":
     import uvicorn
 
-    bind_host = os.getenv("HOST", "127.0.0.1")
+    bind_host = os.getenv("BRIDGE_HOST") or os.getenv("HOST", "127.0.0.1")
+    bind_port = int(os.getenv("BRIDGE_PORT") or os.getenv("PORT", "8080"))
     enforce_non_loopback_secrets(bind_host)
-    uvicorn.run("relay:app", host=bind_host, port=int(os.getenv("PORT", "8080")), reload=False)
+    uvicorn.run(
+        "relay:app",
+        host=bind_host,
+        port=bind_port,
+        reload=False,
+        ws_max_size=MAX_WS_MSG_BYTES,
+    )

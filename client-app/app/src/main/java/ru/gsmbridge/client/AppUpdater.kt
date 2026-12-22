@@ -42,6 +42,7 @@ object AppUpdater {
     const val NOTIF_UPDATE_AVAILABLE = 2007
     const val MAX_SERVER_APK_BYTES = SharedHelpers.MAX_SERVER_APK_BYTES
     val checkInFlight = AtomicBoolean(false)
+    @Volatile var latestRelease: ReleaseInfo? = null
 
     fun isP2pOtaReady(prefs: ClientPrefs): Boolean =
         prefs.connectionMode == "p2p" && ClientLogic.buildBridgeUpdateUrl(prefs.redmiAddr) != null && prefs.token.isNotBlank()

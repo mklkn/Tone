@@ -59,6 +59,10 @@ class ClientPrefs(context: Context) {
         get() = prefs.getString("vps_token", "")?.trim() ?: ""
         set(v) = prefs.edit().putString("vps_token", v.trim()).apply()
 
+    var vpsE2eKey: String
+        get() = prefs.getString("vps_e2e_key", "")?.trim() ?: ""
+        set(v) = prefs.edit().putString("vps_e2e_key", v.trim()).apply()
+
     var defaultSimSlot: Int
         get() = ClientLogic.normalizeSimSlot(prefs.getInt("default_sim_slot", 0))
         set(v) = prefs.edit().putInt("default_sim_slot", ClientLogic.normalizeSimSlot(v)).apply()
@@ -78,6 +82,10 @@ class ClientPrefs(context: Context) {
     var routingMode: String
         get() = prefs.getString("routing_mode", "pc_only_silent") ?: "pc_only_silent"
         set(v) = prefs.edit().putString("routing_mode", v).apply()
+
+    var serverChargeLimitEnabled: Boolean
+        get() = prefs.getBoolean("server_charge_limit_enabled", true)
+        set(v) = prefs.edit().putBoolean("server_charge_limit_enabled", v).apply()
 
     var clientEnabled: Boolean
         get() = prefs.getBoolean("client_enabled", true)
@@ -130,6 +138,7 @@ class ClientPrefs(context: Context) {
     fun isConfigured(): Boolean = when (connectionMode) {
         "mqtt" -> mqttToken.isNotBlank()
         "cf" -> cfWorkerUrl.isNotBlank() && cfClientToken.isNotBlank() && cfE2eKey.isNotBlank()
+        "vps" -> vpsUrl.isNotBlank() && vpsToken.isNotBlank() && vpsE2eKey.isNotBlank()
         else -> activeAddr().isNotBlank() && activeToken().isNotBlank()
     }
 

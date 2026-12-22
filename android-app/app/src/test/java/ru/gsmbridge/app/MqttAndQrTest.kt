@@ -17,7 +17,11 @@ import org.junit.Test
 import ru.gsmbridge.shared.MqttCodec
 import ru.gsmbridge.shared.MqttE2eCodec
 import ru.gsmbridge.shared.ReplayGuard
+import ru.gsmbridge.shared.SharedHelpers
+import java.io.BufferedReader
+import java.io.InputStreamReader
 import java.net.ServerSocket
+import java.net.Socket
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -110,9 +114,13 @@ class MqttAndQrTest {
         store.create("exp-pk", "p2p", now)
         assertFalse(store.redeem("exp-pk", "p2p", now + PairQr.QR_TTL_MS + 1))
 
-        val (vpsJson, _) = PairQr.buildJson("vps", "", "https://vps.example", "SECRET_PHONE_TOKEN", "", nowMs = now)
-        assertFalse(vpsJson.contains("SECRET_PHONE_TOKEN"))
-        assertEquals("https://vps.example", PairQr.parseJson(vpsJson, now).getOrThrow().addr)
+        val (vpsJson, _) = PairQr.buildJson("vps", "", "https://vps.example/", "vps-pk-1", "", nowMs = now)
+        assertFalse(vpsJson.contains("PERM_TOKEN"))
+        val vpsParsed = PairQr.parseJson(vpsJson, now).getOrThrow()
+        assertEquals("vps", vpsParsed.mode)
+        assertEquals("https://vps.example", vpsParsed.addr)
+        assertEquals("vps-pk-1", vpsParsed.pairKey)
+        assertTrue(PairQr.parseJson("""{"v":2,"m":"vps","a":"https://vps.example","exp":${now + 60_000}}""", now).isFailure)
 
         val (cfJson, _) = PairQr.buildJson("cf", "", "", "cf-pk-1", "", "https://relay.example.workers.dev/", now)
         assertFalse(cfJson.contains("PERM_TOKEN"))
@@ -200,10 +208,65 @@ class MqttAndQrTest {
     }
 
     @Test
-    fun bridgeInCallService_resetHalMutesClearsBothDownlinkAndUplink() {
-        val sent = mutableListOf<String>()
-        BridgeInCallService.resetHalMutesWith { sent.add(it) }
-        assertEquals(listOf("Set_SpeechCall_DL_Mute=0", "Set_SpeechCall_UL_Mute=0"), sent)
+    fun sharedHelpers_urlNormalizationAndTailscaleInterfaceCheck() {
+        assertEquals(
+            "wss://relay.example.com/ws/bridge/phone",
+            SharedHelpers.buildRelayWsUrl("HTTPS://relay.example.com/ws/bridge/web/", "/ws/bridge/phone")
+        )
+        assertEquals(
+            "ws://127.0.0.1:8080/ws/bridge/pair?room=r&role=server",
+            SharedHelpers.buildRelayWsUrl("HTTP://127.0.0.1:8080/ws/pair", "/ws/bridge/pair?room=r&role=server")
+        )
+        assertEquals(
+            "wss://relay.example.com/ws/bridge/phone",
+            SharedHelpers.buildRelayWsUrl("relay.example.com/ws/bridge/phone", "/ws/bridge/phone")
+        )
+        assertEquals("wss://broker.example.com:8084/mqtt", SharedHelpers.normalizeMqttBrokerUrl("broker.example.com:8084/mqtt"))
+        assertEquals("wss://broker.example.com/mqtt", SharedHelpers.normalizeMqttBrokerUrl("HTTPS://broker.example.com/mqtt"))
+        assertEquals("ws://127.0.0.1:8083/mqtt", SharedHelpers.normalizeMqttBrokerUrl("http://127.0.0.1:8083/mqtt"))
+
+        assertTrue(SharedHelpers.isTailscaleInterfaceName("tun0"))
+        assertTrue(SharedHelpers.isTailscaleInterfaceName("tailscale0"))
+        assertFalse(SharedHelpers.isTailscaleInterfaceName("rmnet_data0"))
+        assertFalse(SharedHelpers.isTailscaleInterfaceName("ccmni0"))
+        assertFalse(SharedHelpers.isTailscaleInterfaceName("wlan0"))
+        assertFalse(SharedHelpers.isTailscaleInterfaceName(null))
+    }
+
+    @Test
+    fun bridgeUpdateServer_loopbackRejectsUnauthorizedAndBadPath() {
+        val port = ServerSocket(0).use { it.localPort }
+        val srv = BridgeUpdateServer(
+            context = null,
+            port = port,
+            expectedToken = "secret-ota-token",
+            onLog = {}
+        )
+        srv.start()
+        try {
+            // Wait briefly for server socket bind
+            Thread.sleep(150)
+
+            fun sendRaw(req: String): String {
+                Socket("127.0.0.1", port).use { s ->
+                    s.soTimeout = 3_000
+                    s.getOutputStream().apply {
+                        write(req.toByteArray(Charsets.US_ASCII))
+                        flush()
+                    }
+                    val reader = BufferedReader(InputStreamReader(s.getInputStream(), Charsets.UTF_8))
+                    return reader.readLine().orEmpty()
+                }
+            }
+
+            val badPathLine = sendRaw("GET /wrong HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+            assertTrue("Expected 404, got: $badPathLine", badPathLine.contains("404"))
+
+            val unauthLine = sendRaw("POST /update HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer wrong\r\nContent-Length: 0\r\n\r\n")
+            assertTrue("Expected 401, got: $unauthLine", unauthLine.contains("401"))
+        } finally {
+            srv.stop()
+        }
     }
 
     @Test

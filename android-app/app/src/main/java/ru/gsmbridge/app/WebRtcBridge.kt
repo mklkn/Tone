@@ -80,6 +80,7 @@ class WebRtcBridge(
                         return
                     }
                     val ok = routeWebRtcTrackToTelephony(createdAdm, telephonyOut)
+                    BridgeInCallService.instance?.reapplySilentAudioIfActive()
                     onLog("WebRTC TX routed to TELEPHONY_TX: $ok")
                 }
 
@@ -123,6 +124,9 @@ class WebRtcBridge(
         }
     }
 
+    fun hasActivePeerFor(callId: String): Boolean = synchronized(this) { activeCallId == callId && pc != null }
+
+    @Synchronized
     fun handleOffer(callId: String, sdp: String, iceServers: List<PeerConnection.IceServer>) {
         close()
         activeCallId = callId
@@ -197,13 +201,7 @@ class WebRtcBridge(
         }, SessionDescription(SessionDescription.Type.OFFER, sdp))
     }
 
-    fun handleAnswer(sdp: String) {
-        val conn = pc ?: return
-        conn.setRemoteDescription(simpleSdpObserver("setRemoteAnswer") {
-            flushPendingIce(conn)
-        }, SessionDescription(SessionDescription.Type.ANSWER, sdp))
-    }
-
+    @Synchronized
     fun addIceCandidate(candidate: String, sdpMid: String?, mLineIndex: Int) {
         val ice = IceCandidate(sdpMid, mLineIndex, candidate)
         val conn = pc
@@ -224,10 +222,12 @@ class WebRtcBridge(
         for (ice in queued) conn.addIceCandidate(ice)
     }
 
+    @Synchronized
     fun setMuted(muted: Boolean) {
         adm?.setSpeakerMute(muted) // mutes remote client mic -> GSM TX uplink
     }
 
+    @Synchronized
     fun close() {
         activeCallId = null
         synchronized(iceLock) {
@@ -245,6 +245,7 @@ class WebRtcBridge(
         audioSource = null
     }
 
+    @Synchronized
     fun release() {
         close()
         runCatching { adm?.release() }

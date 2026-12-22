@@ -24,4 +24,8 @@
     <color name="danger_text">#B91C1C</color>
     <color name="danger_bg">#FEE2E2</color>
     <color name="on_danger">#FFFFFF</color>
+    <color name="nav_capsule_bg">#E5EAF1</color>
+    <color name="nav_capsule_border">#24182031</color>
+    <color name="nav_pill_bg">#FFFFFF</color>
+    <color name="nav_pill_border">#16182031</color>
 </resources>

@@ -11,7 +11,7 @@ bindings = [
 tag = "v1"
 new_sqlite_classes = ["ToneRelayDO"]
 
-# Optional custom domain if *.workers.dev is filtered in your network:
+# Optional custom domain for your Cloudflare Worker:
 # routes = [
 #   { pattern = "relay.example.com/*", zone_name = "example.com" }
 # ]

@@ -16,7 +16,7 @@
     <string name="audio_missing_perms">! Нет прав Magisk — нажмите для настройки</string>
     <string name="mode_row_fmt">Режим: %1$s</string>
     <string name="btn_change">Сменить</string>
-    <string name="tailscale_hint">Tailscale не подключён. Включите VPN, чтобы получить приватный P2P-адрес.</string>
+    <string name="tailscale_hint">Tailscale не подключён. Включите его, чтобы получить приватный P2P-адрес.</string>
     <string name="btn_open_tailscale">Открыть Tailscale</string>
     <string name="toast_tailscale_not_installed">Приложение Tailscale не установлено</string>
     <string name="btn_start">Запустить сервер</string>
@@ -36,9 +36,10 @@
     <string name="mode_vps">Свой VPS</string>
     <string name="mode_hint_p2p">Самый стабильный прямой канал WireGuard и локальный OTA (порт 8766).</string>
     <string name="mode_hint_cf">Личный бесплатный E2E-релей из браузера телефона (без ПК).</string>
-    <string name="mode_hint_mqtt">Быстрый старт без аккаунтов через публичные WSS-брокеры.</string>
-    <string name="mode_hint_vps">Подключение через ваш собственный headless FastAPI WSS-релей.</string>
+    <string name="mode_hint_mqtt">Быстрый старт через WSS-брокеры. Публичные EMQX/HiveMQ — тестовые песочницы без SLA; они видят IP и метаданные подключения.</string>
+    <string name="mode_hint_vps">Подключение через ваш собственный headless FastAPI WSS+E2E-релей.</string>
     <string name="hint_vps_url">VPS URL (https://example.com)</string>
+    <string name="hint_vps_phone_token">Токен телефона VPS (PHONE_TOKEN)</string>
     <string name="hint_cf_worker_url">Cloudflare Worker URL (https://…)</string>
     <string name="hint_cf_phone_token">Секрет Worker (PHONE_TOKEN)</string>
     <string name="btn_cf_gen_token">Сгенерировать секрет</string>
@@ -89,7 +90,7 @@
     <string name="btn_refresh_qr">Обновить QR</string>
     <string name="btn_rotate_key">Сменить ключ</string>
     <string name="cf_help_title">Настройка Cloudflare (без ПК)</string>
-    <string name="cf_help_msg">1. Нажмите «Сгенерировать секрет» — PHONE_TOKEN скопируется в буфер.\n\n2. В браузере телефона откройте кнопку «Deploy to Cloudflare» из README репозитория и войдите в бесплатный аккаунт Cloudflare.\n\n3. В Worker → Settings → Variables and Secrets добавьте Secret:\n• PHONE_TOKEN = вставить скопированный секрет.\n• (Опц., для 4G) Realtime → TURN Server → Create TURN key → добавьте TURN_KEY_ID и TURN_KEY_API_TOKEN.\n• CLIENT_TOKEN не нужен — Worker создаст его сам.\n\n4. Проверьте в браузере (без VPN): https://&lt;ваш-worker&gt;/healthz\n\n5. Вставьте URL Worker сюда → «Сохранить и применить» → «Запустить сервер» → «Показать QR-код» → отсканируйте в Tone Client.</string>
+    <string name="cf_help_msg">1. Нажмите «Сгенерировать секрет» — PHONE_TOKEN скопируется в буфер.\n\n2. В браузере телефона откройте кнопку «Deploy to Cloudflare» из README репозитория и войдите в бесплатный аккаунт Cloudflare.\n\n3. В Worker → Settings → Variables and Secrets добавьте Secret:\n• PHONE_TOKEN = вставить скопированный секрет.\n• (Опц., для 4G) Realtime → TURN Server → Create TURN key → добавьте TURN_KEY_ID и TURN_KEY_API_TOKEN.\n• CLIENT_TOKEN не нужен — Worker создаст его сам.\n\n4. Проверьте прямое подключение в браузере: https://&lt;ваш-worker&gt;/healthz\n\n5. Вставьте URL Worker сюда → «Сохранить и применить» → «Запустить сервер» → «Показать QR-код» → отсканируйте в Tone Client.</string>
     <string name="toast_cf_token_copied">PHONE_TOKEN создан и скопирован — вставьте его в Cloudflare</string>
     <string name="toast_tailscale_missing">Tailscale IP не найден — включите Tailscale</string>
     <string name="toast_copied">Скопировано!</string>
@@ -102,11 +103,13 @@
     <string name="pair_err_broker_changed">Брокер изменён — нажмите «Сохранить и применить» перед показом QR</string>
     <string name="pair_err_cf_changed">Настройки Worker изменены — нажмите «Сохранить и применить» перед показом QR</string>
     <string name="pair_err_cf_offline">Сначала дождитесь подключения к Cloudflare Worker</string>
+    <string name="pair_err_vps_changed">Настройки VPS изменены — нажмите «Сохранить и применить» перед показом QR</string>
+    <string name="pair_err_vps_offline">Сначала дождитесь подключения к VPS-релею</string>
     <string name="pair_err_key_changed">Ключ изменён — нажмите «Сохранить и применить» перед показом QR</string>
     <string name="pair_dialog_title">Привязка Tone Client</string>
     <string name="pair_note_mqtt">Одноразовый QR (MQTT + E2E).\nПостоянного ключа в QR нет — после 1-го скана код сгорает.</string>
     <string name="pair_note_cf">Одноразовый QR (Cloudflare E2E + TURN).\nПостоянного ключа в QR нет — после 1-го скана код сгорает.</string>
-    <string name="pair_note_vps">Режим: VPS (передаётся только URL).\nТокен клиента введите вручную на Tone Client.</string>
+    <string name="pair_note_vps">Одноразовый QR (VPS E2E).\nПостоянного ключа в QR нет — после 1-го скана код сгорает.</string>
     <string name="pair_note_p2p">Одноразовый QR (P2P Tailscale, %1$s).\nПостоянного ключа в QR нет — после 1-го скана код сгорает.</string>
     <string name="pair_timer_left">Одноразовый QR действителен %1$d:%2$02d</string>
     <string name="pair_timer_expired">Срок действия QR истёк — нажмите «Обновить QR»</string>
@@ -136,4 +139,8 @@
     <string name="setup_privapp_done">Magisk priv-app (RX/TX аудио) — активно</string>
     <string name="setup_tip">Подсказка: в списке недавних приложений потяните карточку Tone Server вниз и нажмите замок, чтобы система не закрыла его при очистке памяти.</string>
     <string name="setup_done">Готово — перейти к серверу</string>
+
+    <!-- About & Licenses -->
+    <string name="author_credit">Разработчик: mklkn</string>
+    <string name="btn_licenses">Лицензии и правила</string>
 </resources>

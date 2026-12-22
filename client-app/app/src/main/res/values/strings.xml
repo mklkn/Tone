@@ -12,7 +12,6 @@
     <string name="nav_calls">Calls</string>
     <string name="nav_sms">SMS</string>
     <string name="nav_contacts">Contacts</string>
-    <string name="nav_history">History</string>
     <string name="nav_settings">Settings</string>
 
     <!-- Header & status -->
@@ -88,8 +87,6 @@
     <string name="history_action_delete">Delete record</string>
 
     <!-- USSD -->
-    <string name="ussd_loading">Loading…</string>
-    <string name="ussd_empty">No history yet</string>
     <string name="ussd_run">Run</string>
     <string name="ussd_sent">Sent: %1$s</string>
 
@@ -102,6 +99,7 @@
     <string name="mode_vps">VPS</string>
     <string name="settings_conn_hint">Saved once, reconnects automatically</string>
     <string name="hint_mqtt_broker">WSS broker (empty = EMQX + HiveMQ fallback)</string>
+    <string name="hint_mqtt_public_warn">Public brokers (EMQX/HiveMQ) are used when empty. Traffic is E2E-encrypted, but a private broker is recommended for long-term use.</string>
     <string name="hint_turn_url">TURN (opt., for strict 4G): turn:host:3478</string>
     <string name="hint_turn_user">TURN user</string>
     <string name="hint_turn_pass">TURN password</string>
@@ -111,10 +109,10 @@
     <string name="err_enter_token">Enter token</string>
     <string name="err_enter_qr_key">Scan QR or enter key</string>
     <string name="toast_cf_scan_qr">For Cloudflare, scan the QR code from Tone Server</string>
+    <string name="toast_vps_scan_qr">For VPS, scan the QR code from Tone Server</string>
     <string name="toast_saved_connecting">Saved, connecting…</string>
     <string name="toast_camera_perm">Camera permission is required to scan QR</string>
     <string name="qr_prompt">Point camera at Tone Server QR code</string>
-    <string name="toast_vps_qr_saved">VPS address saved — enter client token</string>
     <string name="toast_qr_exchanging">Exchanging one-time QR (%1$s)…</string>
     <string name="toast_qr_paired">✓ Paired! One-time QR expired.</string>
     <string name="toast_qr_error">QR exchange error</string>
@@ -177,9 +175,17 @@
     <string name="cd_theme_dark">Dark theme</string>
     <string name="cd_theme_auto">System theme</string>
     <string name="cd_theme_light">Light theme</string>
+    <string name="settings_server_power">Server power</string>
+    <string name="sw_server_charge_limit">Limit server charging to 80% (root)</string>
+    <string name="ussd_result_title">USSD response</string>
+    <string name="ussd_empty_response">Empty response</string>
+    <string name="ussd_fail_hint_neg1">The modem/carrier rejected this USSD request (-1).\n\nCommon causes:\n• Wrong SIM selected or SIM in roaming\n• Carrier requires an interactive USSD menu (not supported by Android USSD API)\n• VoLTE / LTE IMS USSD rejected by carrier</string>
+    <string name="ussd_fail_hint_neg2">Cellular telephony service is currently unavailable (-2). Check signal on the selected SIM.</string>
+    <string name="cd_open_dialpad">Open dialpad</string>
     <string name="settings_log">Connection log</string>
     <string name="author_credit">Developer: mklkn</string>
     <string name="btn_support_author">Support the author</string>
+    <string name="btn_licenses">Licenses &amp; terms</string>
     <string name="donation_title">Support the author</string>
     <string name="donation_cd_copy">Copy %1$s</string>
     <string name="donation_copied">%1$s: copied</string>

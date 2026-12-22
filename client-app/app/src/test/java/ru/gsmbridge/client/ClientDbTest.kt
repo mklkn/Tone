@@ -328,4 +328,116 @@ class ClientDbTest {
             otherDb.close()
         }
     }
+
+    @Test
+    fun lookupContact_usesCacheAcrossLocalOverridesAndDeletes() {
+        db = ClientDb(ctx)
+        assertEquals(null, db.lookupContact("+79998887766"))
+
+        db.replaceContacts(
+            JSONArray().put(
+                JSONObject()
+                    .put("contact_id", "remote-7")
+                    .put("phone_norm", "+79998887766")
+                    .put("phone_display", "+7 999 888-77-66")
+                    .put("display_name", "Удалённый")
+            )
+        )
+        val remoteHit = db.lookupContact("8 (999) 888-77-66")
+        assertEquals("remote-7", remoteHit?.getString("contact_id"))
+        assertEquals("Удалённый", remoteHit?.getString("display_name"))
+        assertEquals("+7 999 888-77-66", remoteHit?.getString("phone_display"))
+
+        db.addLocalContact("Локальный", "+79998887766")
+        val localHit = db.lookupContact("+79998887766")
+        assertTrue(localHit?.getString("contact_id")?.startsWith("local:") == true)
+        assertEquals("Локальный", localHit?.getString("display_name"))
+
+        // Deleting local override restores remote entry in cache
+        db.deleteContact(localHit!!.getString("contact_id"))
+        val restored = db.lookupContact("+79998887766")
+        assertEquals("remote-7", restored?.getString("contact_id"))
+        assertEquals("Удалённый", restored?.getString("display_name"))
+
+        // Deleting remote leaves cache returning null
+        db.deleteContact("remote-7")
+        assertEquals(null, db.lookupContact("+79998887766"))
+    }
+
+    @Test
+    fun smsNormalization_and_listSmsThreads_mergeFormattedNumbersAndCountUnread() {
+        db = ClientDb(ctx)
+        val t0 = 1_766_000_000_000L
+        // Two messages for the same phone number with different formatting
+        db.upsertSms(
+            JSONObject()
+                .put("external_id", "m:1")
+                .put("direction", "incoming")
+                .put("sim_slot", 0)
+                .put("address", "+7 (999) 111-22-33")
+                .put("body", "Привет")
+                .put("status", "received")
+                .put("ts", t0),
+            isRead = 0
+        )
+        db.upsertSms(
+            JSONObject()
+                .put("external_id", "m:2")
+                .put("direction", "incoming")
+                .put("sim_slot", 0)
+                .put("address", "+79991112233")
+                .put("body", "Как дела?")
+                .put("status", "received")
+                .put("ts", t0 + 5_000L),
+            isRead = 0
+        )
+        // Alphanumeric sender must stay untouched
+        db.upsertSms(
+            JSONObject()
+                .put("external_id", "m:3")
+                .put("direction", "incoming")
+                .put("sim_slot", 0)
+                .put("address", " T-Bank ")
+                .put("body", "Код 1234")
+                .put("status", "received")
+                .put("ts", t0 + 10_000L),
+            isRead = 1
+        )
+
+        val threads = db.listSmsThreads(0)
+        assertEquals(2, threads.size)
+        // Newest thread first: T-Bank (0 unread), then +79991112233 (2 unread, latest body "Как дела?")
+        assertEquals("T-Bank", threads[0].getString("address"))
+        assertEquals(0, threads[0].getInt("unread_count"))
+        assertEquals("+79991112233", threads[1].getString("address"))
+        assertEquals("Как дела?", threads[1].getString("last_body"))
+        assertEquals(2, threads[1].getInt("unread_count"))
+
+        // Querying, marking read, and deleting with formatted address all hit the normalized thread
+        assertEquals(2, db.listSmsThread(0, "+7 (999) 111-22-33").size)
+        db.markThreadRead(0, "+7 (999) 111-22-33")
+        assertEquals(0, db.countUnreadSms(0))
+        db.deleteSmsThread(0, "+7 (999) 111-22-33")
+        assertEquals(0, db.listSmsThread(0, "+79991112233").size)
+        assertEquals(1, db.listSmsThreads(0).size)
+    }
+
+    @Test
+    fun replaceContacts_dropsLocalPlaceholderByTenDigitTailAndName() {
+        db = ClientDb(ctx)
+        db.addLocalContact("Мария", "+7 (999) 777-88-99")
+        db.replaceContacts(
+            JSONArray().put(
+                JSONObject()
+                    .put("contact_id", "remote-99")
+                    .put("phone_norm", "89997778899")
+                    .put("phone_display", "8 999 777-88-99")
+                    .put("display_name", "Мария")
+            ),
+            isPartial = true
+        )
+        val rows = db.searchContacts("Мария")
+        assertEquals(1, rows.size)
+        assertEquals("remote-99", rows[0].getString("contact_id"))
+    }
 }

@@ -1,17 +1,25 @@
-"""Smoke test for headless Tone Relay."""
+"""Smoke tests for headless E2E Tone VPS Relay."""
+
+import base64
+import hashlib
+import hmac
+import json
+import os
 
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
+os.environ.setdefault("TONE_ALLOW_DEV_TOKENS", "1")
 import relay
 
 
 def main() -> None:
     with TestClient(relay.app) as c:
+        # 1. /healthz does not leak phone_online or client count
         h = c.get("/healthz").json()
-        assert h == {"ok": True, "phone_online": False, "clients": 0}, h
+        assert h == {"ok": True, "mode": "vps-e2e-relay"}, h
 
-        # Reject invalid tokens
+        # 2. Reject invalid tokens
         for path, hdr in [
             ("/ws/bridge/phone", {"Authorization": "Bearer wrong"}),
             ("/ws/bridge/web", {"X-Web-Token": "wrong"}),
@@ -21,7 +29,7 @@ def main() -> None:
                     ws.receive_text()
                 raise AssertionError(f"Should reject {path}")
             except WebSocketDisconnect as e:
-                assert e.code == 4401
+                assert e.code == 4401, e.code
 
         # Reject query-param token
         try:
@@ -29,62 +37,166 @@ def main() -> None:
                 ws.receive_text()
             raise AssertionError("Should reject query token")
         except WebSocketDisconnect as e:
-            assert e.code == 4401
+            assert e.code == 4401, e.code
 
         ph = {"Authorization": f"Bearer {relay.PHONE_TOKEN_PLAIN}"}
         wh = {"X-Web-Token": relay.WEB_TOKEN}
 
-        # Client offline feedback when phone is absent
-        with c.websocket_connect("/ws/bridge/web", headers=wh) as ww:
-            w0 = ww.receive_json()
-            assert w0["type"] == "phone.welcome" and w0["payload"]["phone_online"] is False
-            assert w0["payload"]["ice_servers"]
-            ww.send_text("{not json")
-            ww.send_json({"type": "sms.send", "payload": {"external_id": "s1", "sim_slot": 0, "address": "900", "body": "hi"}})
-            assert ww.receive_json()["payload"]["error_text"] == "phone_offline"
-            ww.send_json({"type": "call.dial", "payload": {"call_id": "d1", "sim_slot": 0, "remote_number": "+7999"}})
-            dial_fail = ww.receive_json()
-            assert dial_fail["type"] == "call.state" and dial_fail["payload"]["state"] == "failed"
-            ww.send_json({"type": "ping", "payload": {}})
-            assert ww.receive_json()["type"] == "pong"
-
-        # Bidirectional relay phone <-> client
+        # 3. Main E2E room: welcome, client_token visibility, blind forwarding to 2 clients, ICE request
         with c.websocket_connect("/ws/bridge/phone", headers=ph) as pw:
             p0 = pw.receive_json()
-            assert p0["type"] == "phone.welcome" and p0["payload"]["ice_servers"]
-            with c.websocket_connect("/ws/bridge/web", headers=wh) as ww:
-                w0 = ww.receive_json()
-                assert w0["payload"]["phone_online"] is True
-                pres = pw.receive_json()
-                assert pres["type"] == "pc.presence" and pres["payload"]["online"] is True
+            assert p0["type"] == "relay.welcome", p0
+            assert p0["payload"]["phone_online"] is True
+            assert p0["payload"]["pc_online"] is False
+            assert p0["payload"]["client_count"] == 0
+            assert p0["payload"]["client_token"] == relay.WEB_TOKEN
+            assert p0["payload"]["ice_servers"]
 
-                ww.send_json({"type": "sync.request", "payload": {}})
-                assert pw.receive_json()["type"] == "sync.request"
+            with c.websocket_connect("/ws/bridge/web", headers=wh) as w1:
+                w1_welcome = w1.receive_json()
+                assert w1_welcome["type"] == "relay.welcome"
+                assert w1_welcome["payload"]["phone_online"] is True
+                assert "client_token" not in w1_welcome["payload"]
+                assert w1_welcome["payload"]["ice_servers"]
 
-                pw.send_json({"type": "call.incoming", "payload": {"call_id": "c1", "sim_slot": 0, "remote_number": "+7999"}})
-                assert ww.receive_json()["payload"]["call_id"] == "c1"
+                pres1 = pw.receive_json()
+                assert pres1 == {"type": "relay.presence", "payload": {"online": True, "count": 1}}, pres1
 
-                ww.send_json({"type": "call.mute_phone_mic", "payload": {"call_id": "c1", "muted": True}})
-                m = pw.receive_json()
-                assert m["type"] == "call.mute_phone_mic" and m["payload"]["muted"] is True
+                with c.websocket_connect("/ws/bridge/web", headers=wh) as w2:
+                    w2_welcome = w2.receive_json()
+                    assert w2_welcome["type"] == "relay.welcome"
+                    assert "client_token" not in w2_welcome["payload"]
 
-                # Large sync.contacts payload (>100 KiB) must not be dropped silently
-                big_contacts = [{"contact_id": f"c{i}", "display_name": "Контакт " * 10 + str(i), "phone_display": f"+7999000{i:04d}"} for i in range(600)]
-                pw.send_json({"type": "sync.contacts", "payload": {"items": big_contacts}})
-                got_contacts = ww.receive_json()
-                assert got_contacts["type"] == "sync.contacts" and len(got_contacts["payload"]["items"]) == 600
+                    pres2 = pw.receive_json()
+                    assert pres2 == {"type": "relay.presence", "payload": {"online": True, "count": 2}}, pres2
 
-        # Non-loopback bind with default or empty tokens must fail even outside __main__
-        for bad_hash in (relay.PHONE_TOKEN_SHA256, "", relay.hashlib.sha256(b"").hexdigest()):
-            orig_hash = relay.PHONE_TOKEN_SHA256
+                    # Blind ciphertext forwarding phone -> both clients
+                    opaque_s2c = "v1:BASE64_OPAQUE_CIPHERTEXT_S2C=="
+                    pw.send_text(opaque_s2c)
+                    assert w1.receive_text() == opaque_s2c
+                    assert w2.receive_text() == opaque_s2c
+
+                    # Blind ciphertext forwarding client -> phone
+                    opaque_c2s = "v1:BASE64_OPAQUE_CIPHERTEXT_C2S=="
+                    w1.send_text(opaque_c2s)
+                    assert pw.receive_text() == opaque_c2s
+
+                    # On-demand ICE refresh
+                    w1.send_text(json.dumps({"type": "relay.ice_request"}))
+                    ice_resp = w1.receive_json()
+                    assert ice_resp["type"] == "relay.ice" and ice_resp["payload"]["ice_servers"], ice_resp
+
+                    pw.send_text(json.dumps({"type": "relay.ice_request"}))
+                    p_ice_resp = pw.receive_json()
+                    assert p_ice_resp["type"] == "relay.ice" and p_ice_resp["payload"]["ice_servers"], p_ice_resp
+
+                # w2 disconnected -> phone notified with count=1
+                pres_after_w2 = pw.receive_json()
+                assert pres_after_w2 == {"type": "relay.presence", "payload": {"online": True, "count": 1}}
+
+            # w1 disconnected -> phone notified with online=False, count=0
+            pres_after_w1 = pw.receive_json()
+            assert pres_after_w1 == {"type": "relay.presence", "payload": {"online": False, "count": 0}}
+
+        # 4. One-time pairing at /ws/bridge/pair (and /ws/pair)
+        room = "0123456789abcdef0123456789abcdef"
+        wrong_room = "fedcba9876543210fedcba9876543210"
+
+        # Invalid room / role -> 4400
+        try:
+            with c.websocket_connect("/ws/bridge/pair?room=nothex&role=client") as ws:
+                ws.receive_text()
+            raise AssertionError("Should reject invalid room")
+        except WebSocketDisconnect as e:
+            assert e.code == 4400, e.code
+
+        # Unauthorized server -> 4401
+        try:
+            with c.websocket_connect(
+                f"/ws/bridge/pair?room={room}&role=server",
+                headers={"Authorization": "Bearer wrong"},
+            ) as ws:
+                ws.receive_text()
+            raise AssertionError("Should reject unauthorized pair server")
+        except WebSocketDisconnect as e:
+            assert e.code == 4401, e.code
+
+        # Unopened room -> 4410
+        try:
+            with c.websocket_connect(f"/ws/bridge/pair?room={room}&role=client") as ws:
+                ws.receive_text()
+            raise AssertionError("Should reject unopened pair room")
+        except WebSocketDisconnect as e:
+            assert e.code == 4410, e.code
+
+        with c.websocket_connect(f"/ws/bridge/pair?room={room}&role=server", headers=ph) as ps:
+            # Wrong room -> 4410
             try:
-                relay.PHONE_TOKEN_SHA256 = bad_hash
-                relay.enforce_non_loopback_secrets("0.0.0.0")
-                raise AssertionError(f"Should refuse 0.0.0.0 with hash={bad_hash!r}")
-            except SystemExit:
-                pass
-            finally:
-                relay.PHONE_TOKEN_SHA256 = orig_hash
+                with c.websocket_connect(f"/ws/bridge/pair?room={wrong_room}&role=client") as ws:
+                    ws.receive_text()
+                raise AssertionError("Should reject wrong pair room")
+            except WebSocketDisconnect as e:
+                assert e.code == 4410, e.code
+
+            # Valid client attaches and exchanges opaque pairing frames
+            with c.websocket_connect(f"/ws/pair?room={room}&role=client") as pc:
+                # Second client rejected with 4410
+                try:
+                    with c.websocket_connect(f"/ws/bridge/pair?room={room}&role=client") as ws2:
+                        ws2.receive_text()
+                    raise AssertionError("Should reject second pair client")
+                except WebSocketDisconnect as e:
+                    assert e.code == 4410, e.code
+
+                pc.send_text("ENC_PAIR_CLAIM")
+                assert ps.receive_text() == "ENC_PAIR_CLAIM"
+                ps.send_text("ENC_PAIR_GRANT")
+                assert pc.receive_text() == "ENC_PAIR_GRANT"
+
+        # 5. enforce_non_loopback_secrets rejects default, empty, placeholder, and non-64-hex hashes
+        prev_allow = os.environ.pop("TONE_ALLOW_DEV_TOKENS", None)
+        try:
+            for host in ("0.0.0.0", "127.0.0.1"):
+                for bad_hash in (
+                    relay.PHONE_TOKEN_SHA256,
+                    "",
+                    hashlib.sha256(b"").hexdigest(),
+                    "replace_with_64_char_sha256_hex",
+                    "not-a-sha256-raw-token",
+                    "g" * 64,
+                ):
+                    orig_hash = relay.PHONE_TOKEN_SHA256
+                    try:
+                        relay.PHONE_TOKEN_SHA256 = bad_hash
+                        relay.enforce_non_loopback_secrets(host)
+                        raise AssertionError(f"Should refuse {host} with hash={bad_hash!r}")
+                    except SystemExit:
+                        pass
+                    finally:
+                        relay.PHONE_TOKEN_SHA256 = orig_hash
+        finally:
+            if prev_allow is not None:
+                os.environ["TONE_ALLOW_DEV_TOKENS"] = prev_allow
+
+        # 6. generate_ice_servers HMAC format
+        orig_urls = relay.COTURN_URLS
+        orig_secret = relay.COTURN_SECRET
+        try:
+            relay.COTURN_URLS = ["stun:stun.example.com:3478", "turns:turn.example.com:5349"]
+            relay.COTURN_SECRET = "test-coturn-secret"
+            ice = relay.generate_ice_servers("client")
+            assert len(ice) == 2, ice
+            assert ice[0] == {"urls": ["stun:stun.example.com:3478"]}
+            turn = ice[1]
+            assert turn["urls"] == ["turns:turn.example.com:5349"]
+            assert turn["username"].endswith(":client")
+            expected_cred = base64.b64encode(
+                hmac.new(b"test-coturn-secret", turn["username"].encode(), hashlib.sha1).digest()
+            ).decode()
+            assert turn["credential"] == expected_cred
+        finally:
+            relay.COTURN_URLS = orig_urls
+            relay.COTURN_SECRET = orig_secret
 
     print("ALL TONE RELAY SMOKE TESTS PASSED!")
 

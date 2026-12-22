@@ -46,8 +46,8 @@ android {
         applicationId = "ru.gsmbridge.app"
         minSdk = 29
         targetSdk = 29
-        versionCode = 23
-        versionName = "1.0.3"
+        versionCode = 24
+        versionName = "1.0.4"
         ndk {
             abiFilters += listOf("arm64-v8a")
         }

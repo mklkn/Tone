@@ -39,11 +39,13 @@ class ClientWebRtc(
     private val onLog: (String) -> Unit,
     private val onRouteChanged: (AudioRoute) -> Unit = {}
 ) {
+    private val rtcLock = Any()
     private var factory: PeerConnectionFactory? = null
     private var adm: JavaAudioDeviceModule? = null
-    private var pc: PeerConnection? = null
+    @Volatile private var pc: PeerConnection? = null
     private var audioSource: AudioSource? = null
     private var localTrack: AudioTrack? = null
+    @Volatile private var isMuted = false
     private val handler = Handler(Looper.getMainLooper())
     private var statsRunnable: Runnable? = null
     private val iceLock = Any()
@@ -80,8 +82,7 @@ class ClientWebRtc(
     }
 
     fun startOffer(callId: String, iceServers: List<PeerConnection.IceServer>) {
-        close()
-        ensureFactory()
+        closeInternal(resetMute = false)
         val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         requestAudioFocus(am)
         am.mode = AudioManager.MODE_IN_COMMUNICATION
@@ -97,92 +98,101 @@ class ClientWebRtc(
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
             continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
         }
-        val conn = factory?.createPeerConnection(cfg, object : PeerConnection.Observer {
-            override fun onSignalingChange(s: PeerConnection.SignalingState?) {}
-            override fun onIceConnectionChange(s: PeerConnection.IceConnectionState?) {
-                onLog("ICE: $s")
-                onStats("ICE: $s | ${currentRoute.label}")
-            }
-            override fun onIceConnectionReceivingChange(b: Boolean) {}
-            override fun onIceGatheringChange(s: PeerConnection.IceGatheringState?) {}
-            override fun onIceCandidate(c: IceCandidate?) {
-                if (c == null) return
-                sendSignal("webrtc.ice", JSONObject().apply {
-                    put("call_id", callId)
-                    put("candidate", c.sdp)
-                    put("sdp_mid", c.sdpMid)
-                    put("sdp_m_line_index", c.sdpMLineIndex)
-                })
-            }
-            override fun onIceCandidatesRemoved(p0: Array<out IceCandidate>?) {}
-            override fun onAddStream(p0: MediaStream?) {}
-            override fun onRemoveStream(p0: MediaStream?) {}
-            override fun onDataChannel(p0: DataChannel?) {}
-            override fun onRenegotiationNeeded() {}
-            override fun onAddTrack(p0: RtpReceiver?, p1: Array<out MediaStream>?) {}
-            override fun onTrack(t: RtpTransceiver?) {
-                onLog("Remote audio track received (${t?.receiver?.track()?.kind()})")
-            }
-        }) ?: return
-        pc = conn
+        val started = synchronized(rtcLock) {
+            ensureFactory()
+            val f = factory ?: return@synchronized false
+            val conn = f.createPeerConnection(cfg, object : PeerConnection.Observer {
+                override fun onSignalingChange(s: PeerConnection.SignalingState?) {}
+                override fun onIceConnectionChange(s: PeerConnection.IceConnectionState?) {
+                    onLog("ICE: $s")
+                    onStats("ICE: $s | ${currentRoute.label}")
+                }
+                override fun onIceConnectionReceivingChange(b: Boolean) {}
+                override fun onIceGatheringChange(s: PeerConnection.IceGatheringState?) {}
+                override fun onIceCandidate(c: IceCandidate?) {
+                    if (c == null) return
+                    sendSignal("webrtc.ice", JSONObject().apply {
+                        put("call_id", callId)
+                        put("candidate", c.sdp)
+                        put("sdp_mid", c.sdpMid)
+                        put("sdp_m_line_index", c.sdpMLineIndex)
+                    })
+                }
+                override fun onIceCandidatesRemoved(p0: Array<out IceCandidate>?) {}
+                override fun onAddStream(p0: MediaStream?) {}
+                override fun onRemoveStream(p0: MediaStream?) {}
+                override fun onDataChannel(p0: DataChannel?) {}
+                override fun onRenegotiationNeeded() {}
+                override fun onAddTrack(p0: RtpReceiver?, p1: Array<out MediaStream>?) {}
+                override fun onTrack(t: RtpTransceiver?) {
+                    onLog("Remote audio track received (${t?.receiver?.track()?.kind()})")
+                }
+            }) ?: return@synchronized false
+            pc = conn
 
-        val src = factory!!.createAudioSource(MediaConstraints())
-        audioSource = src
-        val track = factory!!.createAudioTrack("client-mic", src)
-        localTrack = track
-        conn.addTrack(track, listOf("client-stream"))
+            val src = f.createAudioSource(MediaConstraints())
+            audioSource = src
+            val track = f.createAudioTrack("client-mic", src)
+            track.setEnabled(!isMuted)
+            localTrack = track
+            conn.addTrack(track, listOf("client-stream"))
 
-        val offerConstraints = MediaConstraints().apply {
-            mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"))
-            mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", "false"))
+            val offerConstraints = MediaConstraints().apply {
+                mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"))
+                mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", "false"))
+            }
+            conn.createOffer(object : SdpObserver {
+                override fun onCreateSuccess(desc: SessionDescription?) {
+                    if (desc == null || pc !== conn) return
+                    val patched = SessionDescription(desc.type, SharedHelpers.preferOpusFec(desc.description))
+                    conn.setLocalDescription(object : SdpObserver {
+                        override fun onCreateSuccess(p0: SessionDescription?) {}
+                        override fun onSetSuccess() {
+                            sendSignal("webrtc.offer", JSONObject().apply {
+                                put("call_id", callId)
+                                put("sdp", patched.description)
+                            })
+                        }
+                        override fun onCreateFailure(e: String?) = onLog("setLocal err: $e")
+                        override fun onSetFailure(e: String?) = onLog("setLocal err: $e")
+                    }, patched)
+                }
+                override fun onSetSuccess() {}
+                override fun onCreateFailure(e: String?) = onLog("createOffer err: $e")
+                override fun onSetFailure(e: String?) = onLog("offer set err: $e")
+            }, offerConstraints)
+            true
         }
-        conn.createOffer(object : SdpObserver {
-            override fun onCreateSuccess(desc: SessionDescription?) {
-                if (desc == null) return
-                val patched = SessionDescription(desc.type, SharedHelpers.preferOpusFec(desc.description))
-                conn.setLocalDescription(object : SdpObserver {
-                    override fun onCreateSuccess(p0: SessionDescription?) {}
-                    override fun onSetSuccess() {
-                        sendSignal("webrtc.offer", JSONObject().apply {
-                            put("call_id", callId)
-                            put("sdp", patched.description)
-                        })
-                    }
-                    override fun onCreateFailure(e: String?) = onLog("setLocal err: $e")
-                    override fun onSetFailure(e: String?) = onLog("setLocal err: $e")
-                }, patched)
-            }
-            override fun onSetSuccess() {}
-            override fun onCreateFailure(e: String?) = onLog("createOffer err: $e")
-            override fun onSetFailure(e: String?) = onLog("offer set err: $e")
-        }, offerConstraints)
-
-        startStatsLoop()
+        if (started) startStatsLoop()
     }
 
     fun handleAnswer(sdp: String) {
-        val conn = pc ?: return
-        conn.setRemoteDescription(object : SdpObserver {
-            override fun onCreateSuccess(p0: SessionDescription?) {}
-            override fun onSetSuccess() {
-                flushPendingIce(conn)
-                onLog("WebRTC connected (answer applied)")
-            }
-            override fun onCreateFailure(e: String?) {}
-            override fun onSetFailure(e: String?) = onLog("setRemoteAnswer err: $e")
-        }, SessionDescription(SessionDescription.Type.ANSWER, sdp))
+        synchronized(rtcLock) {
+            val conn = pc ?: return
+            conn.setRemoteDescription(object : SdpObserver {
+                override fun onCreateSuccess(p0: SessionDescription?) {}
+                override fun onSetSuccess() {
+                    if (pc === conn) flushPendingIce(conn)
+                    onLog("WebRTC connected (answer applied)")
+                }
+                override fun onCreateFailure(e: String?) {}
+                override fun onSetFailure(e: String?) = onLog("setRemoteAnswer err: $e")
+            }, SessionDescription(SessionDescription.Type.ANSWER, sdp))
+        }
     }
 
     fun addIceCandidate(candidate: String, sdpMid: String?, mLineIndex: Int) {
         val ice = IceCandidate(sdpMid, mLineIndex, candidate)
-        val conn = pc
-        if (conn == null || !remoteDescSet) {
-            synchronized(iceLock) {
-                if (pendingIce.size < 64) pendingIce.add(ice)
+        synchronized(rtcLock) {
+            val conn = pc
+            if (conn == null || !remoteDescSet) {
+                synchronized(iceLock) {
+                    if (pendingIce.size < 64) pendingIce.add(ice)
+                }
+                return
             }
-            return
+            conn.addIceCandidate(ice)
         }
-        conn.addIceCandidate(ice)
     }
 
     private fun flushPendingIce(conn: PeerConnection) {
@@ -194,7 +204,10 @@ class ClientWebRtc(
     }
 
     fun setMuted(muted: Boolean) {
-        localTrack?.setEnabled(!muted)
+        isMuted = muted
+        synchronized(rtcLock) {
+            localTrack?.setEnabled(!muted)
+        }
     }
 
     fun cycleAudioRoute(): AudioRoute {
@@ -373,25 +386,27 @@ class ClientWebRtc(
         stopStatsLoop()
         val r = object : Runnable {
             override fun run() {
-                val conn = pc ?: return
-                conn.getStats { report ->
-                    var rtt = "—"
-                    var jitter = "—"
-                    var loss = "—"
-                    for (stat in report.statsMap.values) {
-                        if (stat.type == "candidate-pair" && stat.members["state"] == "succeeded") {
-                            val v = stat.members["currentRoundTripTime"] as? Double
-                            if (v != null) rtt = "${(v * 1000).toInt()}ms"
+                synchronized(rtcLock) {
+                    val conn = pc ?: return
+                    conn.getStats { report ->
+                        var rtt = "—"
+                        var jitter = "—"
+                        var loss = "—"
+                        for (stat in report.statsMap.values) {
+                            if (stat.type == "candidate-pair" && stat.members["state"] == "succeeded") {
+                                val v = stat.members["currentRoundTripTime"] as? Double
+                                if (v != null) rtt = "${(v * 1000).toInt()}ms"
+                            }
+                            if (stat.type == "inbound-rtp" && stat.members["kind"] == "audio") {
+                                val j = stat.members["jitter"] as? Double
+                                if (j != null) jitter = "${(j * 1000).toInt()}ms"
+                                val recv = (stat.members["packetsReceived"] as? Number)?.toLong() ?: 0L
+                                val lost = (stat.members["packetsLost"] as? Number)?.toLong() ?: 0L
+                                if (recv > 0) loss = "${"%.1f".format(lost * 100.0 / (recv + lost))}%"
+                            }
                         }
-                        if (stat.type == "inbound-rtp" && stat.members["kind"] == "audio") {
-                            val j = stat.members["jitter"] as? Double
-                            if (j != null) jitter = "${(j * 1000).toInt()}ms"
-                            val recv = (stat.members["packetsReceived"] as? Number)?.toLong() ?: 0L
-                            val lost = (stat.members["packetsLost"] as? Number)?.toLong() ?: 0L
-                            if (recv > 0) loss = "${"%.1f".format(lost * 100.0 / (recv + lost))}%"
-                        }
+                        onStats("RTT: $rtt | Loss: $loss | Jitter: $jitter | ${currentRoute.label}")
                     }
-                    onStats("RTT: $rtt | Loss: $loss | Jitter: $jitter | ${currentRoute.label}")
                 }
                 handler.postDelayed(this, 2000)
             }
@@ -405,19 +420,24 @@ class ClientWebRtc(
         statsRunnable = null
     }
 
-    fun close() {
+    fun close() = closeInternal(resetMute = true)
+
+    private fun closeInternal(resetMute: Boolean) {
         stopStatsLoop()
+        if (resetMute) isMuted = false
         synchronized(iceLock) {
             remoteDescSet = false
             pendingIce.clear()
         }
         updateProximityLock(false)
-        runCatching { pc?.close(); pc?.dispose() }
-        pc = null
-        runCatching { localTrack?.dispose() }
-        localTrack = null
-        runCatching { audioSource?.dispose() }
-        audioSource = null
+        synchronized(rtcLock) {
+            val oldPc = pc; pc = null
+            val oldTrack = localTrack; localTrack = null
+            val oldSource = audioSource; audioSource = null
+            runCatching { oldPc?.close(); oldPc?.dispose() }
+            runCatching { oldTrack?.dispose() }
+            runCatching { oldSource?.dispose() }
+        }
         currentDeviceName = null
         isBluetoothActive = false
         runCatching {
@@ -437,9 +457,11 @@ class ClientWebRtc(
 
     fun release() {
         close()
-        runCatching { adm?.release() }
-        adm = null
-        runCatching { factory?.dispose() }
-        factory = null
+        synchronized(rtcLock) {
+            val oldAdm = adm; adm = null
+            val oldFactory = factory; factory = null
+            runCatching { oldAdm?.release() }
+            runCatching { oldFactory?.dispose() }
+        }
     }
 }

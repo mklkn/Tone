@@ -1,8 +1,6 @@
 package ru.gsmbridge.client
 
 import android.Manifest
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -11,7 +9,6 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.text.Editable
-import android.text.InputType
 import android.text.TextUtils
 import android.text.TextWatcher
 import android.view.HapticFeedbackConstants
@@ -26,21 +23,22 @@ import android.widget.RadioGroup
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
-import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
-import com.google.android.material.bottomnavigation.BottomNavigationView
-import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.button.MaterialButtonToggleGroup
 import com.google.android.material.floatingactionbutton.FloatingActionButton
 import com.google.android.material.materialswitch.MaterialSwitch
 import org.json.JSONObject
+import ru.gsmbridge.shared.FluidNavBar
+import ru.gsmbridge.shared.LicensesDialog
+import ru.gsmbridge.shared.MotionTokens
 import ru.gsmbridge.shared.SetupUi
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -51,11 +49,12 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var db: ClientDb
     private lateinit var prefs: ClientPrefs
-    private lateinit var bottomNav: BottomNavigationView
+    private lateinit var fluidNav: FluidNavBar
     private lateinit var swEnabled: MaterialSwitch
     private lateinit var smsAdapter: SimpleRowAdapter
     private lateinit var contactsAdapter: SimpleRowAdapter
     private lateinit var historyAdapter: HistoryAdapter
+    private var dialpadOpen = false
 
     private lateinit var dialSimSlot: IntBox
     private var smsSimSlot = 0
@@ -65,6 +64,7 @@ class MainActivity : AppCompatActivity() {
     private var lastDialSimUiKey = ""
     private var lastSmsTabsUiKey = ""
     private var updatingDefaultSimUi = false
+    private var updatingChargeLimitUi = false
     private val fmt = SimpleDateFormat("dd.MM HH:mm", Locale.getDefault())
     private val routingModes = listOf("pc_only_silent", "phone_and_pc", "reject_if_pc_offline")
     private val routingLabels by lazy {
@@ -87,7 +87,7 @@ class MainActivity : AppCompatActivity() {
     private val pickBridgeApk = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) updateController.uploadBridgeApk(uri)
     }
-    private var reloadConnUi: (() -> Unit)? = null
+    private var reloadConnUi: ((String?) -> Unit)? = null
     private val scanQrLauncher = registerForActivityResult(ScanContract()) { result ->
         val raw = result.contents ?: return@registerForActivityResult
         applyScannedQr(raw)
@@ -100,8 +100,10 @@ class MainActivity : AppCompatActivity() {
         runOnUiThread {
             if (isFinishing || isDestroyed) return@runOnUiThread
             when (ev) {
-                "connection", "telemetry" -> { refreshHeader(); refreshSimButtons(); updateController.refreshUpdateVersions() }
+                "connection", "telemetry" -> { refreshHeader(); refreshSimButtons(); refreshServerChargeLimitSwitch(); updateController.refreshUpdateVersions() }
+                "update_available" -> updateController.refreshUpdateVersions()
                 "ota_done" -> updateController.onOtaDone()
+                "ussd" -> showPendingUssdPopup()
                 "sms" -> { refreshSmsThreads(); updateSmsNavBadge() }
                 "contacts" -> refreshContacts(findViewById<EditText>(R.id.etContactSearch).text.toString())
                 "calls", "call" -> { refreshHistory(); refreshActiveCallBanner() }
@@ -136,7 +138,7 @@ class MainActivity : AppCompatActivity() {
             prefs.clientEnabled = isChecked
             if (isChecked) {
                 if (!prefs.isConfigured()) {
-                    bottomNav.selectedItemId = R.id.nav_settings
+                    fluidNav.selectTab(R.id.nav_settings)
                     Toast.makeText(this, getString(R.string.toast_enter_addr_token), Toast.LENGTH_SHORT).show()
                 } else {
                     if (prefs.connectionMode == "p2p") toggleTailscale(true)
@@ -151,10 +153,27 @@ class MainActivity : AppCompatActivity() {
             refreshHeader()
         }
 
-        findViewById<ImageButton>(R.id.btnHeaderSync).setOnClickListener {
+        findViewById<ImageButton>(R.id.btnHeaderSync).setOnClickListener { v ->
             ClientService.instance?.requestSync()
+            if (!MotionTokens.isReducedMotion(this)) {
+                v.animate().cancel()
+                v.rotation = 0f
+                v.animate().rotation(360f).setDuration(MotionTokens.DUR_FLUID_NAV)
+                    .setInterpolator(MotionTokens.EASE_OUT).start()
+            }
             Toast.makeText(this, getString(R.string.toast_syncing), Toast.LENGTH_SHORT).show()
         }
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (dialpadOpen) {
+                    setDialpadOpen(false)
+                } else {
+                    isEnabled = false
+                    onBackPressedDispatcher.onBackPressed()
+                    isEnabled = true
+                }
+            }
+        })
         findViewById<View>(R.id.llActiveCallBanner).setOnClickListener {
             startActivity(ClientService.openCallIntent(this))
         }
@@ -169,17 +188,21 @@ class MainActivity : AppCompatActivity() {
         }
         ClientService.addEventListener(serviceEventListener)
 
+        val savedTab = savedInstanceState?.getInt("selected_tab", View.NO_ID) ?: View.NO_ID
+        val openTabExtra = intent.getStringExtra("open_tab")
         if (prefs.isConfigured()) {
             if (prefs.clientEnabled && ClientService.instance == null) {
                 ContextCompat.startForegroundService(this, Intent(this, ClientService::class.java))
             }
-            bottomNav.selectedItemId = when (intent.getStringExtra("open_tab")) {
-                "history" -> R.id.nav_history
+            val initialTab = when (openTabExtra) {
                 "settings" -> R.id.nav_settings
+                null -> if (savedTab != View.NO_ID) savedTab else R.id.nav_call
                 else -> R.id.nav_call
             }
+            fluidNav.selectTab(initialTab, animate = false, notify = true)
         } else {
-            bottomNav.selectedItemId = R.id.nav_settings
+            val initialTab = if (openTabExtra == null && savedTab != View.NO_ID) savedTab else R.id.nav_settings
+            fluidNav.selectTab(initialTab, animate = false, notify = true)
         }
 
         refreshHeader()
@@ -192,14 +215,22 @@ class MainActivity : AppCompatActivity() {
         updateController.maybeAutoCheckUpdates()
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        if (::fluidNav.isInitialized) {
+            outState.putInt("selected_tab", fluidNav.selectedTabId)
+        }
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         when (intent.getStringExtra("open_tab")) {
             "history" -> {
-                bottomNav.selectedItemId = R.id.nav_history
+                fluidNav.selectTab(R.id.nav_call)
+                setDialpadOpen(false)
                 refreshHistory()
             }
-            "settings" -> bottomNav.selectedItemId = R.id.nav_settings
+            "settings" -> fluidNav.selectTab(R.id.nav_settings)
         }
     }
 
@@ -209,7 +240,9 @@ class MainActivity : AppCompatActivity() {
         updateSmsNavBadge()
         refreshHistory()
         refreshActiveCallBanner()
+        refreshServerChargeLimitSwitch()
         updateController.refreshUpdateVersions()
+        showPendingUssdPopup()
     }
 
     override fun onPause() {
@@ -219,34 +252,125 @@ class MainActivity : AppCompatActivity() {
 
     private fun refreshActiveCallBanner() {
         val banner = findViewById<View>(R.id.llActiveCallBanner)
-        val st = ClientService.activeCallState
+        val snap = ClientService.callSnapshot
         callBannerHandler.removeCallbacks(callBannerTick)
-        if (st == "idle") {
+        if (snap.state == "idle") {
             banner.visibility = View.GONE
             return
         }
-        val caller = ClientService.callCallerName(this)
-        val effectiveState = if (ClientService.activeCallHeld && st == "active") "holding" else st
-        val stateLabel = ClientService.formatCallState(this, effectiveState, ClientService.effectiveCallConnectedBaseMs())
+        val caller = snap.callerName(this)
+        val stateLabel = ClientService.formatCallState(this, snap.effectiveState(), snap.effectiveConnectedBaseMs())
         findViewById<TextView>(R.id.tvActiveCallBanner).text = getString(R.string.active_call_banner_fmt, caller, stateLabel)
         banner.visibility = View.VISIBLE
         callBannerHandler.postDelayed(callBannerTick, 1000)
     }
 
     private fun setupBottomNav() {
-        bottomNav = findViewById(R.id.bottomNav)
+        fluidNav = findViewById(R.id.fluidNavBar)
         val panels = mapOf(
             R.id.nav_call to findViewById<View>(R.id.panelCall),
             R.id.nav_sms to findViewById<View>(R.id.panelSms),
             R.id.nav_contacts to findViewById<View>(R.id.panelContacts),
-            R.id.nav_history to findViewById<View>(R.id.panelHistory),
             R.id.nav_settings to findViewById<View>(R.id.panelSettings)
         )
-        bottomNav.setOnItemSelectedListener { item ->
-            panels.forEach { (id, v) -> v.visibility = if (id == item.itemId) View.VISIBLE else View.GONE }
-            if (item.itemId == R.id.nav_sms) refreshSmsThreads()
-            if (item.itemId == R.id.nav_history) refreshHistory()
-            true
+        val tabs = listOf(
+            FluidNavBar.TabSpec(R.id.nav_call, R.drawable.ic_nav_phone, getString(R.string.nav_calls)),
+            FluidNavBar.TabSpec(R.id.nav_sms, R.drawable.ic_nav_sms, getString(R.string.nav_sms)),
+            FluidNavBar.TabSpec(R.id.nav_contacts, R.drawable.ic_nav_contacts, getString(R.string.nav_contacts)),
+            FluidNavBar.TabSpec(R.id.nav_settings, R.drawable.ic_nav_settings, getString(R.string.nav_settings))
+        )
+        val navStyle = FluidNavBar.Style(
+            capsuleBgRes = R.drawable.bg_fluid_capsule,
+            pillBgRes = R.drawable.bg_fluid_pill,
+            activeFgRes = R.color.on_surface,
+            badgeBgRes = R.color.primary,
+            badgeFgRes = R.color.on_primary
+        )
+        fluidNav.setTabs(tabs, navStyle, initialId = R.id.nav_call) { tabId ->
+            val reduced = MotionTokens.isReducedMotion(this)
+            panels.forEach { (id, v) ->
+                if (id == tabId) {
+                    if (v.visibility != View.VISIBLE) {
+                        v.visibility = View.VISIBLE
+                        if (!reduced) {
+                            // Principle #18 Frequency of use: crisp 120ms fade for frequent tab switching.
+                            v.animate().cancel()
+                            v.alpha = 0f
+                            v.animate().alpha(1f).setDuration(120L).setInterpolator(MotionTokens.EASE_OUT).start()
+                        } else {
+                            v.alpha = 1f
+                        }
+                    }
+                } else {
+                    v.animate().cancel()
+                    v.visibility = View.GONE
+                }
+            }
+            if (tabId != R.id.nav_call && dialpadOpen) setDialpadOpen(false, animate = false)
+            if (tabId == R.id.nav_call) refreshHistory()
+            if (tabId == R.id.nav_sms) refreshSmsThreads()
+        }
+    }
+
+    private fun setDialpadOpen(open: Boolean, animate: Boolean = true) {
+        if (dialpadOpen == open) return
+        dialpadOpen = open
+        val sheet = findViewById<View>(R.id.llDialpadSheet)
+        val backdrop = findViewById<View>(R.id.dialpadBackdrop)
+        val fab = findViewById<View>(R.id.fabDialpad)
+        val reduced = !animate || MotionTokens.isReducedMotion(this)
+
+        sheet.animate().cancel()
+        backdrop.animate().cancel()
+        fab.animate().cancel()
+
+        if (open) {
+            backdrop.visibility = View.VISIBLE
+            sheet.visibility = View.VISIBLE
+            if (reduced) {
+                backdrop.alpha = 1f
+                sheet.alpha = 1f
+                sheet.translationY = 0f
+                fab.visibility = View.GONE
+            } else {
+                backdrop.alpha = 0f
+                backdrop.animate().alpha(1f).setDuration(MotionTokens.DUR_BASE)
+                    .setInterpolator(MotionTokens.EASE_OUT).start()
+                fab.animate().scaleX(0.75f).scaleY(0.75f).alpha(0f)
+                    .setDuration(MotionTokens.DUR_FAST).setInterpolator(MotionTokens.EASE_IN)
+                    .withEndAction { if (dialpadOpen) fab.visibility = View.GONE }.start()
+                sheet.alpha = 1f
+                val startSlide = {
+                    val h = sheet.height.takeIf { it > 0 }?.toFloat() ?: (380f * resources.displayMetrics.density)
+                    sheet.translationY = h
+                    sheet.animate().translationY(0f).setDuration(MotionTokens.DUR_SLOW)
+                        .setInterpolator(MotionTokens.EASE_OUT).start()
+                }
+                if (sheet.height > 0) startSlide() else sheet.post { if (dialpadOpen) startSlide() }
+            }
+        } else {
+            fab.visibility = View.VISIBLE
+            if (reduced) {
+                backdrop.visibility = View.GONE
+                sheet.visibility = View.GONE
+                sheet.translationY = 0f
+                fab.alpha = 1f
+                fab.scaleX = 1f
+                fab.scaleY = 1f
+            } else {
+                backdrop.animate().alpha(0f).setDuration(MotionTokens.DUR_BASE)
+                    .setInterpolator(MotionTokens.EASE_IN)
+                    .withEndAction { if (!dialpadOpen) backdrop.visibility = View.GONE }.start()
+                val h = sheet.height.takeIf { it > 0 }?.toFloat() ?: (380f * resources.displayMetrics.density)
+                sheet.animate().translationY(h).setDuration(MotionTokens.DUR_BASE)
+                    .setInterpolator(MotionTokens.EASE_IN)
+                    .withEndAction { if (!dialpadOpen) sheet.visibility = View.GONE }.start()
+                fab.scaleX = 0.8f
+                fab.scaleY = 0.8f
+                fab.alpha = 0f
+                fab.animate().scaleX(1f).scaleY(1f).alpha(1f)
+                    .setDuration(MotionTokens.DUR_BASE).setInterpolator(MotionTokens.EASE_OUT).start()
+            }
         }
     }
 
@@ -260,6 +384,7 @@ class MainActivity : AppCompatActivity() {
         )
         keys.forEach { (id, digit) ->
             val btn = findViewById<MaterialButton>(id)
+            MotionTokens.attachPressSquash(btn, 0.93f)
             btn.setOnClickListener {
                 it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                 et.append(digit)
@@ -272,22 +397,41 @@ class MainActivity : AppCompatActivity() {
             }
         }
         findViewById<ImageButton>(R.id.btnDialBackspace).apply {
+            MotionTokens.attachPressSquash(this, 0.90f)
             setOnClickListener {
                 val s = et.text.toString()
                 if (s.isNotEmpty()) et.setText(s.dropLast(1)).also { et.setSelection(et.text.length) }
             }
             setOnLongClickListener { et.setText(""); true }
         }
-        findViewById<MaterialButton>(R.id.btnDial).setOnClickListener {
+        val btnDial = findViewById<MaterialButton>(R.id.btnDial)
+        MotionTokens.attachPressSquash(btnDial, 0.96f)
+        btnDial.setOnClickListener {
             val num = ClientLogic.normalizeDialNumber(et.text.toString())
             if (num.isNotEmpty()) {
                 it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                 if (!ClientService.connected || !ClientService.phoneOnline || ClientService.instance?.dial(num, dialSimSlot.v) != true) {
+                    MotionTokens.shakeError(btnDial)
                     Toast.makeText(this, getString(R.string.toast_server_offline), Toast.LENGTH_SHORT).show()
+                } else {
+                    setDialpadOpen(false)
                 }
+            } else {
+                MotionTokens.shakeError(et)
             }
         }
-        findViewById<MaterialButton>(R.id.btnOpenUssd).setOnClickListener { showUssdSheet() }
+        val btnUssd = findViewById<MaterialButton>(R.id.btnOpenUssd)
+        MotionTokens.attachPressSquash(btnUssd, 0.95f)
+        btnUssd.setOnClickListener { showUssdSheet() }
+
+        val fabDialpad = findViewById<FloatingActionButton>(R.id.fabDialpad)
+        MotionTokens.attachPressSquash(fabDialpad, 0.92f)
+        fabDialpad.setOnClickListener {
+            it.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+            setDialpadOpen(true)
+        }
+        findViewById<View>(R.id.dialpadBackdrop).setOnClickListener { setDialpadOpen(false) }
+        findViewById<View>(R.id.viewDialpadHandle).setOnClickListener { setDialpadOpen(false) }
     }
 
     private fun setupSms() {
@@ -313,7 +457,9 @@ class MainActivity : AppCompatActivity() {
             layoutManager = LinearLayoutManager(this@MainActivity)
             adapter = smsAdapter
         }
-        findViewById<FloatingActionButton>(R.id.fabNewSms).setOnClickListener { showNewSmsDialog() }
+        val fabSms = findViewById<FloatingActionButton>(R.id.fabNewSms)
+        MotionTokens.attachPressSquash(fabSms, 0.92f)
+        fabSms.setOnClickListener { showNewSmsDialog() }
     }
 
     private fun setupContacts() {
@@ -328,7 +474,8 @@ class MainActivity : AppCompatActivity() {
             row.actionBtn.setOnClickListener { openSmsThread(ClientLogic.resolveSelectedSim(prefs.defaultSimSlot, prefs.activeSimSlots), num) }
             row.root.setOnClickListener {
                 findViewById<EditText>(R.id.etDialNumber).setText(num)
-                bottomNav.selectedItemId = R.id.nav_call
+                fluidNav.selectTab(R.id.nav_call)
+                setDialpadOpen(true)
             }
             row.root.setOnLongClickListener {
                 showContactActions(item)
@@ -339,7 +486,9 @@ class MainActivity : AppCompatActivity() {
             layoutManager = LinearLayoutManager(this@MainActivity)
             adapter = contactsAdapter
         }
-        findViewById<FloatingActionButton>(R.id.fabAddContact).setOnClickListener { showAddContactDialog() }
+        val fabContact = findViewById<FloatingActionButton>(R.id.fabAddContact)
+        MotionTokens.attachPressSquash(fabContact, 0.92f)
+        fabContact.setOnClickListener { showAddContactDialog() }
         findViewById<EditText>(R.id.etContactSearch).addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, a: Int) {}
             override fun onTextChanged(s: CharSequence?, st: Int, b: Int, c: Int) {}
@@ -358,7 +507,7 @@ class MainActivity : AppCompatActivity() {
                 findViewById<EditText>(R.id.etDialNumber).setText(remote)
                 dialSimSlot.v = ClientLogic.resolveSelectedSim(slot, prefs.activeSimSlots)
                 refreshSimButtons()
-                bottomNav.selectedItemId = R.id.nav_call
+                setDialpadOpen(true)
             },
             onLongPress = { item -> showHistoryActions(item) }
         )
@@ -368,67 +517,22 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun showHistoryActions(item: JSONObject) {
-        val remote = item.optString("remote_number")
-        val rawSlot = item.optInt("sim_slot", 0)
-        val slot = ClientLogic.resolveSelectedSim(rawSlot, prefs.activeSimSlots)
-        val callId = item.optString("call_id")
-        dbExec.execute {
-            val existing = db.lookupContact(remote)
-            runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
-                val contactActionLabel = getString(if (existing != null) R.string.contact_action_edit else R.string.contact_action_create)
-                val actions = arrayOf(
-                    getString(R.string.history_action_call, slot + 1),
-                    getString(R.string.history_action_sms, slot + 1),
-                    contactActionLabel,
-                    getString(R.string.history_action_copy),
-                    getString(R.string.history_action_delete)
-                )
-                AlertDialog.Builder(this)
-                    .setTitle(existing?.optString("display_name")?.takeIf { it.isNotBlank() } ?: ClientLogic.optCleanString(item, "contact_name") ?: remote)
-                    .setItems(actions) { _, which ->
-                        when (which) {
-                            0 -> {
-                                if (!ClientService.connected || !ClientService.phoneOnline || ClientService.instance?.dial(remote, slot) != true) {
-                                    Toast.makeText(this, getString(R.string.toast_server_offline), Toast.LENGTH_SHORT).show()
-                                }
-                            }
-                            1 -> openSmsThread(slot, remote)
-                            2 -> if (existing != null) {
-                                showContactEditorDialog(
-                                    existingId = existing.optString("contact_id"),
-                                    initialName = existing.optString("display_name"),
-                                    initialPhone = existing.optString("phone_display").ifBlank { remote },
-                                    lockPhone = true
-                                )
-                            } else {
-                                showContactEditorDialog(
-                                    existingId = null,
-                                    initialName = "",
-                                    initialPhone = remote,
-                                    lockPhone = false
-                                )
-                            }
-                            3 -> {
-                                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                cm.setPrimaryClip(ClipData.newPlainText("Phone", remote))
-                                Toast.makeText(this, getString(R.string.toast_copied_val, remote), Toast.LENGTH_SHORT).show()
-                            }
-                            4 -> {
-                                dbExec.execute {
-                                    db.deleteCall(callId)
-                                    runOnUiThread {
-                                        if (!isFinishing && !isDestroyed) refreshHistory()
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    .show()
-            }
-        }
+    private fun onContactsModified() {
+        refreshContacts(findViewById<EditText>(R.id.etContactSearch).text.toString())
+        refreshHistory()
+        refreshSmsThreads()
     }
+
+    private fun showHistoryActions(item: JSONObject) = ClientDialogs.showHistoryActions(
+        activity = this,
+        prefs = prefs,
+        db = db,
+        dbExec = dbExec,
+        item = item,
+        openSmsThread = ::openSmsThread,
+        onContactChanged = ::onContactsModified,
+        onHistoryChanged = ::refreshHistory
+    )
 
     private fun setupSettings() {
         val tilAddr = findViewById<View>(R.id.tilRedmiAddr)
@@ -451,18 +555,20 @@ class MainActivity : AppCompatActivity() {
                 requestCameraPerm.launch(Manifest.permission.CAMERA)
             }
         }
-        val loadConnFields = {
+        var selectedMode = prefs.connectionMode
+        val loadConnFields: (String?) -> Unit = { overrideMode ->
+            if (overrideMode != null) selectedMode = overrideMode
             etBroker.setText(prefs.mqttBrokerUrl)
             etTurnUrl.setText(prefs.turnUrl)
             etTurnUser.setText(prefs.turnUser)
             etTurnPass.setText(prefs.turnPass)
-            when (prefs.connectionMode) {
+            when (selectedMode) {
                 "vps" -> {
                     tilAddr.visibility = View.VISIBLE
                     llMqtt.visibility = View.GONE
-                    etAddr.hint = "https://example.com"
+                    etAddr.hint = "VPS Relay URL (https://...)"
                     etAddr.setText(prefs.vpsUrl)
-                    etTok.setText(prefs.vpsToken)
+                    etTok.setText(prefs.vpsE2eKey)
                     btnUpdateBridge.visibility = View.GONE
                     tvUpdateHint.text = getString(R.string.hint_update_switch_p2p)
                 }
@@ -536,34 +642,36 @@ class MainActivity : AppCompatActivity() {
         }
 
         findViewById<RadioButton>(
-            when (prefs.connectionMode) {
+            when (selectedMode) {
                 "vps" -> R.id.rbConnVps
                 "mqtt" -> R.id.rbConnMqtt
                 "cf" -> R.id.rbConnCf
                 else -> R.id.rbConnP2p
             }
         ).isChecked = true
-        loadConnFields()
+        loadConnFields(null)
         rgConn.setOnCheckedChangeListener { _, checkedId ->
-            prefs.connectionMode = when (checkedId) {
+            selectedMode = when (checkedId) {
                 R.id.rbConnVps -> "vps"
                 R.id.rbConnMqtt -> "mqtt"
                 R.id.rbConnCf -> "cf"
                 else -> "p2p"
             }
-            loadConnFields()
+            loadConnFields(null)
         }
         refreshDefaultSimOptions()
 
         findViewById<MaterialButton>(R.id.btnConnect).setOnClickListener {
             val addr = etAddr.text.toString().trim()
             val tok = etTok.text.toString().trim()
-            when (prefs.connectionMode) {
+            when (selectedMode) {
                 "vps" -> {
-                    if (addr.isEmpty()) { etAddr.error = getString(R.string.err_enter_addr); return@setOnClickListener }
-                    if (tok.isEmpty()) { etTok.error = getString(R.string.err_enter_token); return@setOnClickListener }
+                    if (addr.isEmpty() || tok.isEmpty() || prefs.vpsToken.isBlank()) {
+                        Toast.makeText(this, getString(R.string.toast_vps_scan_qr), Toast.LENGTH_LONG).show()
+                        return@setOnClickListener
+                    }
                     prefs.vpsUrl = addr
-                    prefs.vpsToken = tok
+                    prefs.vpsE2eKey = tok
                 }
                 "mqtt" -> {
                     if (tok.isEmpty()) { etTok.error = getString(R.string.err_enter_qr_key); return@setOnClickListener }
@@ -588,6 +696,7 @@ class MainActivity : AppCompatActivity() {
                     prefs.token = tok
                 }
             }
+            prefs.connectionMode = selectedMode
             prefs.clientEnabled = true
             val wasEnabled = swEnabled.isChecked
             swEnabled.isChecked = true
@@ -595,7 +704,7 @@ class MainActivity : AppCompatActivity() {
                 ContextCompat.startForegroundService(this, Intent(this, ClientService::class.java).setAction("RECONNECT"))
             }
             Toast.makeText(this, getString(R.string.toast_saved_connecting), Toast.LENGTH_SHORT).show()
-            bottomNav.selectedItemId = R.id.nav_call
+            fluidNav.selectTab(R.id.nav_call)
         }
 
         rgDefault.setOnCheckedChangeListener { group, checkedId ->
@@ -625,8 +734,43 @@ class MainActivity : AppCompatActivity() {
             startActivity(Intent(this, SetupActivity::class.java))
         }
 
+        val swChargeLimit = findViewById<MaterialSwitch>(R.id.swServerChargeLimit)
+        swChargeLimit.isChecked = prefs.serverChargeLimitEnabled
+        swChargeLimit.setOnCheckedChangeListener { _, checked ->
+            if (updatingChargeLimitUi) return@setOnCheckedChangeListener
+            if (!ClientService.connected || !ClientService.phoneOnline || ClientService.instance?.updateServerChargeLimit(checked) != true) {
+                updatingChargeLimitUi = true
+                swChargeLimit.isChecked = !checked
+                updatingChargeLimitUi = false
+                Toast.makeText(this, getString(R.string.toast_server_offline), Toast.LENGTH_SHORT).show()
+            }
+        }
+
         findViewById<MaterialButton>(R.id.btnSupportAuthor).setOnClickListener {
             DonationDialog.show(this)
+        }
+        findViewById<MaterialButton>(R.id.btnLicenses).setOnClickListener {
+            val isRu = resources.configuration.locales[0]?.language.equals("ru", ignoreCase = true)
+            LicensesDialog.show(
+                this,
+                LicensesDialog.ThemeColors(
+                    surfaceHigh = ContextCompat.getColor(this, R.color.surface_high),
+                    outline = ContextCompat.getColor(this, R.color.outline),
+                    onSurface = ContextCompat.getColor(this, R.color.on_surface),
+                    onSurfaceMuted = ContextCompat.getColor(this, R.color.on_surface_muted),
+                    primary = ContextCompat.getColor(this, R.color.primary)
+                ),
+                isRussian = isRu
+            )
+        }
+    }
+
+    private fun refreshServerChargeLimitSwitch() {
+        val sw = findViewById<MaterialSwitch>(R.id.swServerChargeLimit)
+        if (sw.isChecked != prefs.serverChargeLimitEnabled) {
+            updatingChargeLimitUi = true
+            sw.isChecked = prefs.serverChargeLimitEnabled
+            updatingChargeLimitUi = false
         }
     }
 
@@ -643,15 +787,6 @@ class MainActivity : AppCompatActivity() {
 
     private fun applyScannedQr(raw: String) {
         PairQr.parseJson(raw).onSuccess { p ->
-            if (p.mode == "vps") {
-                prefs.connectionMode = "vps"
-                prefs.vpsUrl = p.addr
-                findViewById<RadioButton>(R.id.rbConnVps).isChecked = true
-                reloadConnUi?.invoke()
-                Toast.makeText(this, getString(R.string.toast_vps_qr_saved), Toast.LENGTH_LONG).show()
-                findViewById<EditText>(R.id.etClientToken).requestFocus()
-                return@onSuccess
-            }
             Toast.makeText(this, getString(R.string.toast_qr_exchanging, p.mode.uppercase()), Toast.LENGTH_SHORT).show()
             Thread {
                 val res = PairClaimer.claim(p)
@@ -672,6 +807,11 @@ class MainActivity : AppCompatActivity() {
                                 prefs.cfE2eKey = g.token
                                 prefs.cfClientToken = g.cfClientToken
                             }
+                            "vps" -> {
+                                prefs.vpsUrl = g.addr.ifBlank { p.addr }
+                                prefs.vpsE2eKey = g.token
+                                prefs.vpsToken = g.vpsClientToken.ifBlank { g.cfClientToken }
+                            }
                             else -> {
                                 prefs.redmiAddr = g.addr.ifBlank { p.addr }
                                 prefs.token = g.token
@@ -681,10 +821,11 @@ class MainActivity : AppCompatActivity() {
                             when (g.mode) {
                                 "mqtt" -> R.id.rbConnMqtt
                                 "cf" -> R.id.rbConnCf
+                                "vps" -> R.id.rbConnVps
                                 else -> R.id.rbConnP2p
                             }
                         ).isChecked = true
-                        reloadConnUi?.invoke()
+                        reloadConnUi?.invoke(g.mode)
                         prefs.clientEnabled = true
                         val wasEnabled = swEnabled.isChecked
                         swEnabled.isChecked = true
@@ -692,7 +833,7 @@ class MainActivity : AppCompatActivity() {
                             ContextCompat.startForegroundService(this, Intent(this, ClientService::class.java).setAction("RECONNECT"))
                         }
                         Toast.makeText(this, getString(R.string.toast_qr_paired), Toast.LENGTH_LONG).show()
-                        bottomNav.selectedItemId = R.id.nav_call
+                        fluidNav.selectTab(R.id.nav_call)
                     }.onFailure { err ->
                         Toast.makeText(this, err.message ?: getString(R.string.toast_qr_error), Toast.LENGTH_LONG).show()
                     }
@@ -730,8 +871,11 @@ class MainActivity : AppCompatActivity() {
             else -> getString(R.string.status_offline)
         }
         val bat = if (enabled && t != null) " · ${t.optInt("battery_pct")}%${if (t.optBoolean("is_charging")) " ⚡" else ""}" else ""
-        val wifi = if (enabled && t != null && t.optBoolean("wifi_connected")) " · Wi-Fi" else ""
-        findViewById<TextView>(R.id.tvHeaderStatus).text = "$status$bat$wifi"
+        val netType = if (enabled && t != null) {
+            t.optString("net_type").trim().ifBlank { if (t.optBoolean("wifi_connected")) "Wi-Fi" else "" }
+        } else ""
+        val net = if (netType.isNotEmpty()) " · $netType" else ""
+        findViewById<TextView>(R.id.tvHeaderStatus).text = "$status$bat$net"
         findViewById<TextView>(R.id.tvHeaderSims).text = prefs.activeSimSlots.joinToString("  |  ") { prefs.formatSimShort(it) }
     }
 
@@ -838,10 +982,15 @@ class MainActivity : AppCompatActivity() {
         refreshDefaultSimOptions()
     }
 
+    private fun runDb(block: () -> Unit) {
+        if (isFinishing || isDestroyed || dbExec.isShutdown) return
+        runCatching { dbExec.execute(block) }
+    }
+
     private fun refreshSmsThreads() {
         val requestedSlot = smsSimSlot
         val activeSlots = prefs.activeSimSlots
-        dbExec.execute {
+        runDb {
             val slots = ClientLogic.mergeSimSlots(activeSlots, db.listSmsSimSlots())
             val unreadBySlot = db.countUnreadSmsBySlot()
             val effSlot = ClientLogic.resolveSelectedSim(requestedSlot, slots)
@@ -876,7 +1025,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateSmsNavBadge() {
-        dbExec.execute {
+        runDb {
             val total = db.countUnreadSms(null)
             runOnUiThread {
                 if (!isFinishing && !isDestroyed) applySmsBadge(total)
@@ -885,15 +1034,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun applySmsBadge(total: Int) {
-        val badge = bottomNav.getOrCreateBadge(R.id.nav_sms)
-        badge.backgroundColor = ContextCompat.getColor(this, R.color.primary)
-        badge.badgeTextColor = ContextCompat.getColor(this, R.color.on_primary)
-        badge.isVisible = total > 0
-        badge.number = total
+        fluidNav.setBadge(R.id.nav_sms, total)
     }
 
     private fun refreshContacts(q: String) {
-        dbExec.execute {
+        runDb {
             val rows = db.searchContacts(q)
             runOnUiThread {
                 if (!isFinishing && !isDestroyed) contactsAdapter.update(rows)
@@ -905,7 +1050,7 @@ class MainActivity : AppCompatActivity() {
         val reqSim = historyFilterSim
         val fltMissed = historyMissedOnly
         val activeSlots = prefs.activeSimSlots
-        dbExec.execute {
+        runDb {
             val slots = ClientLogic.mergeSimSlots(activeSlots, db.listCallSimSlots())
             val effSim = reqSim?.takeIf { it in slots }
             val rows = db.listCallsFiltered(effSim, fltMissed)
@@ -959,194 +1104,47 @@ class MainActivity : AppCompatActivity() {
         })
     }
 
-    private fun showAddContactDialog() = showContactEditorDialog(
+    private fun showAddContactDialog() = ClientDialogs.showContactEditor(
+        activity = this,
+        db = db,
+        dbExec = dbExec,
         existingId = null,
         initialName = "",
         initialPhone = "",
-        lockPhone = false
+        lockPhone = false,
+        onSaved = ::onContactsModified
     )
 
-    private fun showContactEditorDialog(
-        existingId: String?,
-        initialName: String,
-        initialPhone: String,
-        lockPhone: Boolean
-    ) {
-        val d = resources.displayMetrics.density
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding((20 * d).toInt(), (10 * d).toInt(), (20 * d).toInt(), 0)
-        }
-        val etName = EditText(this).apply {
-            hint = getString(R.string.contact_hint_name)
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS
-            setText(initialName)
-            setSelection(text.length)
-            setTextColor(ContextCompat.getColor(this@MainActivity, R.color.on_surface))
-            setHintTextColor(ContextCompat.getColor(this@MainActivity, R.color.on_surface_muted))
-        }
-        val etPhone = EditText(this).apply {
-            hint = getString(R.string.contact_hint_phone)
-            inputType = InputType.TYPE_CLASS_PHONE
-            setText(initialPhone)
-            isEnabled = !lockPhone
-            setTextColor(ContextCompat.getColor(this@MainActivity, if (lockPhone) R.color.on_surface_muted else R.color.on_surface))
-            setHintTextColor(ContextCompat.getColor(this@MainActivity, R.color.on_surface_muted))
-        }
-        box.addView(etName)
-        box.addView(etPhone)
-        AlertDialog.Builder(this)
-            .setTitle(getString(if (existingId != null) R.string.contact_edit_title else R.string.contact_new_title))
-            .setView(box)
-            .setPositiveButton(getString(R.string.btn_save)) { _, _ ->
-                val name = etName.text.toString().trim()
-                val phone = if (lockPhone) initialPhone.trim() else ClientLogic.normalizePhone(etPhone.text.toString())
-                if (name.isEmpty() || phone.isEmpty()) {
-                    Toast.makeText(this, getString(R.string.toast_fill_name_phone), Toast.LENGTH_SHORT).show()
-                    return@setPositiveButton
-                }
-                dbExec.execute {
-                    if (existingId != null) {
-                        db.updateContactName(existingId, name)
-                        ClientService.instance?.upsertContactOnServer(name, phone, existingId)
-                    } else {
-                        db.addLocalContact(name, phone)
-                        ClientService.instance?.upsertContactOnServer(name, phone)
-                    }
-                    runOnUiThread {
-                        if (!isFinishing && !isDestroyed) {
-                            refreshContacts(findViewById<EditText>(R.id.etContactSearch).text.toString())
-                            refreshHistory()
-                            refreshSmsThreads()
-                        }
-                    }
-                }
-            }
-            .setNegativeButton(getString(R.string.btn_cancel), null)
-            .show()
-    }
+    private fun showContactActions(item: JSONObject) = ClientDialogs.showContactActions(
+        activity = this,
+        prefs = prefs,
+        db = db,
+        dbExec = dbExec,
+        item = item,
+        openSmsThread = ::openSmsThread,
+        onContactChanged = ::onContactsModified
+    )
 
-    private fun showContactActions(item: JSONObject) {
-        val cid = item.optString("contact_id")
-        val name = item.optString("display_name")
-        val num = item.optString("phone_display")
-        val actions = arrayOf(
-            getString(R.string.contact_action_call),
-            getString(R.string.contact_action_sms),
-            getString(R.string.contact_action_edit),
-            getString(R.string.contact_action_delete)
-        )
-        AlertDialog.Builder(this)
-            .setTitle(name.ifBlank { num })
-            .setItems(actions) { _, which ->
-                when (which) {
-                    0 -> {
-                        val slot = ClientLogic.resolveSelectedSim(prefs.defaultSimSlot, prefs.activeSimSlots)
-                        if (!ClientService.connected || !ClientService.phoneOnline || ClientService.instance?.dial(num, slot) != true) {
-                            Toast.makeText(this, getString(R.string.toast_server_offline), Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                    1 -> openSmsThread(ClientLogic.resolveSelectedSim(prefs.defaultSimSlot, prefs.activeSimSlots), num)
-                    2 -> showContactEditorDialog(
-                        existingId = cid,
-                        initialName = name,
-                        initialPhone = num,
-                        lockPhone = true
-                    )
-                    3 -> {
-                        AlertDialog.Builder(this)
-                            .setTitle(getString(R.string.contact_delete_title))
-                            .setMessage(getString(R.string.contact_delete_msg, name, num))
-                            .setPositiveButton(getString(R.string.btn_delete)) { _, _ ->
-                                dbExec.execute {
-                                    db.deleteContact(cid)
-                                    runOnUiThread {
-                                        if (!isFinishing && !isDestroyed) {
-                                            refreshContacts(findViewById<EditText>(R.id.etContactSearch).text.toString())
-                                            refreshHistory()
-                                            refreshSmsThreads()
-                                        }
-                                    }
-                                }
-                            }
-                            .setNegativeButton(getString(R.string.btn_cancel), null)
-                            .show()
-                    }
-                }
-            }
-            .show()
-    }
+    private fun showNewSmsDialog() = ClientDialogs.showNewSmsDialog(
+        activity = this,
+        prefs = prefs,
+        smsSimSlot = smsSimSlot,
+        openSmsThread = ::openSmsThread
+    )
 
-    private fun showNewSmsDialog() {
-        val et = EditText(this).apply {
-            hint = getString(R.string.sms_new_hint)
-            setTextColor(ContextCompat.getColor(this@MainActivity, R.color.on_surface))
-            setHintTextColor(ContextCompat.getColor(this@MainActivity, R.color.on_surface_muted))
+    private fun showUssdSheet() = ClientDialogs.showUssdDialog(
+        activity = this,
+        prefs = prefs,
+        initialSlot = dialSimSlot.v,
+        dialDraft = findViewById<EditText>(R.id.etDialNumber).text.toString().trim(),
+        renderSimGrid = ::renderSimGrid,
+        onSlotSelected = { slot ->
+            dialSimSlot.v = slot
+            refreshSimButtons()
         }
-        AlertDialog.Builder(this)
-            .setTitle(getString(R.string.sms_new_title, prefs.formatSimShort(smsSimSlot)))
-            .setView(et)
-            .setPositiveButton(getString(R.string.btn_open_chat)) { _, _ ->
-                val addr = ClientLogic.normalizeSmsAddress(et.text.toString())
-                if (addr.isNotEmpty()) openSmsThread(smsSimSlot, addr)
-            }
-            .setNegativeButton(getString(R.string.btn_cancel), null)
-            .show()
-    }
+    )
 
-    private fun showUssdSheet() {
-        val dlg = BottomSheetDialog(this)
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(ContextCompat.getColor(this@MainActivity, R.color.surface))
-            setPadding(40, 32, 40, 48)
-        }
-        val title = TextView(this).apply {
-            text = "USSD (${prefs.formatSimShort(dialSimSlot.v)})"
-            textSize = 17f
-            setTextColor(ContextCompat.getColor(this@MainActivity, R.color.on_surface))
-        }
-        val et = EditText(this).apply {
-            hint = "*100#"
-            setTextColor(ContextCompat.getColor(this@MainActivity, R.color.on_surface))
-            setHintTextColor(ContextCompat.getColor(this@MainActivity, R.color.on_surface_muted))
-        }
-        val tvHistory = TextView(this).apply {
-            textSize = 12f
-            setTextColor(ContextCompat.getColor(this@MainActivity, R.color.on_surface_muted))
-            setPadding(0, 20, 0, 0)
-            text = getString(R.string.ussd_loading)
-        }
-        dbExec.execute {
-            val formatted = db.listUssd(6).joinToString("\n\n") { u ->
-                val resp = u.optString("response").takeIf { it.isNotBlank() && it != "null" } ?: u.optString("status")
-                "${u.optString("code")} [SIM ${u.optInt("sim_slot") + 1}]: $resp"
-            }.ifBlank { getString(R.string.ussd_empty) }
-            runOnUiThread {
-                if (!isFinishing && !isDestroyed && dlg.isShowing) tvHistory.text = formatted
-            }
-        }
-        val btn = MaterialButton(this).apply {
-            text = getString(R.string.ussd_run)
-            setTextColor(ContextCompat.getColor(this@MainActivity, R.color.on_primary))
-            backgroundTintList = ContextCompat.getColorStateList(this@MainActivity, R.color.primary)
-            setOnClickListener {
-                val code = et.text.toString().trim()
-                if (code.isNotEmpty()) {
-                    if (!ClientService.connected || !ClientService.phoneOnline || ClientService.instance == null) {
-                        Toast.makeText(this@MainActivity, getString(R.string.toast_server_offline), Toast.LENGTH_SHORT).show()
-                        return@setOnClickListener
-                    }
-                    ClientService.instance?.sendUssd(code, dialSimSlot.v)
-                    Toast.makeText(this@MainActivity, getString(R.string.ussd_sent, code), Toast.LENGTH_SHORT).show()
-                    dlg.dismiss()
-                }
-            }
-        }
-        root.addView(title); root.addView(et); root.addView(btn); root.addView(tvHistory)
-        dlg.setContentView(root)
-        dlg.show()
-    }
+    private fun showPendingUssdPopup() = ClientDialogs.showPendingUssdPopup(this, prefs)
 
     override fun onDestroy() {
         callBannerHandler.removeCallbacks(callBannerTick)

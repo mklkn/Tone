@@ -3,7 +3,7 @@
 **🇷🇺 Русский** | [EN English](#english)
 
 Лёгкий WSS-посредник **без веб-интерфейса и базы данных** для маршрута `Tone Server ↔ VPS ↔ Tone Client`.
-SMS, OTP, контакты и SDP на VPS не сохраняются и не логируются (оффлайн-очередь SMS держит сам **Tone Server**).
+Режим VPS использует то же сквозное шифрование **AES-256-GCM**, что и Cloudflare/MQTT, поддерживает одноразовую QR-привязку (`/ws/bridge/pair`, 5 мин) и автоматическое обновление динамических TURN-ключей. VPS-релей видит только зашифрованный трафик и метаданные подключения — открытый текст SMS, OTP, контактов и SDP никогда не доступен релею, не сохраняется и не логируется (оффлайн-очередь SMS держит сам **Tone Server**).
 
 ## Пошаговый запуск через Docker (с нуля)
 
@@ -75,7 +75,7 @@ sudo systemctl reload caddy
 
 ### Шаг 6 — Подключить телефоны
 - **Tone Server** → *Настройки* → *Свой VPS* → введите `https://ваш-домен` → раскройте *«Дополнительно: токен доступа вручную»* → вставьте **`PHONE_TOKEN`** (строка `1)`) → **Сохранить и применить** → **Запустить сервер**.
-- **Tone Client** → *Настройки* → *VPS* → введите `https://ваш-домен` (или отсканируйте QR с сервера) и вставьте **`BRIDGE_WEB_TOKEN`** (строка `3)`) → **Сохранить и подключить**.
+- **Tone Client** → *Настройки* → нажмите **«Сканировать QR-код»** (одноразовая привязка через `/ws/bridge/pair` автоматически передаст адрес, E2E-ключ и параметры подключения), либо вручную выберите *VPS*, введите `https://ваш-домен` и **`BRIDGE_WEB_TOKEN`** (строка `3)`) → **Сохранить и подключить**.
 
 ### Альтернатива: запуск без Docker (systemd)
 Положите файлы в `/opt/tone-relay`, создайте `.venv`, установите `requirements.txt`, положите `tone-relay.service` в `/etc/systemd/system/` и выполните `sudo systemctl enable --now tone-relay`.
@@ -86,7 +86,7 @@ sudo systemctl reload caddy
 
 ## English
 
-Lightweight **stateless WSS relay** with no web UI and no database for `Tone Server ↔ VPS ↔ Tone Client`. SMS, OTPs, contacts, and SDP are never stored or logged on the VPS.
+Lightweight **stateless WSS relay** with no web UI and no database for `Tone Server ↔ VPS ↔ Tone Client`. VPS mode uses the same **AES-256-GCM** end-to-end encryption as Cloudflare/MQTT, supports one-time 5-minute QR pairing (`/ws/bridge/pair`), and refreshes dynamic TURN credentials automatically. The VPS relay never sees plaintext SMS, OTPs, contacts, or SDP and stores or logs none of them.
 
 ### Quick Docker Setup (from scratch)
 
@@ -109,7 +109,7 @@ docker compose up -d --build
 curl http://127.0.0.1:8080/healthz
 ```
 
-Then add the blocks from `nginx.conf.example` to your HTTPS Nginx `server { ... }`, reload Nginx (`sudo nginx -t && sudo systemctl reload nginx`), verify `https://your-domain/healthz`, and enter the URL + tokens into **Tone Server** (`PHONE_TOKEN`) and **Tone Client** (`BRIDGE_WEB_TOKEN`).
+Then add the blocks from `nginx.conf.example` to your HTTPS Nginx `server { ... }`, reload Nginx (`sudo nginx -t && sudo systemctl reload nginx`), verify `https://your-domain/healthz`, configure **Tone Server** (`https://your-domain` + `PHONE_TOKEN`), and pair **Tone Client** via the one-time QR code (`/ws/bridge/pair`) or manually with `BRIDGE_WEB_TOKEN`.
 
 **Alternative: Caddy (automatic HTTPS without Nginx/Certbot):** add 3 lines to `/etc/caddy/Caddyfile` and run `sudo systemctl reload caddy` (Caddy proxies WebSockets automatically):
 ```caddyfile

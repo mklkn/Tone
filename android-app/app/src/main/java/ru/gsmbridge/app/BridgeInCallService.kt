@@ -38,6 +38,12 @@ class BridgeInCallService : InCallService() {
     private var prevSpeakerOn: Boolean? = null
     @Volatile private var userOverrodeMicMute = false
     private val callIds = ConcurrentHashMap<Call, String>()
+    private val mainHandler by lazy { android.os.Handler(mainLooper) }
+    private val reapplySilenceTask = Runnable {
+        if (callIds.isNotEmpty() && config.routingMode != "phone_and_pc") {
+            enforceSilentBridgeAudio(silenceRinger = false)
+        }
+    }
 
     private val callback = object : Call.Callback() {
         override fun onStateChanged(call: Call, state: Int) {
@@ -54,14 +60,14 @@ class BridgeInCallService : InCallService() {
             }
             if (state == Call.STATE_ACTIVE && config.routingMode != "phone_and_pc") {
                 enforceSilentBridgeAudio(silenceRinger = false)
+                scheduleSilentReapply()
             }
             if (state == Call.STATE_DISCONNECTED) {
                 callIds.remove(call)
                 val wasPrimary = (currentCall == call)
                 onCallEvent?.invoke("call.state", cid, slot, num, "ended")
                 if (wasPrimary) {
-                    currentCall = null
-                    currentCallId = null
+                    promoteNextCallOrClear()
                 }
                 if (callIds.isEmpty()) restoreRinger()
             } else {
@@ -125,8 +131,7 @@ class BridgeInCallService : InCallService() {
         call.unregisterCallback(callback)
         callIds.remove(call)
         if (currentCall == call) {
-            currentCall = null
-            currentCallId = null
+            promoteNextCallOrClear()
         }
         if (callIds.isEmpty()) restoreRinger()
     }
@@ -134,6 +139,7 @@ class BridgeInCallService : InCallService() {
     fun answerCurrent() {
         if (config.routingMode != "phone_and_pc") {
             enforceSilentBridgeAudio(silenceRinger = false)
+            scheduleSilentReapply()
         } else {
             restoreRinger()
         }
@@ -141,13 +147,34 @@ class BridgeInCallService : InCallService() {
     }
 
     fun rejectCurrent() {
-        restoreRinger()
         currentCall?.reject(false, null)
     }
 
     fun hangupCurrent() {
-        restoreRinger()
         currentCall?.disconnect()
+    }
+
+    /** Re-asserts earpiece/mic silence after MediaTek DSP or WebRTC audio track setup. */
+    fun reapplySilentAudioIfActive() {
+        if (callIds.isNotEmpty() && config.routingMode != "phone_and_pc") {
+            mainHandler.post(reapplySilenceTask)
+        }
+    }
+
+    private fun scheduleSilentReapply() {
+        mainHandler.removeCallbacks(reapplySilenceTask)
+        mainHandler.postDelayed(reapplySilenceTask, 350L)
+        mainHandler.postDelayed(reapplySilenceTask, 1200L)
+    }
+
+    private fun promoteNextCallOrClear() {
+        val next = callIds.entries.firstOrNull()
+        currentCall = next?.key
+        currentCallId = next?.value
+        if (next != null && config.routingMode != "phone_and_pc") {
+            enforceSilentBridgeAudio(silenceRinger = false)
+            scheduleSilentReapply()
+        }
     }
 
     fun setHold(held: Boolean) {
@@ -177,8 +204,12 @@ class BridgeInCallService : InCallService() {
         val am = getSystemService(AUDIO_SERVICE) as AudioManager
         if (silenceRinger) {
             runCatching {
-                if (prevRingerMode == null) prevRingerMode = am.ringerMode
+                (getSystemService(TELECOM_SERVICE) as android.telecom.TelecomManager).silenceRinger()
+            }
+            runCatching {
+                val currentMode = am.ringerMode
                 am.ringerMode = AudioManager.RINGER_MODE_SILENT
+                if (prevRingerMode == null) prevRingerMode = currentMode
             }
         }
         runCatching {
@@ -206,6 +237,7 @@ class BridgeInCallService : InCallService() {
     }
 
     private fun restoreRinger() {
+        mainHandler.removeCallbacks(reapplySilenceTask)
         val am = getSystemService(AUDIO_SERVICE) as AudioManager
         resetHalMutes(this)
         runCatching {

@@ -35,3 +35,9 @@ Any license notice or attribution required by the License must also include this
 Software: Tone
 License: MIT License
 Licensor: mklkn
+
+---
+
+Third-Party Standalone Installer Script
+
+The file `magisk-module/META-INF/com/google/android/update-binary` is derived from Magisk (`topjohnwu/Magisk`, https://github.com/topjohnwu/Magisk) and is licensed separately under the GNU General Public License v3.0 or later (`GPL-3.0-or-later`). It is distributed as a standalone installer script aggregated inside the Magisk module ZIP archive and is NOT subject to the Commons Clause condition above. For full third-party license attributions, see `THIRD_PARTY_NOTICES.md`.

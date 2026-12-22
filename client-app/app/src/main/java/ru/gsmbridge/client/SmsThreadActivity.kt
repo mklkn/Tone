@@ -43,12 +43,11 @@ class SmsThreadActivity : AppCompatActivity() {
         db = ClientDb(this)
         prefs = ClientPrefs(this)
         simSlot = intent.getIntExtra("sim_slot", prefs.defaultSimSlot)
-        address = (intent.getStringExtra("address") ?: "").trim()
+        address = ClientLogic.normalizeSmsAddress(intent.getStringExtra("address") ?: "")
 
-        val name = db.lookupContactName(address)
-        findViewById<TextView>(R.id.tvThreadTitle).text = name ?: address
+        findViewById<TextView>(R.id.tvThreadTitle).text = address
         val sub = findViewById<TextView>(R.id.tvThreadSub)
-        sub.text = "${if (name != null) "$address · " else ""}${prefs.formatSimShort(simSlot)}"
+        sub.text = prefs.formatSimShort(simSlot)
         sub.setTextColor(ContextCompat.getColor(this, simColors(simSlot).first))
 
         findViewById<ImageButton>(R.id.btnThreadBack).setOnClickListener { finish() }
@@ -62,9 +61,9 @@ class SmsThreadActivity : AppCompatActivity() {
                 .setTitle(getString(R.string.sms_clear_title))
                 .setMessage(getString(R.string.sms_clear_msg, address, simSlot + 1))
                 .setPositiveButton(getString(R.string.btn_clear)) { _, _ ->
-                    dbExec.execute {
+                    runDb {
                         db.deleteSmsThread(simSlot, address)
-                        reload()
+                        reloadSync()
                     }
                 }
                 .setNegativeButton(getString(R.string.btn_cancel), null)
@@ -75,23 +74,25 @@ class SmsThreadActivity : AppCompatActivity() {
         rv.layoutManager = LinearLayoutManager(this).apply { stackFromEnd = true }
         msgAdapter = MsgAdapter { msg ->
             val body = msg.optString("body")
-            val actions = arrayOf(getString(R.string.sms_copy_text), getString(R.string.sms_delete_msg))
-            AlertDialog.Builder(this)
-                .setTitle(getString(R.string.sms_msg_title))
-                .setItems(actions) { _, which ->
-                    if (which == 0) {
-                        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        cm.setPrimaryClip(ClipData.newPlainText("SMS", body))
-                        Toast.makeText(this, getString(R.string.toast_copied), Toast.LENGTH_SHORT).show()
-                    } else {
-                        val extId = msg.optString("external_id")
-                        dbExec.execute {
-                            db.deleteSms(extId)
-                            reload()
-                        }
+            val actions = listOf(getString(R.string.sms_copy_text), getString(R.string.sms_delete_msg))
+            ClientDialogs.showActionMenu(
+                context = this,
+                title = getString(R.string.sms_msg_title),
+                items = actions,
+                destructiveIndices = setOf(1)
+            ) { which ->
+                if (which == 0) {
+                    val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText("SMS", body))
+                    Toast.makeText(this, getString(R.string.toast_copied), Toast.LENGTH_SHORT).show()
+                } else {
+                    val extId = msg.optString("external_id")
+                    runDb {
+                        db.deleteSms(extId)
+                        reloadSync()
                     }
                 }
-                .show()
+            }
         }
         rv.adapter = msgAdapter
 
@@ -122,19 +123,30 @@ class SmsThreadActivity : AppCompatActivity() {
         super.onPause()
     }
 
+    private fun runDb(block: () -> Unit) {
+        if (isFinishing || isDestroyed || dbExec.isShutdown) return
+        runCatching { dbExec.execute(block) }
+    }
+
     private fun reload() {
-        dbExec.execute {
-            val (readIds, maxTs) = db.markThreadRead(simSlot, address)
-            if (maxTs > 0L) {
-                ClientService.instance?.markSmsRead(readIds, simSlot, address, maxTs)
-            }
-            val items = db.listSmsThread(simSlot, address)
-            runOnUiThread {
-                if (isFinishing || isDestroyed) return@runOnUiThread
-                ClientService.cancelSmsNotification(this, simSlot, address)
-                msgAdapter.update(items)
-                if (items.isNotEmpty()) rv.scrollToPosition(items.size - 1)
-            }
+        runDb { reloadSync() }
+    }
+
+    private fun reloadSync() {
+        val contactName = db.lookupContactName(address)
+        val (readIds, maxTs) = db.markThreadRead(simSlot, address)
+        if (maxTs > 0L) {
+            ClientService.instance?.markSmsRead(readIds, simSlot, address, maxTs)
+        }
+        val items = db.listSmsThread(simSlot, address)
+        runOnUiThread {
+            if (isFinishing || isDestroyed) return@runOnUiThread
+            findViewById<TextView>(R.id.tvThreadTitle).text = contactName ?: address
+            findViewById<TextView>(R.id.tvThreadSub).text =
+                "${if (contactName != null) "$address · " else ""}${prefs.formatSimShort(simSlot)}"
+            ClientService.cancelSmsNotification(this, simSlot, address)
+            msgAdapter.update(items)
+            if (items.isNotEmpty()) rv.scrollToPosition(items.size - 1)
         }
     }
 

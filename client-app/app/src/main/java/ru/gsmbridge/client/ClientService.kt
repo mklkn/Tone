@@ -2,10 +2,9 @@ package ru.gsmbridge.client
 
 import android.Manifest
 import android.app.Notification
-import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.app.PendingIntent
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
@@ -19,7 +18,6 @@ import android.os.IBinder
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
-import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -44,74 +42,84 @@ import java.util.UUID
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.TimeUnit
 
+/** Immutable snapshot of active call state so UI readers never observe half-updated fields. */
+data class CallSnapshot(
+    val callId: String? = null,
+    val number: String = "",
+    val contact: String = "",
+    val simSlot: Int = 0,
+    val state: String = "idle",
+    val direction: String = "",
+    val startedAtMs: Long = 0L,
+    val connectedAtMs: Long = 0L,
+    val holdStartedAtMs: Long = 0L,
+    val heldTotalMs: Long = 0L,
+    val muted: Boolean = false,
+    val held: Boolean = false,
+    val redmiMicMuted: Boolean = true
+) {
+    fun callerName(context: Context): String =
+        contact.ifBlank { number.ifBlank { context.getString(R.string.call_unknown) } }
+
+    fun effectiveState(): String = if (held && state == "active") "holding" else state
+
+    fun effectiveConnectedBaseMs(nowMs: Long = System.currentTimeMillis()): Long =
+        ClientLogic.callChronometerBaseMs(connectedAtMs, heldTotalMs, holdStartedAtMs, nowMs)
+
+    fun withHold(nowHeld: Boolean, nowMs: Long = System.currentTimeMillis()): CallSnapshot = when {
+        nowHeld -> copy(held = true, holdStartedAtMs = if (holdStartedAtMs == 0L) nowMs else holdStartedAtMs)
+        holdStartedAtMs > 0L -> copy(
+            held = false,
+            heldTotalMs = heldTotalMs + (nowMs - holdStartedAtMs).coerceAtLeast(0L),
+            holdStartedAtMs = 0L
+        )
+        else -> copy(held = false)
+    }
+}
+
 class ClientService : Service() {
 
     companion object {
-        const val CHANNEL_SERVICE = "gsm_client_svc"
-        const val CHANNEL_CALL = "gsm_client_call"
-        const val CHANNEL_SMS = "gsm_client_sms"
-        const val CHANNEL_ALERTS = "gsm_client_alerts"
-        const val NOTIF_SVC = 2001
-        const val NOTIF_CALL = 2002
-        const val NOTIF_ALERT_OFFLINE = 2003
-        const val NOTIF_ALERT_BATTERY = 2004
-        const val NOTIF_ALERT_TEMP = 2005
-        const val NOTIF_SMS = 2100
-        const val NOTIF_MISSED = 2200
+        const val CHANNEL_SERVICE = ClientNotifications.CHANNEL_SERVICE
+        const val CHANNEL_ALERTS = ClientNotifications.CHANNEL_ALERTS
+        const val NOTIF_SVC = ClientNotifications.NOTIF_SVC
+        const val NOTIF_ALERT_OFFLINE = ClientNotifications.NOTIF_ALERT_OFFLINE
+        const val NOTIF_ALERT_BATTERY = ClientNotifications.NOTIF_ALERT_BATTERY
+        const val NOTIF_ALERT_TEMP = ClientNotifications.NOTIF_ALERT_TEMP
 
-        fun smsNotifTag(slot: Int, address: String): String = "sms:$slot:${ClientLogic.notificationKey(address)}"
-        fun missedNotifTag(slot: Int, number: String): String = "missed:$slot:${ClientLogic.notificationKey(number)}"
-
-        fun cancelSmsNotification(context: android.content.Context, slot: Int, address: String) {
-            if (address.isBlank()) return
-            context.getSystemService(NotificationManager::class.java).cancel(smsNotifTag(slot, address), NOTIF_SMS)
-        }
-
-        fun cancelMissedCallNotification(context: android.content.Context, number: String) {
-            if (number.isBlank()) return
-            val nm = context.getSystemService(NotificationManager::class.java)
-            nm.cancel(missedNotifTag(0, number), NOTIF_MISSED)
-            nm.cancel(missedNotifTag(1, number), NOTIF_MISSED)
-        }
+        fun cancelSmsNotification(context: Context, slot: Int, address: String) =
+            ClientNotifications.cancelSms(context, slot, address)
 
         @Volatile var instance: ClientService? = null
         @Volatile var connected = false
         @Volatile var phoneOnline = false
         @Volatile var lastTelemetry: JSONObject? = null
-        @Volatile var activeCallId: String? = null
-        @Volatile var activeCallNumber: String = ""
-        @Volatile var activeCallContact: String = ""
-        @Volatile var activeCallSim: Int = 0
-        @Volatile var activeCallState: String = "idle"
-        @Volatile var activeCallDirection: String = "incoming"
-        @Volatile var activeCallStartedAtMs: Long = 0L
-        @Volatile var activeCallConnectedAtMs: Long = 0L
-        @Volatile var activeCallHoldStartedAtMs: Long = 0L
-        @Volatile var activeCallHeldTotalMs: Long = 0L
-        @Volatile var activeCallMuted: Boolean = false
-        @Volatile var activeCallHeld: Boolean = false
-        @Volatile var activeCallRedmiMicMuted: Boolean = false
 
-        fun effectiveCallConnectedBaseMs(nowMs: Long = System.currentTimeMillis()): Long =
-            ClientLogic.callChronometerBaseMs(activeCallConnectedAtMs, activeCallHeldTotalMs, activeCallHoldStartedAtMs, nowMs)
+        private val callStateLock = Any()
+        @Volatile var callSnapshot: CallSnapshot = CallSnapshot()
+            private set
 
-        private fun applyHoldTransition(held: Boolean, nowMs: Long = System.currentTimeMillis()) {
-            activeCallHeld = held
-            if (held) {
-                if (activeCallHoldStartedAtMs == 0L) activeCallHoldStartedAtMs = nowMs
-            } else if (activeCallHoldStartedAtMs > 0L) {
-                activeCallHeldTotalMs += (nowMs - activeCallHoldStartedAtMs).coerceAtLeast(0L)
-                activeCallHoldStartedAtMs = 0L
-            }
-        }
+        internal fun updateCallState(transform: (CallSnapshot) -> CallSnapshot): CallSnapshot =
+            synchronized(callStateLock) { transform(callSnapshot).also { callSnapshot = it } }
+
+        val activeCallId: String? get() = callSnapshot.callId
+        val activeCallState: String get() = callSnapshot.state
+        val activeCallMuted: Boolean get() = callSnapshot.muted
+        val activeCallHeld: Boolean get() = callSnapshot.held
+        val activeCallRedmiMicMuted: Boolean get() = callSnapshot.redmiMicMuted
+
         @Volatile var lastStatsText: String = "Connecting..."
         @Volatile private var serverUpdatingUntilMs: Long = 0L
         @Volatile private var serverRestartObserved: Boolean = false
         @Volatile private var prevOtaStatusBeforeUpdate: String = ""
+        @Volatile private var prevServerVersionBeforeUpdate: String = ""
         @Volatile var lastOtaNotice: String = ""
+        @Volatile private var pendingUssdResult: JSONObject? = null
+        fun consumePendingUssdResult(): JSONObject? = pendingUssdResult.also { pendingUssdResult = null }
 
         fun markServerUpdating(nowMs: Long = System.currentTimeMillis()) {
             prevOtaStatusBeforeUpdate = lastTelemetry?.optString("last_ota_status")?.trim().orEmpty()
+            prevServerVersionBeforeUpdate = lastTelemetry?.optString("app_version")?.trim().orEmpty()
             serverUpdatingUntilMs = nowMs + 90_000L
             serverRestartObserved = false
             lastOtaNotice = ""
@@ -126,7 +134,8 @@ class ClientService : Service() {
             appVersion: String,
             otaStatus: String,
             installedFmt: (String) -> String = { ver -> "Обновление установлено: Tone Server v$ver" },
-            failedFmt: (String, String) -> String = { ver, ota -> "Обновление не установлено (Tone Server v$ver; OTA: $ota)" }
+            failedFmt: (String, String) -> String = { ver, ota -> "Обновление не установлено (Tone Server v$ver; OTA: $ota)" },
+            prevServerVersion: String = ""
         ): String? {
             if (updatingUntilMs <= 0L || nowMs >= updatingUntilMs) return null
             val ver = appVersion.trim().ifBlank { "?" }
@@ -134,7 +143,9 @@ class ClientService : Service() {
             if (ota.isNotEmpty() && !ota.startsWith("exit=0") && ota != prevOtaStatus) {
                 return failedFmt(ver, ota)
             }
-            if (!restartObserved) return null
+            val prevVer = prevServerVersion.trim()
+            val versionChanged = prevVer.isNotEmpty() && ver != "?" && ver != prevVer
+            if (!restartObserved && !versionChanged) return null
             return installedFmt(ver)
         }
 
@@ -143,10 +154,7 @@ class ClientService : Service() {
         fun removeEventListener(l: (String) -> Unit) { eventListeners.remove(l) }
         private fun notifyEvent(type: String) { for (l in eventListeners) l(type) }
 
-        fun callCallerName(context: android.content.Context): String =
-            activeCallContact.ifBlank { activeCallNumber.ifBlank { context.getString(R.string.call_unknown) } }
-
-        fun formatCallState(context: android.content.Context, state: String, connectedAtMs: Long = 0L): String = when (state) {
+        fun formatCallState(context: Context, state: String, connectedAtMs: Long = 0L): String = when (state) {
             "ringing" -> context.getString(R.string.call_state_ringing)
             "dialing" -> context.getString(R.string.call_state_dialing)
             "connecting" -> context.getString(R.string.call_state_connecting)
@@ -180,13 +188,16 @@ class ClientService : Service() {
     private lateinit var webRtc: ClientWebRtc
     private val wsLock = Any()
     @Volatile private var ws: WebSocket? = null
+    @Volatile private var activeMode = "p2p"
+    @Volatile private var activeTargetKey = ""
     @Volatile private var mqttClient: MqttE2eClient? = null
     @Volatile private var mqttConfigKey: String? = null
     @Volatile private var lastMqttServerSeenMs = 0L
     @Volatile private var lastMqttPingSentMs = 0L
-    private val cfReplay = ReplayGuard()
-    @Volatile private var cachedCfSecret: String = ""
-    @Volatile private var cachedCfKey: javax.crypto.spec.SecretKeySpec? = null
+    private val relayReplay = ReplayGuard()
+    @Volatile private var cachedRelaySecret: String = ""
+    @Volatile private var cachedRelayKey: javax.crypto.spec.SecretKeySpec? = null
+    @Volatile private var lastDecryptWarnMs = 0L
     private var reconnectJob: Job? = null
     private var offlineWatchJob: Job? = null
     private var connectivityManager: ConnectivityManager? = null
@@ -194,6 +205,7 @@ class ClientService : Service() {
     @Volatile private var stoppedByUser = false
     @Volatile private var dynamicIceServers: List<PeerConnection.IceServer> = emptyList()
     @Volatile private var webRtcStartedForCallId: String? = null
+    @Volatile private var webrtcInitiatedByThisClient = false
     @Volatile private var lastRejectedCallId: String? = null
     private val recentEndedCallIds = LinkedHashSet<String>()
     private fun rememberEndedCall(callId: String) {
@@ -213,6 +225,7 @@ class ClientService : Service() {
     @Volatile private var offlineSinceMs = 0L
     private var ringtone: Ringtone? = null
     private var vibrator: Vibrator? = null
+    private val pendingUssdMeta = java.util.concurrent.ConcurrentHashMap<String, Pair<Int, String>>()
 
     override fun onCreate() {
         super.onCreate()
@@ -229,7 +242,7 @@ class ClientService : Service() {
             onLog = { log(it) },
             onRouteChanged = { notifyEvent("route") }
         )
-        createChannels()
+        ClientNotifications.createChannels(this)
         startForegroundSafe("Connecting to Tone Server...", withMicrophone = false)
         if (!prefs.clientEnabled) {
             stoppedByUser = true
@@ -277,15 +290,31 @@ class ClientService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (!prefs.clientEnabled) {
+            stoppedByUser = true
+            stopSelf()
+            return START_NOT_STICKY
+        }
         if (intent?.action == "RECONNECT") {
             connect()
         }
         return START_STICKY
     }
 
+    private fun isRelayE2eMode(mode: String = activeMode): Boolean = mode == "cf" || mode == "vps"
+
+    private fun relayE2eSecret(mode: String = activeMode): String =
+        if (mode == "vps") prefs.vpsE2eKey else prefs.cfE2eKey
+
     fun connect() {
+        if (!prefs.clientEnabled) {
+            stoppedByUser = true
+            return
+        }
         stoppedByUser = false
-        if (prefs.connectionMode == "mqtt") {
+        val mode = prefs.connectionMode
+        activeMode = mode
+        if (mode == "mqtt") {
             val prevWs = synchronized(wsLock) { ws.also { ws = null } }
             prevWs?.cancel()
             val secret = prefs.mqttToken
@@ -294,6 +323,11 @@ class ClientService : Service() {
                 return
             }
             val cfgKey = "$secret|${prefs.mqttBrokerUrl}"
+            val targetKey = "mqtt|$cfgKey"
+            if (activeTargetKey != targetKey) {
+                activeTargetKey = targetKey
+                dynamicIceServers = emptyList()
+            }
             val existing = mqttClient
             if (existing != null && mqttConfigKey == cfgKey) {
                 existing.connect()
@@ -323,10 +357,11 @@ class ClientService : Service() {
                     } else {
                         phoneOnline = false
                         lastMqttPingSentMs = 0L
+                        if (stoppedByUser || !prefs.clientEnabled) return@MqttE2eClient
                         if (offlineSinceMs == 0L) offlineSinceMs = System.currentTimeMillis()
                         updateServiceNotif("Server unreachable — retrying in 5s")
                         notifyEvent("connection")
-                        if (!stoppedByUser && prefs.clientEnabled) scheduleReconnect()
+                        scheduleReconnect()
                     }
                 },
                 onLog = { log(it) }
@@ -338,102 +373,129 @@ class ClientService : Service() {
         mqttClient?.disconnect()
         mqttClient = null
         mqttConfigKey = null
-        val mode = prefs.connectionMode
         val addr = prefs.activeAddr()
         val token = prefs.activeToken()
-        if (addr.isBlank() || token.isBlank() || (mode == "cf" && prefs.cfE2eKey.isBlank())) {
+        val isRelayE2e = isRelayE2eMode(mode)
+        if (addr.isBlank() || token.isBlank() || (isRelayE2e && relayE2eSecret(mode).isBlank())) {
             log("Configure connection in Settings")
             return
         }
+        val targetKey = "$mode|$addr"
+        if (activeTargetKey != targetKey) {
+            activeTargetKey = targetKey
+            dynamicIceServers = emptyList()
+        }
         val url = ClientLogic.buildWsUrl(mode, addr)
-        val req = Request.Builder()
-            .url(url)
-            .header("Authorization", "Bearer $token")
-            .header("X-Web-Token", token)
-            .build()
-        val prev: WebSocket?
-        synchronized(wsLock) {
-            prev = ws
-            ws = http.newWebSocket(req, object : WebSocketListener() {
-                private fun isCurrent(webSocket: WebSocket): Boolean = synchronized(wsLock) { ws === webSocket }
+        val req = runCatching {
+            Request.Builder()
+                .url(url)
+                .header("Authorization", "Bearer $token")
+                .header("X-Web-Token", token)
+                .build()
+        }.getOrElse { err ->
+            log("Invalid WS URL ($url): ${err.message ?: err.javaClass.simpleName}")
+            return
+        }
+        val listener = object : WebSocketListener() {
+            private fun isCurrent(webSocket: WebSocket): Boolean = synchronized(wsLock) { ws === webSocket }
 
-                override fun onOpen(webSocket: WebSocket, response: Response) {
-                    if (!isCurrent(webSocket)) return
-                    connected = true
-                    log("Connected (${mode.uppercase()}: $addr)")
-                    if (mode == "vps" || mode == "cf") {
-                        updateServiceNotif("${mode.uppercase()} online — checking server...")
-                    } else {
-                        applyPhoneOnline(true)
-                    }
-                    if (mode != "cf") send("sync.request", JSONObject())
-                    notifyEvent("connection")
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                if (!isCurrent(webSocket)) return
+                connected = true
+                log("Connected (${mode.uppercase()}: $addr)")
+                if (isRelayE2e) {
+                    updateServiceNotif("${mode.uppercase()} online — checking server...")
+                } else {
+                    applyPhoneOnline(true)
+                    send("sync.request", JSONObject())
                 }
+                notifyEvent("connection")
+            }
 
-                override fun onMessage(webSocket: WebSocket, text: String) {
-                    if (!isCurrent(webSocket)) return
-                    if (mode == "cf") {
-                        val ctrl = SharedHelpers.parseRelayControl(text)
-                        if (ctrl != null) {
-                            handleRelayControl(ctrl.first, ctrl.second)
-                            return
-                        }
-                        val secret = prefs.cfE2eKey
-                        if (secret.isBlank()) return
-                        val (type, payload) = MqttE2eCodec.openEnvelope(
-                            getCfKey(secret), "s2c", cfReplay, text.toByteArray(Charsets.UTF_8)
-                        ) ?: return
-                        handleMessage(type, payload)
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                if (!isCurrent(webSocket)) return
+                if (isRelayE2e) {
+                    val ctrl = SharedHelpers.parseRelayControl(text)
+                    if (ctrl != null) {
+                        handleRelayControl(ctrl.first, ctrl.second)
                         return
                     }
-                    runCatching {
-                        val env = JSONObject(text)
-                        handleMessage(env.optString("type"), env.optJSONObject("payload") ?: JSONObject())
+                    val secret = relayE2eSecret(mode)
+                    if (secret.isBlank()) return
+                    val opened = MqttE2eCodec.openEnvelope(
+                        getRelayKey(secret), "s2c", relayReplay, text.toByteArray(Charsets.UTF_8)
+                    )
+                    if (opened == null) {
+                        val now = System.currentTimeMillis()
+                        if (now - lastDecryptWarnMs >= 10_000L) {
+                            lastDecryptWarnMs = now
+                            log("${mode.uppercase()} E2E decrypt failed — re-scan QR if key changed")
+                        }
+                        return
                     }
+                    if (!phoneOnline) applyPhoneOnline(true)
+                    handleMessage(opened.first, opened.second)
+                    return
                 }
+                runCatching {
+                    val env = JSONObject(text)
+                    handleMessage(env.optString("type"), env.optJSONObject("payload") ?: JSONObject())
+                }
+            }
 
-                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                    synchronized(wsLock) {
-                        if (ws !== webSocket) return
-                        ws = null
-                    }
-                    connected = false
-                    phoneOnline = false
-                    if (offlineSinceMs == 0L) offlineSinceMs = System.currentTimeMillis()
-                    if (System.currentTimeMillis() < serverUpdatingUntilMs) {
-                        serverRestartObserved = true
-                        log("Server rebooting (installing update)...")
-                        updateServiceNotif("Server rebooting...")
-                    } else {
-                        log("Disconnected ($code): $reason")
-                        updateServiceNotif("Server unreachable — retrying in 5s")
-                    }
-                    notifyEvent("connection")
-                    if (!stoppedByUser) scheduleReconnect()
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                synchronized(wsLock) {
+                    if (ws !== webSocket) return
+                    ws = null
                 }
+                connected = false
+                phoneOnline = false
+                if (stoppedByUser || !prefs.clientEnabled) return
+                if (offlineSinceMs == 0L) offlineSinceMs = System.currentTimeMillis()
+                if (System.currentTimeMillis() < serverUpdatingUntilMs) {
+                    serverRestartObserved = true
+                    log("Server rebooting (installing update)...")
+                    updateServiceNotif("Server rebooting...")
+                } else {
+                    log("Disconnected ($code): $reason")
+                    updateServiceNotif("Server unreachable — retrying in 5s")
+                }
+                notifyEvent("connection")
+                scheduleReconnect()
+            }
 
-                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                    synchronized(wsLock) {
-                        if (ws !== webSocket) return
-                        ws = null
-                    }
-                    connected = false
-                    phoneOnline = false
-                    if (offlineSinceMs == 0L) offlineSinceMs = System.currentTimeMillis()
-                    if (System.currentTimeMillis() < serverUpdatingUntilMs) {
-                        serverRestartObserved = true
-                        log("Server rebooting (installing update)...")
-                        updateServiceNotif("Server rebooting...")
-                    } else {
-                        log("WS error: ${t.message ?: t.javaClass.simpleName}")
-                        updateServiceNotif("Server unreachable — retrying in 5s")
-                    }
-                    notifyEvent("connection")
-                    if (!stoppedByUser) scheduleReconnect()
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                synchronized(wsLock) {
+                    if (ws !== webSocket) return
+                    ws = null
                 }
-            })
+                connected = false
+                phoneOnline = false
+                if (stoppedByUser || !prefs.clientEnabled) return
+                if (offlineSinceMs == 0L) offlineSinceMs = System.currentTimeMillis()
+                if (System.currentTimeMillis() < serverUpdatingUntilMs) {
+                    serverRestartObserved = true
+                    log("Server rebooting (installing update)...")
+                    updateServiceNotif("Server rebooting...")
+                } else {
+                    log("WS error: ${t.message ?: t.javaClass.simpleName}")
+                    updateServiceNotif("Server unreachable — retrying in 5s")
+                }
+                notifyEvent("connection")
+                scheduleReconnect()
+            }
         }
-        prev?.cancel()
+        val opened = runCatching {
+            synchronized(wsLock) {
+                val prev = ws
+                ws = http.newWebSocket(req, listener)
+                prev
+            }
+        }.getOrElse { err ->
+            log("WS connect failed: ${err.message ?: err.javaClass.simpleName}")
+            return
+        }
+        opened?.cancel()
     }
 
     private fun handleRelayControl(type: String, p: JSONObject) {
@@ -441,14 +503,12 @@ class ClientService : Service() {
             "relay.welcome" -> {
                 p.optJSONArray("ice_servers")?.let { parseIceServers(it) }
                 val online = p.optBoolean("phone_online", false)
-                applyPhoneOnline(online)
-                if (online) send("sync.request", JSONObject())
+                if (!online) applyPhoneOnline(false) else send("sync.request", JSONObject())
                 notifyEvent("connection")
             }
             "relay.presence" -> {
                 val online = p.optBoolean("online", false)
-                applyPhoneOnline(online)
-                if (online) send("sync.request", JSONObject())
+                if (!online) applyPhoneOnline(false) else send("sync.request", JSONObject())
                 notifyEvent("connection")
             }
             "relay.ice" -> p.optJSONArray("ice_servers")?.let { parseIceServers(it) }
@@ -458,9 +518,12 @@ class ClientService : Service() {
     private fun handleMessage(type: String, p: JSONObject) {
         when (type) {
             "phone.welcome" -> {
-                p.optJSONObject("settings")?.let { prefs.routingMode = it.optString("routing_mode", prefs.routingMode) }
+                p.optJSONObject("settings")?.let { s ->
+                    prefs.routingMode = s.optString("routing_mode", prefs.routingMode)
+                    if (s.has("charge_limit_enabled")) prefs.serverChargeLimitEnabled = s.optBoolean("charge_limit_enabled", prefs.serverChargeLimitEnabled)
+                }
                 p.optJSONArray("ice_servers")?.let { parseIceServers(it) }
-                applyPhoneOnline(p.optBoolean("phone_online", prefs.connectionMode != "vps"))
+                applyPhoneOnline(p.optBoolean("phone_online", !isRelayE2eMode(activeMode)))
                 notifyEvent("connection")
                 notifyEvent("telemetry")
             }
@@ -472,12 +535,15 @@ class ClientService : Service() {
                 lastTelemetry = p
                 prefs.updateFromTelemetry(p)
                 prefs.routingMode = p.optString("routing_mode", prefs.routingMode)
+                if (p.has("charge_limit_enabled")) prefs.serverChargeLimitEnabled = p.optBoolean("charge_limit_enabled", prefs.serverChargeLimitEnabled)
                 if (!phoneOnline) applyPhoneOnline(true) else updateOnlineNotification()
                 if (serverUpdatingUntilMs > 0L) {
                     val nowMs = System.currentTimeMillis()
                     if (nowMs >= serverUpdatingUntilMs) {
                         serverUpdatingUntilMs = 0L
                         serverRestartObserved = false
+                        getSystemService(NotificationManager::class.java).cancel(AppUpdater.NOTIF_UPDATE)
+                        notifyEvent("ota_done")
                     } else {
                         val msg = evaluateOtaTelemetry(
                             updatingUntilMs = serverUpdatingUntilMs,
@@ -487,7 +553,8 @@ class ClientService : Service() {
                             appVersion = p.optString("app_version"),
                             otaStatus = p.optString("last_ota_status"),
                             installedFmt = { ver -> getString(R.string.ota_installed_fmt, ver) },
-                            failedFmt = { ver, ota -> getString(R.string.ota_failed_fmt, ver, ota) }
+                            failedFmt = { ver, ota -> getString(R.string.ota_failed_fmt, ver, ota) },
+                            prevServerVersion = prevServerVersionBeforeUpdate
                         )
                         if (msg != null) {
                             serverUpdatingUntilMs = 0L
@@ -510,6 +577,7 @@ class ClientService : Service() {
             }
             "settings.updated" -> {
                 prefs.routingMode = p.optString("routing_mode", prefs.routingMode)
+                if (p.has("charge_limit_enabled")) prefs.serverChargeLimitEnabled = p.optBoolean("charge_limit_enabled", prefs.serverChargeLimitEnabled)
                 notifyEvent("telemetry")
             }
             "call.incoming" -> {
@@ -520,8 +588,9 @@ class ClientService : Service() {
                     ?: ClientLogic.optCleanString(p, "contact_name")
                     ?: ""
                 val incTs = System.currentTimeMillis()
+                val cur = callSnapshot
                 // Guard active call from being clobbered by call-waiting on the other SIM
-                if (ClientLogic.shouldIgnoreReplaceActiveCall(activeCallId, activeCallState) && incId != activeCallId) {
+                if (ClientLogic.shouldIgnoreReplaceActiveCall(cur.callId, cur.state) && incId != cur.callId) {
                     db.upsertCall(JSONObject().apply {
                         put("call_id", incId)
                         put("direction", "incoming")
@@ -531,30 +600,33 @@ class ClientService : Service() {
                         put("status", "missed")
                         put("started_at", incTs)
                     })
-                    showMissedCallNotification(incSlot, incNumber, incContact)
+                    ClientNotifications.showMissedCall(this, prefs, incSlot, incNumber, incContact)
                     notifyEvent("calls")
                     return
                 }
-                activeCallId = incId
-                activeCallSim = incSlot
-                activeCallNumber = incNumber
-                activeCallContact = incContact
-                activeCallDirection = "incoming"
-                activeCallState = "ringing"
-                activeCallStartedAtMs = incTs
-                activeCallConnectedAtMs = 0L
-                activeCallRedmiMicMuted = p.optBoolean("phone_mic_muted", true)
+                val snap = updateCallState {
+                    CallSnapshot(
+                        callId = incId,
+                        simSlot = incSlot,
+                        number = incNumber,
+                        contact = incContact,
+                        direction = "incoming",
+                        state = "ringing",
+                        startedAtMs = incTs,
+                        redmiMicMuted = p.optBoolean("phone_mic_muted", true)
+                    )
+                }
                 db.upsertCall(JSONObject().apply {
-                    put("call_id", activeCallId)
+                    put("call_id", snap.callId)
                     put("direction", "incoming")
-                    put("sim_slot", activeCallSim)
-                    put("remote_number", activeCallNumber)
-                    if (activeCallContact.isNotBlank()) put("contact_name", activeCallContact)
+                    put("sim_slot", snap.simSlot)
+                    put("remote_number", snap.number)
+                    if (snap.contact.isNotBlank()) put("contact_name", snap.contact)
                     put("status", "ringing")
                     put("started_at", incTs)
                 })
                 startRinging()
-                if (prefs.connectionMode == "cf") ws?.send("""{"type":"relay.ice_request"}""")
+                if (isRelayE2eMode(activeMode)) ws?.send("""{"type":"relay.ice_request"}""")
                 openCallScreen(incoming = true)
                 notifyEvent("call")
             }
@@ -563,56 +635,69 @@ class ClientService : Service() {
                 val st = p.optString("state")
                 val isTerminal = st in listOf("ended", "missed", "rejected", "failed")
                 val endedSnapshot = synchronized(recentEndedCallIds) { recentEndedCallIds.toSet() }
-                if (ClientLogic.shouldIgnoreStaleCallState(cid, isTerminal, activeCallId, endedSnapshot)) {
+                val cur = callSnapshot
+                if (ClientLogic.shouldIgnoreStaleCallState(cid, isTerminal, cur.callId, endedSnapshot)) {
                     if (isTerminal) rememberEndedCall(cid)
                     return
                 }
-                if (activeCallId == null || cid == activeCallId) {
-                    if (p.has("phone_mic_muted")) activeCallRedmiMicMuted = p.optBoolean("phone_mic_muted", activeCallRedmiMicMuted)
+                if (cur.callId == null || cid == cur.callId) {
+                    val hasMicFlag = p.has("phone_mic_muted")
+                    val micFlagVal = p.optBoolean("phone_mic_muted", cur.redmiMicMuted)
                     if (isTerminal) {
-                        val finalCid = activeCallId ?: return
+                        val snap = if (hasMicFlag) updateCallState { it.copy(redmiMicMuted = micFlagVal) } else cur
+                        val finalCid = snap.callId ?: return
                         rememberEndedCall(finalCid)
                         val isUnansweredIncoming = ClientLogic.isUnansweredIncoming(
-                            activeCallDirection, activeCallConnectedAtMs, st, finalCid, lastRejectedCallId
+                            snap.direction, snap.connectedAtMs, st, finalCid, lastRejectedCallId
                         )
                         val savedStatus = if (isUnansweredIncoming) "missed" else st
-                        val dur = if (activeCallConnectedAtMs > 0L) ((System.currentTimeMillis() - activeCallConnectedAtMs) / 1000L).toInt() else 0
-                        val started = if (activeCallStartedAtMs > 0L) activeCallStartedAtMs else (System.currentTimeMillis() - dur * 1000L)
+                        val dur = if (snap.connectedAtMs > 0L) ((System.currentTimeMillis() - snap.connectedAtMs) / 1000L).toInt() else 0
+                        val started = if (snap.startedAtMs > 0L) snap.startedAtMs else (System.currentTimeMillis() - dur * 1000L)
                         db.upsertCall(JSONObject().apply {
                             put("call_id", finalCid)
-                            put("direction", activeCallDirection)
-                            put("sim_slot", activeCallSim)
-                            put("remote_number", activeCallNumber)
-                            if (activeCallContact.isNotBlank()) put("contact_name", activeCallContact)
+                            put("direction", snap.direction)
+                            put("sim_slot", snap.simSlot)
+                            put("remote_number", snap.number)
+                            if (snap.contact.isNotBlank()) put("contact_name", snap.contact)
                             put("status", savedStatus)
                             put("started_at", started)
                             put("duration_sec", dur)
                         })
                         if (isUnansweredIncoming) {
-                            showMissedCallNotification(activeCallSim, activeCallNumber, activeCallContact)
+                            ClientNotifications.showMissedCall(this, prefs, snap.simSlot, snap.number, snap.contact)
                         }
                         cleanupCall()
                     } else {
-                        if (activeCallId == null) {
-                            activeCallId = cid
-                            activeCallSim = p.optInt("sim_slot", activeCallSim)
-                            val num = p.optString("remote_number")
-                            activeCallNumber = num
-                            activeCallContact = db.lookupContactName(num) ?: ""
-                            activeCallDirection = if (st == "ringing") "incoming" else "outgoing"
-                            activeCallStartedAtMs = System.currentTimeMillis()
+                        val lookupName = if (cur.callId == null) db.lookupContactName(p.optString("remote_number")) ?: "" else ""
+                        val snap = updateCallState { prev ->
+                            val seeded = if (prev.callId == null) {
+                                prev.copy(
+                                    callId = cid,
+                                    simSlot = p.optInt("sim_slot", prev.simSlot),
+                                    number = p.optString("remote_number"),
+                                    contact = lookupName,
+                                    direction = if (st == "ringing") "incoming" else "outgoing",
+                                    startedAtMs = System.currentTimeMillis()
+                                )
+                            } else prev
+                            val withMic = if (hasMicFlag) seeded.copy(redmiMicMuted = micFlagVal) else seeded
+                            when (st) {
+                                "holding" -> withMic.copy(state = st).withHold(true)
+                                "active" -> withMic.copy(
+                                    state = st,
+                                    connectedAtMs = if (withMic.connectedAtMs == 0L) System.currentTimeMillis() else withMic.connectedAtMs
+                                ).withHold(false)
+                                else -> withMic.copy(state = st)
+                            }
                         }
-                        activeCallState = st
                         var notifAlreadyUpdated = false
-                        if (st == "holding") {
-                            applyHoldTransition(true)
-                        } else if (st == "active") {
-                            applyHoldTransition(false)
+                        if (st == "active") {
                             stopRinging()
-                            cancelCallNotification()
-                            cancelMissedCallNotification(this, activeCallNumber)
-                            if (activeCallConnectedAtMs == 0L) activeCallConnectedAtMs = System.currentTimeMillis()
-                            notifAlreadyUpdated = startWebRtcOnce(activeCallId ?: cid)
+                            ClientNotifications.cancelCall(this)
+                            ClientNotifications.cancelMissedCall(this, snap.number)
+                            if (webrtcInitiatedByThisClient) {
+                                notifAlreadyUpdated = startWebRtcOnce(snap.callId ?: cid)
+                            }
                         }
                         if (!notifAlreadyUpdated) updateServiceNotif("")
                     }
@@ -620,12 +705,20 @@ class ClientService : Service() {
                 }
             }
             "bridge.log" -> log("[Server] ${p.optString("msg")}")
-            "webrtc.answer" -> webRtc.handleAnswer(p.optString("sdp"))
-            "webrtc.ice" -> webRtc.addIceCandidate(
-                p.optString("candidate"),
-                p.optString("sdp_mid").ifBlank { null },
-                p.optInt("sdp_m_line_index", 0)
-            )
+            "webrtc.answer" -> {
+                val cid = p.optString("call_id")
+                if (cid.isNotBlank() && cid != activeCallId) return
+                webRtc.handleAnswer(p.optString("sdp"))
+            }
+            "webrtc.ice" -> {
+                val cid = p.optString("call_id")
+                if (cid.isNotBlank() && cid != activeCallId) return
+                webRtc.addIceCandidate(
+                    p.optString("candidate"),
+                    p.optString("sdp_mid").ifBlank { null },
+                    p.optInt("sdp_m_line_index", 0)
+                )
+            }
             "sms.incoming" -> {
                 val item = JSONObject().apply {
                     put("external_id", p.optString("external_id").ifBlank { UUID.randomUUID().toString() })
@@ -637,7 +730,7 @@ class ClientService : Service() {
                     put("ts", p.optLong("ts", System.currentTimeMillis()))
                 }
                 db.upsertSms(item, isRead = 0)
-                showSmsNotification(item.optInt("sim_slot"), item.optString("address"), item.optString("body"))
+                ClientNotifications.showSms(this, prefs, db, item.optInt("sim_slot"), item.optString("address"), item.optString("body"))
                 notifyEvent("sms")
             }
             "sms.status" -> {
@@ -645,7 +738,16 @@ class ClientService : Service() {
                 notifyEvent("sms")
             }
             "ussd.result" -> {
-                db.updateUssdResult(p.optString("request_id"), p.optString("status"), p.optString("response"))
+                val rid = p.optString("request_id")
+                val st = p.optString("status")
+                val resp = p.optString("response")
+                val meta = pendingUssdMeta.remove(rid)
+                pendingUssdResult = JSONObject().apply {
+                    put("code", meta?.second ?: "")
+                    put("sim_slot", meta?.first ?: 0)
+                    put("status", st)
+                    put("response", resp)
+                }
                 notifyEvent("ussd")
             }
             "sync.calls" -> {
@@ -665,12 +767,13 @@ class ClientService : Service() {
     }
 
     fun send(type: String, payload: JSONObject): Boolean {
-        if (prefs.connectionMode == "mqtt") return mqttClient?.send(type, payload) ?: false
+        val mode = activeMode
+        if (mode == "mqtt") return mqttClient?.send(type, payload) ?: false
         val socket = ws ?: return false
-        if (prefs.connectionMode == "cf") {
-            val secret = prefs.cfE2eKey
+        if (isRelayE2eMode(mode)) {
+            val secret = relayE2eSecret(mode)
             if (secret.isBlank()) return false
-            val sealed = MqttE2eCodec.sealEnvelope(getCfKey(secret), "c2s", type, payload)
+            val sealed = MqttE2eCodec.sealEnvelope(getRelayKey(secret), "c2s", type, payload)
             return socket.send(String(sealed, Charsets.UTF_8))
         }
         val env = JSONObject().apply {
@@ -698,30 +801,31 @@ class ClientService : Service() {
         }
         val cid = UUID.randomUUID().toString()
         val now = System.currentTimeMillis()
-        cancelMissedCallNotification(this, cleanNumber)
-        activeCallId = cid
-        activeCallSim = simSlot
-        activeCallNumber = cleanNumber
-        activeCallContact = db.lookupContactName(cleanNumber) ?: ""
-        activeCallDirection = "outgoing"
-        activeCallState = "dialing"
-        activeCallStartedAtMs = now
-        activeCallConnectedAtMs = 0L
-        activeCallHoldStartedAtMs = 0L
-        activeCallHeldTotalMs = 0L
-        activeCallMuted = false
-        activeCallHeld = false
-        activeCallRedmiMicMuted = true
+        ClientNotifications.cancelMissedCall(this, cleanNumber)
+        val contactName = db.lookupContactName(cleanNumber) ?: ""
+        updateCallState {
+            CallSnapshot(
+                callId = cid,
+                simSlot = simSlot,
+                number = cleanNumber,
+                contact = contactName,
+                direction = "outgoing",
+                state = "dialing",
+                startedAtMs = now,
+                redmiMicMuted = true
+            )
+        }
         db.upsertCall(JSONObject().apply {
             put("call_id", cid)
             put("direction", "outgoing")
             put("sim_slot", simSlot)
             put("remote_number", cleanNumber)
-            if (activeCallContact.isNotBlank()) put("contact_name", activeCallContact)
+            if (contactName.isNotBlank()) put("contact_name", contactName)
             put("status", "dialing")
             put("started_at", now)
         })
-        if (prefs.connectionMode == "cf") ws?.send("""{"type":"relay.ice_request"}""")
+        webrtcInitiatedByThisClient = true
+        if (isRelayE2eMode(activeMode)) ws?.send("""{"type":"relay.ice_request"}""")
         send("call.dial", JSONObject().apply {
             put("call_id", cid)
             put("sim_slot", simSlot)
@@ -733,10 +837,11 @@ class ClientService : Service() {
     }
 
     fun answerCurrent() {
-        val cid = activeCallId ?: return
+        val cid = callSnapshot.callId ?: return
         stopRinging()
-        cancelCallNotification()
-        activeCallState = "connecting"
+        ClientNotifications.cancelCall(this)
+        webrtcInitiatedByThisClient = true
+        updateCallState { it.copy(state = "connecting") }
         send("call.answer", JSONObject().put("call_id", cid))
         if (!startWebRtcOnce(cid)) updateServiceNotif("")
         notifyEvent("call")
@@ -747,16 +852,17 @@ class ClientService : Service() {
         webRtcStartedForCallId = callId
         startForegroundSafe("", withMicrophone = true)
         webRtc.startOffer(callId, effectiveIceServers())
+        webRtc.setMuted(callSnapshot.muted)
         return true
     }
 
     private fun effectiveIceServers(): List<PeerConnection.IceServer> {
-        if (prefs.connectionMode == "cf") {
+        if (activeMode == "cf") {
             return dynamicIceServers.ifEmpty {
                 listOf(PeerConnection.IceServer.builder("stun:stun.cloudflare.com:3478").createIceServer())
             }
         }
-        if (prefs.connectionMode != "mqtt") return dynamicIceServers
+        if (activeMode != "mqtt") return dynamicIceServers
         val out = mutableListOf(PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer())
         if (prefs.turnUrl.isNotBlank()) {
             val b = PeerConnection.IceServer.builder(prefs.turnUrl)
@@ -769,23 +875,24 @@ class ClientService : Service() {
     }
 
     fun rejectOrHangup() {
-        val cid = activeCallId
+        val snap = callSnapshot
+        val cid = snap.callId
         if (cid == null) {
             cleanupCall()
             notifyEvent("call")
             return
         }
         rememberEndedCall(cid)
-        val isRinging = activeCallState == "ringing"
+        val isRinging = snap.state == "ringing"
         if (isRinging) lastRejectedCallId = cid
-        val dur = if (activeCallConnectedAtMs > 0L) ((System.currentTimeMillis() - activeCallConnectedAtMs) / 1000L).toInt() else 0
-        val started = if (activeCallStartedAtMs > 0L) activeCallStartedAtMs else (System.currentTimeMillis() - dur * 1000L)
+        val dur = if (snap.connectedAtMs > 0L) ((System.currentTimeMillis() - snap.connectedAtMs) / 1000L).toInt() else 0
+        val started = if (snap.startedAtMs > 0L) snap.startedAtMs else (System.currentTimeMillis() - dur * 1000L)
         db.upsertCall(JSONObject().apply {
             put("call_id", cid)
-            put("direction", activeCallDirection.ifBlank { "incoming" })
-            put("sim_slot", activeCallSim)
-            put("remote_number", activeCallNumber)
-            if (activeCallContact.isNotBlank()) put("contact_name", activeCallContact)
+            put("direction", snap.direction.ifBlank { "incoming" })
+            put("sim_slot", snap.simSlot)
+            put("remote_number", snap.number)
+            if (snap.contact.isNotBlank()) put("contact_name", snap.contact)
             put("status", if (isRinging) "rejected" else "ended")
             put("started_at", started)
             put("duration_sec", dur)
@@ -797,9 +904,9 @@ class ClientService : Service() {
     }
 
     fun setMuted(muted: Boolean) {
-        activeCallMuted = muted
+        val snap = updateCallState { it.copy(muted = muted) }
         webRtc.setMuted(muted)
-        activeCallId?.let { send("call.mute", JSONObject().put("call_id", it).put("muted", muted)) }
+        snap.callId?.let { send("call.mute", JSONObject().put("call_id", it).put("muted", muted)) }
     }
 
     fun cycleAudioRoute(): AudioRoute = webRtc.cycleAudioRoute()
@@ -809,14 +916,14 @@ class ClientService : Service() {
     fun previewHeadset(): Pair<Boolean, String>? = webRtc.previewHeadset()
 
     fun setHold(held: Boolean) {
-        applyHoldTransition(held)
-        activeCallId?.let { send("call.hold", JSONObject().put("call_id", it).put("held", held)) }
-        if (activeCallState != "idle") updateServiceNotif("")
+        val snap = updateCallState { it.withHold(held) }
+        snap.callId?.let { send("call.hold", JSONObject().put("call_id", it).put("held", held)) }
+        if (snap.state != "idle") updateServiceNotif("")
     }
 
     fun setPhoneMicMuted(muted: Boolean) {
-        activeCallRedmiMicMuted = muted
-        activeCallId?.let { send("call.mute_phone_mic", JSONObject().put("call_id", it).put("muted", muted)) }
+        val snap = updateCallState { it.copy(redmiMicMuted = muted) }
+        snap.callId?.let { send("call.mute_phone_mic", JSONObject().put("call_id", it).put("muted", muted)) }
     }
 
     fun sendDtmf(digit: String) {
@@ -831,7 +938,7 @@ class ClientService : Service() {
             put("external_id", extId)
             put("direction", "outgoing")
             put("sim_slot", simSlot)
-            put("address", address.trim())
+            put("address", cleanAddr)
             put("body", body)
             put("status", "queued")
             put("ts", System.currentTimeMillis())
@@ -847,13 +954,12 @@ class ClientService : Service() {
 
     fun sendUssd(code: String, simSlot: Int) {
         val rid = UUID.randomUUID().toString()
-        db.upsertUssd(rid, simSlot, code, "pending", null)
+        pendingUssdMeta[rid] = simSlot to code
         send("ussd.send", JSONObject().apply {
             put("request_id", rid)
             put("sim_slot", simSlot)
             put("code", code)
         })
-        notifyEvent("ussd")
     }
 
     fun requestSync() { send("sync.request", JSONObject()) }
@@ -898,6 +1004,11 @@ class ClientService : Service() {
         send("settings.updated", JSONObject().put("routing_mode", mode))
     }
 
+    fun updateServerChargeLimit(enabled: Boolean): Boolean {
+        prefs.serverChargeLimitEnabled = enabled
+        return send("settings.updated", JSONObject().put("charge_limit_enabled", enabled))
+    }
+
     private fun parseIceServers(arr: JSONArray) {
         val out = SharedHelpers.parseIceServers(arr)
         if (out.isNotEmpty()) dynamicIceServers = out
@@ -905,21 +1016,11 @@ class ClientService : Service() {
 
     private fun cleanupCall() {
         stopRinging()
-        cancelCallNotification()
+        ClientNotifications.cancelCall(this)
         webRtc.close()
         webRtcStartedForCallId = null
-        activeCallId = null
-        activeCallDirection = ""
-        activeCallNumber = ""
-        activeCallContact = ""
-        activeCallState = "idle"
-        activeCallStartedAtMs = 0L
-        activeCallConnectedAtMs = 0L
-        activeCallHoldStartedAtMs = 0L
-        activeCallHeldTotalMs = 0L
-        activeCallMuted = false
-        activeCallHeld = false
-        activeCallRedmiMicMuted = true
+        webrtcInitiatedByThisClient = false
+        updateCallState { CallSnapshot() }
         lastStatsText = "Connecting..."
         if (!stoppedByUser) {
             startForegroundSafe(currentServiceStatusText(), withMicrophone = false)
@@ -950,73 +1051,12 @@ class ClientService : Service() {
     }
 
     private fun openCallScreen(incoming: Boolean) {
-        val fullIntent = openCallIntent(this)
         if (incoming) {
-            val pi = PendingIntent.getActivity(this, 10, fullIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-            val n = NotificationCompat.Builder(this, CHANNEL_CALL)
-                .setSmallIcon(R.drawable.ic_call_in)
-                .setContentTitle(getString(R.string.notif_incoming_fmt, prefs.formatSimEndpoint(activeCallSim)))
-                .setContentText(callCallerName(this))
-                .setContentIntent(pi)
-                .setPriority(NotificationCompat.PRIORITY_MAX)
-                .setCategory(NotificationCompat.CATEGORY_CALL)
-                .setFullScreenIntent(pi, true)
-                .setOngoing(true)
-                .build()
-            getSystemService(NotificationManager::class.java).notify(NOTIF_CALL, n)
+            ClientNotifications.showIncomingCall(this, prefs, callSnapshot)
         }
         updateServiceNotif("")
         // Launches immediately when app is foreground, screen locked, or SYSTEM_ALERT_WINDOW is granted.
-        runCatching { startActivity(fullIntent) }
-    }
-
-    private fun cancelCallNotification() {
-        getSystemService(NotificationManager::class.java).cancel(NOTIF_CALL)
-    }
-
-    private fun showSmsNotification(slot: Int, address: String, body: String) {
-        val tag = smsNotifTag(slot, address)
-        val open = Intent(this, SmsThreadActivity::class.java).apply {
-            putExtra("sim_slot", slot)
-            putExtra("address", address)
-        }
-        val reqCode = tag.hashCode()
-        val pi = PendingIntent.getActivity(this, reqCode, open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        val builder = NotificationCompat.Builder(this, CHANNEL_SMS)
-            .setSmallIcon(R.drawable.ic_sms)
-            .setContentTitle("SMS ${prefs.formatSimShort(slot)} · ${db.lookupContactName(address) ?: address}")
-            .setContentText(body)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
-            .setContentIntent(pi)
-            .setAutoCancel(true)
-        ClientLogic.extractOtpCode(body)?.let { code ->
-            val copyIntent = Intent(this, CopyOtpReceiver::class.java).apply {
-                putExtra("otp_code", code)
-                putExtra("notif_id", NOTIF_SMS)
-                putExtra("notif_tag", tag)
-            }
-            val copyPi = PendingIntent.getBroadcast(this, reqCode, copyIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-            builder.addAction(0, getString(R.string.notif_copy_code_fmt, code), copyPi)
-        }
-        getSystemService(NotificationManager::class.java).notify(tag, NOTIF_SMS, builder.build())
-    }
-
-    private fun showMissedCallNotification(slot: Int, number: String, contact: String) {
-        val tag = missedNotifTag(slot, number)
-        val open = Intent(this, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-            putExtra("open_tab", "history")
-        }
-        val pi = PendingIntent.getActivity(this, tag.hashCode(), open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        val who = contact.ifBlank { number.ifBlank { getString(R.string.call_unknown) } }
-        val n = NotificationCompat.Builder(this, CHANNEL_CALL)
-            .setSmallIcon(R.drawable.ic_call_missed)
-            .setContentTitle(getString(R.string.notif_missed_fmt, prefs.formatSimShort(slot)))
-            .setContentText(who)
-            .setContentIntent(pi)
-            .setAutoCancel(true)
-            .build()
-        getSystemService(NotificationManager::class.java).notify(tag, NOTIF_MISSED, n)
+        runCatching { startActivity(openCallIntent(this)) }
     }
 
     private fun startOfflineWatchdog() {
@@ -1026,17 +1066,24 @@ class ClientService : Service() {
                 delay(5_000)
                 if (!stoppedByUser && prefs.clientEnabled) {
                     val now = System.currentTimeMillis()
-                    if (prefs.connectionMode == "mqtt" && connected && now - lastMqttPingSentMs >= 20_000L) {
+                    if (serverUpdatingUntilMs > 0L && now >= serverUpdatingUntilMs) {
+                        serverUpdatingUntilMs = 0L
+                        serverRestartObserved = false
+                        getSystemService(NotificationManager::class.java).cancel(AppUpdater.NOTIF_UPDATE)
+                        notifyEvent("ota_done")
+                    }
+                    val mode = activeMode
+                    if (mode == "mqtt" && connected && now - lastMqttPingSentMs >= 20_000L) {
                         lastMqttPingSentMs = now
                         send("ping", JSONObject())
                     }
-                    if (prefs.connectionMode == "mqtt" && phoneOnline && lastMqttServerSeenMs > 0L &&
+                    if (mode == "mqtt" && phoneOnline && lastMqttServerSeenMs > 0L &&
                         now - lastMqttServerSeenMs > 55_000L
                     ) {
                         applyPhoneOnline(false)
                         notifyEvent("connection")
                     }
-                    val hasInFlight = if (prefs.connectionMode == "mqtt") {
+                    val hasInFlight = if (mode == "mqtt") {
                         mqttClient?.hasActiveSocket() == true
                     } else {
                         synchronized(wsLock) { ws != null }
@@ -1047,7 +1094,7 @@ class ClientService : Service() {
                     if (!phoneOnline && offlineSinceMs > 0L) {
                         if (now - offlineSinceMs >= 5 * 60_000L && ClientLogic.shouldEmitAlert(lastOfflineAlertMs, now, 30 * 60_000L)) {
                             lastOfflineAlertMs = now
-                            val hint = getString(if (prefs.connectionMode == "p2p") R.string.alert_offline_hint_p2p else R.string.alert_offline_hint_net)
+                            val hint = getString(if (mode == "p2p") R.string.alert_offline_hint_p2p else R.string.alert_offline_hint_net)
                             showHealthAlert(NOTIF_ALERT_OFFLINE, getString(R.string.alert_offline_title), hint)
                         }
                     }
@@ -1066,12 +1113,14 @@ class ClientService : Service() {
         scope.launch {
             try {
                 val info = runCatching { AppUpdater.fetchLatestRelease() }.getOrNull() ?: return@launch
+                AppUpdater.latestRelease = info
                 val clientVer = AppUpdater.installedVersionName(this@ClientService)
                 val serverVer = lastTelemetry?.optString("app_version")?.takeIf { it.isNotBlank() }
                 // Only cache the 12h check timestamp once the server version is also known.
                 if (serverVer != null) prefs.lastUpdateCheckMs = System.currentTimeMillis()
                 val targets = AppUpdater.evaluateTargets(info, clientVer, serverVer)
                 AppUpdater.notifyUpdateAvailableIfNew(this@ClientService, prefs, info.tag, targets.clientNew, targets.serverNew)
+                notifyEvent("update_available")
             } finally {
                 AppUpdater.checkInFlight.set(false)
             }
@@ -1096,18 +1145,8 @@ class ClientService : Service() {
         }
     }
 
-    private fun showHealthAlert(id: Int, title: String, text: String) {
-        val pi = PendingIntent.getActivity(this, id, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
-        val n = NotificationCompat.Builder(this, CHANNEL_ALERTS)
-            .setSmallIcon(R.drawable.ic_notif_client)
-            .setContentTitle(title)
-            .setContentText(text)
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setContentIntent(pi)
-            .setAutoCancel(true)
-            .build()
-        getSystemService(NotificationManager::class.java).notify(id, n)
-    }
+    private fun showHealthAlert(id: Int, title: String, text: String) =
+        ClientNotifications.showHealthAlert(this, id, title, text)
 
     private fun scheduleReconnect(immediate: Boolean = false) {
         if (!immediate && reconnectJob?.isActive == true) return
@@ -1119,79 +1158,19 @@ class ClientService : Service() {
         }
     }
 
-    private fun createChannels() {
-        val nm = getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(NotificationChannel(CHANNEL_SERVICE, getString(R.string.ch_service), NotificationManager.IMPORTANCE_LOW))
-        nm.createNotificationChannel(NotificationChannel(CHANNEL_CALL, getString(R.string.ch_calls), NotificationManager.IMPORTANCE_HIGH))
-        nm.createNotificationChannel(NotificationChannel(CHANNEL_SMS, getString(R.string.ch_sms), NotificationManager.IMPORTANCE_HIGH))
-        nm.createNotificationChannel(NotificationChannel(CHANNEL_ALERTS, getString(R.string.ch_alerts), NotificationManager.IMPORTANCE_HIGH))
-    }
-
     private fun currentServiceStatusText(): String = when {
         phoneOnline -> {
             val t = lastTelemetry
             val pct = if (t != null && t.has("battery_pct")) t.optInt("battery_pct") else null
             ClientLogic.formatOnlineNotification(pct, t?.optBoolean("is_charging") == true, getString(R.string.status_online))
         }
-        connected && (prefs.connectionMode == "vps" || prefs.connectionMode == "cf") ->
-            "${prefs.connectionMode.uppercase()} online · server offline"
+        connected && isRelayE2eMode(activeMode) ->
+            "${activeMode.uppercase()} online · server offline"
         else -> "Server unreachable — retrying in 5s"
     }
 
-    private fun buildServiceNotification(text: String): Notification {
-        val st = activeCallState
-        if (st != "idle") {
-            val pi = PendingIntent.getActivity(
-                this,
-                11,
-                openCallIntent(this),
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-            )
-            // Keep NOTIF_CALL as the sole caller card while ringing; still route taps on NOTIF_SVC to IncomingCallActivity.
-            if (st == "ringing") {
-                return NotificationCompat.Builder(this, CHANNEL_SERVICE)
-                    .setSmallIcon(R.drawable.ic_notif_client)
-                    .setContentTitle(text.ifBlank { currentServiceStatusText() })
-                    .setContentIntent(pi)
-                    .setOngoing(true)
-                    .setOnlyAlertOnce(true)
-                    .build()
-            }
-            val effectiveState = if (activeCallHeld && st == "active") "holding" else st
-            val baseMs = effectiveCallConnectedBaseMs()
-            val showChrono = effectiveState == "active" && baseMs > 0L
-            val stateText = formatCallState(this, effectiveState)
-            val sim = prefs.formatSimEndpoint(activeCallSim)
-            return NotificationCompat.Builder(this, CHANNEL_SERVICE)
-                .setSmallIcon(R.drawable.ic_call)
-                .setContentTitle(callCallerName(this))
-                .setContentText("$stateText · $sim")
-                .setCategory(NotificationCompat.CATEGORY_CALL)
-                .setContentIntent(pi)
-                .setOngoing(true)
-                .setOnlyAlertOnce(true)
-                .setShowWhen(showChrono)
-                .apply {
-                    if (showChrono) {
-                        setWhen(baseMs)
-                        setUsesChronometer(true)
-                    }
-                }
-                .build()
-        }
-        val pi = PendingIntent.getActivity(
-            this,
-            0,
-            Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        return NotificationCompat.Builder(this, CHANNEL_SERVICE)
-            .setSmallIcon(R.drawable.ic_notif_client)
-            .setContentTitle(text.ifBlank { currentServiceStatusText() })
-            .setContentIntent(pi)
-            .setOngoing(true)
-            .build()
-    }
+    private fun buildServiceNotification(text: String): Notification =
+        ClientNotifications.buildServiceNotification(this, prefs, callSnapshot, text.ifBlank { currentServiceStatusText() })
 
     private fun applyPhoneOnline(online: Boolean) {
         phoneOnline = online
@@ -1201,7 +1180,9 @@ class ClientService : Service() {
             getSystemService(NotificationManager::class.java).cancel(NOTIF_ALERT_OFFLINE)
             updateOnlineNotification()
         } else {
-            if (offlineSinceMs == 0L) offlineSinceMs = System.currentTimeMillis()
+            val now = System.currentTimeMillis()
+            if (now < serverUpdatingUntilMs) serverRestartObserved = true
+            if (offlineSinceMs == 0L) offlineSinceMs = now
             updateServiceNotif(currentServiceStatusText())
         }
     }
@@ -1211,15 +1192,16 @@ class ClientService : Service() {
     }
 
     private fun updateServiceNotif(text: String) {
+        if (stoppedByUser || !prefs.clientEnabled) return
         getSystemService(NotificationManager::class.java).notify(NOTIF_SVC, buildServiceNotification(text))
     }
 
-    private fun getCfKey(secret: String): javax.crypto.spec.SecretKeySpec {
-        val existing = cachedCfKey
-        if (existing != null && cachedCfSecret == secret) return existing
+    private fun getRelayKey(secret: String): javax.crypto.spec.SecretKeySpec {
+        val existing = cachedRelayKey
+        if (existing != null && cachedRelaySecret == secret) return existing
         return MqttE2eCodec.deriveKey(secret).also {
-            cachedCfSecret = secret
-            cachedCfKey = it
+            cachedRelaySecret = secret
+            cachedRelayKey = it
         }
     }
 
@@ -1227,13 +1209,16 @@ class ClientService : Service() {
 
     override fun onDestroy() {
         stoppedByUser = true
+        reconnectJob?.cancel()
+        offlineWatchJob?.cancel()
         networkCallback?.let { cb -> runCatching { connectivityManager?.unregisterNetworkCallback(cb) } }
         networkCallback = null
         cleanupCall()
         mqttClient?.disconnect()
         mqttClient = null
         mqttConfigKey = null
-        ws?.close(1000, "destroy")
+        val prevWs = synchronized(wsLock) { ws.also { ws = null } }
+        prevWs?.cancel()
         http.dispatcher.executorService.shutdown()
         http.connectionPool.evictAll()
         webRtc.release()
@@ -1241,6 +1226,7 @@ class ClientService : Service() {
         connected = false
         phoneOnline = false
         instance = null
+        runCatching { getSystemService(NotificationManager::class.java).cancel(NOTIF_SVC) }
         super.onDestroy()
     }
 

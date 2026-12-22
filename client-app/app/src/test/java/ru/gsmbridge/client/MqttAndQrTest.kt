@@ -1,7 +1,10 @@
 package ru.gsmbridge.client
 
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -51,8 +54,27 @@ class MqttAndQrTest {
 
         val oldV1 = """{"v":1,"m":"mqtt","t":"abc","exp":${now + 60_000L}}"""
         assertTrue(PairQr.parseJson(oldV1, now).isFailure)
-        val expiredVps = """{"v":2,"m":"vps","a":"https://vps.example","exp":${now - 1}}"""
-        assertTrue(PairQr.parseJson(expiredVps, now).isFailure)
+        val vpsNoPk = """{"v":2,"m":"vps","a":"https://vps.example","exp":${now + 60_000L}}"""
+        assertTrue(PairQr.parseJson(vpsNoPk, now).isFailure)
+        val vpsWithPk = """{"v":2,"m":"vps","a":"https://vps.example","pk":"vps-pk","exp":${now + 60_000L}}"""
+        val vpsParsed = PairQr.parseJson(vpsWithPk, now).getOrThrow()
+        assertEquals("vps", vpsParsed.mode)
+        assertEquals("https://vps.example", vpsParsed.addr)
+        assertEquals("vps-pk", vpsParsed.pairKey)
+        val vpsGrant = PairQr.parseGrant(
+            JSONObject("""{"mode":"vps","addr":"https://vps.example","token":"vps-e2e","vps_client_token":"vps-cli-tok"}"""),
+            "vps",
+            ""
+        ).getOrThrow()
+        assertEquals("vps-e2e", vpsGrant.token)
+        assertEquals("vps-cli-tok", vpsGrant.vpsClientToken)
+        val vpsGrantCompat = PairQr.parseGrant(
+            JSONObject("""{"mode":"vps","token":"vps-e2e","cf_client_token":"compat-tok"}"""),
+            "vps",
+            "https://vps.example"
+        ).getOrThrow()
+        assertEquals("compat-tok", vpsGrantCompat.vpsClientToken)
+        assertTrue(PairQr.parseGrant(JSONObject("""{"mode":"vps","token":"vps-e2e"}"""), "vps", "").isFailure)
 
         val cfQr = """{"v":2,"m":"cf","a":"https://relay.example.workers.dev","pk":"cf-pk","exp":${now + 60_000L}}"""
         val cfParsed = PairQr.parseJson(cfQr, now).getOrThrow()
@@ -81,5 +103,55 @@ class MqttAndQrTest {
         assertNull(SharedHelpers.parseRelayControl("""{"type":"phone.telemetry","payload":{}}"""))
         assertNull(SharedHelpers.parseRelayControl("""{"type":"relay.welcome",""""))
         assertNull(SharedHelpers.parseRelayControl("dGhpcy1pcy1lMmUtY2lwaGVydGV4dA=="))
+    }
+
+    @Test
+    fun sharedHelpers_parseIceServers_handlesStringAndArrayUrlsWithCredentials() {
+        val arr = JSONArray()
+            .put(JSONObject().put("urls", "stun:stun.cloudflare.com:3478"))
+            .put(
+                JSONObject()
+                    .put("urls", JSONArray().put("turn:turn.example.com:3478").put("turns:turn.example.com:5349"))
+                    .put("username", "user1")
+                    .put("credential", "pass1")
+            )
+            .put(JSONObject().put("urls", ""))
+            .put(JSONObject())
+        val parsed = SharedHelpers.parseIceServers(arr)
+        assertEquals(2, parsed.size)
+        assertEquals(listOf("stun:stun.cloudflare.com:3478"), parsed[0].urls)
+        assertEquals("", parsed[0].username)
+        assertEquals(listOf("turn:turn.example.com:3478", "turns:turn.example.com:5349"), parsed[1].urls)
+        assertEquals("user1", parsed[1].username)
+        assertEquals("pass1", parsed[1].password)
+    }
+
+    @Test
+    fun sharedHelpers_preferOpusFec_appendsDtxAndBitrateCap() {
+        val sdp = "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=fmtp:111 minptime=10;useinbandfec=1\r\na=fmtp:103 apt=111\r\n"
+        val patched = SharedHelpers.preferOpusFec(sdp)
+        assertTrue(patched.contains("a=fmtp:111 minptime=10;useinbandfec=1;usedtx=1;maxaveragebitrate=32000"))
+        assertTrue(patched.contains("a=fmtp:103 apt=111"))
+        assertFalse(patched.contains("a=fmtp:103 apt=111;usedtx"))
+    }
+
+    @Test
+    fun sharedHelpers_buildRelayWsUrl_upgradesSchemeAndNormalizesPaths() {
+        assertEquals(
+            "wss://relay.example.com/ws/bridge/web",
+            SharedHelpers.buildRelayWsUrl("https://relay.example.com/", "/ws/bridge/web")
+        )
+        assertEquals(
+            "wss://relay.example.com/ws/bridge/pair?room=abc&role=client",
+            SharedHelpers.buildRelayWsUrl("http://relay.example.com/ws/bridge/phone", "/ws/bridge/pair?room=abc&role=client")
+        )
+        assertEquals(
+            "ws://127.0.0.1:8080/ws/bridge/web",
+            SharedHelpers.buildRelayWsUrl("http://127.0.0.1:8080", "/ws/bridge/web")
+        )
+        assertEquals(
+            "wss://relay.example.com/ws/custom",
+            SharedHelpers.buildRelayWsUrl("wss://relay.example.com/ws/custom", "/ws/bridge/web")
+        )
     }
 }

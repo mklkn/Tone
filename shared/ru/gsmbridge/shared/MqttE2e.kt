@@ -272,7 +272,9 @@ class MqttE2eClient(
         }
     }
 
-    private val brokers = customBrokerUrl.trim().takeIf { it.isNotBlank() }?.let { listOf(it) } ?: DEFAULT_BROKERS
+    private val brokers = customBrokerUrl.trim().takeIf { it.isNotBlank() }?.let {
+        listOf(SharedHelpers.normalizeMqttBrokerUrl(it))
+    } ?: DEFAULT_BROKERS
     private val topicRoot = "tone/${MqttE2eCodec.topicId(secret)}"
     private val pubDir = if (role == "server") "s2c" else "c2s"
     private val subDir = if (role == "server") "c2s" else "s2c"
@@ -306,40 +308,56 @@ class MqttE2eClient(
         if (disposed) return
         closedByUser = false
         val url = brokers[brokerIdx % brokers.size]
-        val req = Request.Builder()
-            .url(url)
-            .header("Sec-WebSocket-Protocol", "mqtt")
-            .build()
-        val prev: WebSocket?
+        val req = runCatching {
+            Request.Builder()
+                .url(url)
+                .header("Sec-WebSocket-Protocol", "mqtt")
+                .build()
+        }.getOrElse { e ->
+            onLog("MQTT invalid broker URL ($url): ${e.message}")
+            onStateChange(false, "invalid broker URL")
+            return
+        }
+        var prev: WebSocket? = null
+        var openError: Throwable? = null
         synchronized(wsLock) {
             if (disposed) return
             prev = ws
             synchronized(rxLock) { rxBuf = ByteArray(0) }
-            ws = http.newWebSocket(req, object : WebSocketListener() {
-                private fun isCurrent(socket: WebSocket): Boolean = synchronized(wsLock) { ws === socket }
+            ws = runCatching {
+                http.newWebSocket(req, object : WebSocketListener() {
+                    private fun isCurrent(socket: WebSocket): Boolean = synchronized(wsLock) { ws === socket }
 
-                override fun onOpen(webSocket: WebSocket, response: Response) {
-                    if (!isCurrent(webSocket)) return
-                    val cid = "tone-$role-${UUID.randomUUID().toString().take(8)}"
-                    webSocket.send(MqttCodec.encodeConnect(cid).toByteString())
-                    onLog("MQTT WS opened ($url), authenticating...")
-                }
+                    override fun onOpen(webSocket: WebSocket, response: Response) {
+                        if (!isCurrent(webSocket)) return
+                        val cid = "tone-$role-${UUID.randomUUID().toString().take(8)}"
+                        webSocket.send(MqttCodec.encodeConnect(cid).toByteString())
+                        onLog("MQTT WS opened ($url), authenticating...")
+                    }
 
-                override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-                    if (!isCurrent(webSocket)) return
-                    handleRawBytes(webSocket, bytes.toByteArray())
-                }
+                    override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                        if (!isCurrent(webSocket)) return
+                        handleRawBytes(webSocket, bytes.toByteArray())
+                    }
 
-                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                    handleDisconnect(webSocket, "MQTT closed ($code): $reason")
-                }
+                    override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                        handleDisconnect(webSocket, "MQTT closed ($code): $reason")
+                    }
 
-                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                    handleDisconnect(webSocket, "MQTT error ($url): ${t.message}")
-                }
-            })
+                    override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                        handleDisconnect(webSocket, "MQTT error ($url): ${t.message}")
+                    }
+                })
+            }.getOrElse { e ->
+                openError = e
+                null
+            }
         }
         prev?.cancel()
+        openError?.let { e ->
+            onLog("MQTT failed to open WebSocket ($url): ${e.message}")
+            onStateChange(false, "invalid broker URL")
+        }
     }
 
     private fun handleDisconnect(socket: WebSocket, detail: String) {

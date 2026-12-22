@@ -108,4 +108,43 @@ class BridgeLogicTest {
         )
         assertEquals(listOf("android:99", "android:10", "android:5"), merged)
     }
+
+    @Test
+    fun buildChargeControlScript_ordersPreferredTargetAndRespectsSkipTargets() {
+        val disableScript = RootHelper.buildChargeControlScript(enabled = false)
+        assertTrue(disableScript.contains("-d"))
+        assertTrue(disableScript.contains("echo '1' > '/sys/devices/platform/charger/bypass_charger'"))
+        assertTrue(disableScript.contains("echo '0 1' > '/proc/mtk_battery_cmd/current_cmd'"))
+        assertTrue(disableScript.indexOf("OK:acc") < disableScript.indexOf("OK:/sys/devices/platform/charger/bypass_charger"))
+
+        val preferred = "/sys/class/power_supply/battery/input_suspend"
+        val enablePreferred = RootHelper.buildChargeControlScript(
+            enabled = true,
+            skipTargets = setOf("acc", "/sys/devices/platform/charger/bypass_charger"),
+            preferredTarget = preferred
+        )
+        assertTrue(enablePreferred.contains("echo '0' > '$preferred'"))
+        assertFalse(enablePreferred.contains("OK:acc"))
+        assertFalse(enablePreferred.contains("bypass_charger"))
+        assertTrue(
+            enablePreferred.indexOf("OK:$preferred") <
+                enablePreferred.indexOf("OK:/sys/class/power_supply/mtk-master-charger/charging_enabled")
+        )
+    }
+
+    @Test
+    fun constantTimeEquals_rejectsEmptyAndMismatchedTokens() {
+        assertTrue(P2pWsServer.constantTimeEquals("secret-token-123", "secret-token-123"))
+        assertFalse(P2pWsServer.constantTimeEquals("secret-token-123", "secret-token-124"))
+        assertFalse(P2pWsServer.constantTimeEquals("short", "longer-token"))
+        assertFalse(P2pWsServer.constantTimeEquals("", ""))
+        assertFalse(P2pWsServer.constantTimeEquals("tok", ""))
+    }
+
+    @Test
+    fun resetHalMutesWith_clearsDownlinkAndUplinkMutes() {
+        val sent = mutableListOf<String>()
+        BridgeInCallService.resetHalMutesWith { sent.add(it) }
+        assertEquals(listOf("Set_SpeechCall_DL_Mute=0", "Set_SpeechCall_UL_Mute=0"), sent)
+    }
 }

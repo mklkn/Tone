@@ -23,7 +23,8 @@ object PairClaimer {
 
     fun claim(payload: PairQrShared.PairPayload): Result<PairQr.PairGrant> = when (payload.mode) {
         "mqtt" -> claimOverMqtt(payload)
-        "cf" -> claimOverCf(payload)
+        "cf" -> claimOverRelay(payload, pathPrefix = "/ws/pair", label = "Cloudflare Worker")
+        "vps" -> claimOverRelay(payload, pathPrefix = "/ws/bridge/pair", label = "VPS Relay")
         else -> claimOverP2p(payload)
     }
 
@@ -122,11 +123,15 @@ object PairClaimer {
         }
     }
 
-    private fun claimOverCf(payload: PairQrShared.PairPayload): Result<PairQr.PairGrant> = runCatching {
+    private fun claimOverRelay(
+        payload: PairQrShared.PairPayload,
+        pathPrefix: String,
+        label: String
+    ): Result<PairQr.PairGrant> = runCatching {
         val room = MqttE2eCodec.topicId(payload.pairKey)
         val key = MqttE2eCodec.deriveKey(payload.pairKey)
         val replay = ReplayGuard()
-        val url = SharedHelpers.buildRelayWsUrl(payload.addr, "/ws/pair?room=$room&role=client")
+        val url = SharedHelpers.buildRelayWsUrl(payload.addr, "$pathPrefix?room=$room&role=client")
         val done = CountDownLatch(1)
         val result = AtomicReference<Result<PairQr.PairGrant>?>()
         val socket = p2pHttp.newWebSocket(Request.Builder().url(url).build(), object : WebSocketListener() {
@@ -140,7 +145,7 @@ object PairClaimer {
                     key, "s2c", replay, text.toByteArray(Charsets.UTF_8)
                 ) ?: return
                 if (type == "pair.grant") {
-                    result.set(PairQr.parseGrant(body, "cf", payload.addr))
+                    result.set(PairQr.parseGrant(body, payload.mode, payload.addr))
                     done.countDown()
                     webSocket.close(1000, "done")
                 }
@@ -159,11 +164,18 @@ object PairClaimer {
                 }
             }
 
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                if (result.get() == null) {
+                    result.set(Result.failure(IllegalStateException("QR already used or expired (code $code)")))
+                    done.countDown()
+                }
+            }
+
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 if (result.get() == null) {
                     val code = response?.code
                     val msg = if (code == 410) "QR already used, expired, or Tone Server did not open pairing"
-                    else "Could not reach Cloudflare Worker: ${t.message}"
+                    else "Could not reach $label: ${t.message}"
                     result.set(Result.failure(IllegalStateException(msg)))
                     done.countDown()
                 }
@@ -171,7 +183,7 @@ object PairClaimer {
         })
         try {
             if (!done.await(CLAIM_TIMEOUT_SEC, TimeUnit.SECONDS)) {
-                error("Key exchange timed out (Cloudflare) — check that server is running")
+                error("Key exchange timed out ($label) — check that server is running")
             }
             result.get()?.getOrThrow() ?: error("Empty key-exchange response")
         } finally {

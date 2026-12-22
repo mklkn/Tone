@@ -5,7 +5,9 @@ import org.java_websocket.handshake.ClientHandshake
 import org.java_websocket.server.WebSocketServer
 import org.json.JSONObject
 import ru.gsmbridge.shared.SharedHelpers
+import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.NetworkInterface
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.util.UUID
@@ -37,8 +39,9 @@ class P2pWsServer(
 
     override fun onOpen(conn: WebSocket, handshake: ClientHandshake) {
         val remoteIp = conn.remoteSocketAddress?.address?.hostAddress ?: ""
-        if (!isTailscaleOrLoopback(remoteIp)) {
-            onLog("P2P WS: rejected non-Tailscale address ($remoteIp)")
+        val localAddr = conn.localSocketAddress?.address
+        if (!isTailscaleOrLoopback(remoteIp) || !isAllowedLocalAddress(localAddr)) {
+            onLog("P2P WS: rejected non-Tailscale address ($remoteIp on ${localAddr?.hostAddress ?: "?"})")
             conn.close(4403, "tailscale_only")
             return
         }
@@ -121,5 +124,12 @@ class P2pWsServer(
         }
 
         internal fun isTailscaleOrLoopback(rawIp: String): Boolean = SharedHelpers.isTailscaleOrLoopback(rawIp)
+
+        internal fun isAllowedLocalAddress(localAddr: InetAddress?): Boolean {
+            if (localAddr == null) return false
+            if (localAddr.isLoopbackAddress) return true
+            val ifaceName = runCatching { NetworkInterface.getByInetAddress(localAddr)?.name }.getOrNull()
+            return SharedHelpers.isTailscaleInterfaceName(ifaceName)
+        }
     }
 }

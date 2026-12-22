@@ -103,4 +103,4 @@ EfDEy7iP2g1tjzBRDFbBvqEegJaPtgDgDTiQzJxZBzjj
 </details>
 
 <br />
-<div align="center"><sub>Thank you for supporting open source ❤️</sub></div>
+<div align="center"><sub>Thank you for supporting Tone ❤️ — donations are purely voluntary gifts and do not purchase goods, services, or commercial licenses.<br />Спасибо за поддержку Tone ❤️ — пожертвования являются исключительно добровольными и не являются оплатой товаров, услуг или коммерческой лицензии.</sub></div>

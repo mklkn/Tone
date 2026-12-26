@@ -27,6 +27,7 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import android.widget.Toast
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -34,6 +35,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -54,6 +56,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 /** Immutable snapshot of active call state so UI readers never observe half-updated fields. */
@@ -287,6 +290,9 @@ class ClientService : Service() {
     private var offlineWatchJob: Job? = null
     private var preConnectJob: Job? = null
     private var managedSwitchJob: Job? = null
+    private var p2pProbeJob: Job? = null
+    @Volatile private var activeProbeWs: WebSocket? = null
+    @Volatile private var p2pProbeWakeRequested = false
     private var otaTimeoutJob: Job? = null
     private var chargeLimitTimeoutJob: Job? = null
     private var oemKillerTimeoutJob: Job? = null
@@ -460,6 +466,9 @@ class ClientService : Service() {
                 if (isRelayE2e) {
                     if (offlineSinceMs == 0L) offlineSinceMs = monoMs()
                     updateServiceNotif("${mode.uppercase()} online — checking server...")
+                } else if (pendingSwitchTargetProfile != null && activeProfileId == pendingSwitchTargetProfile?.id) {
+                    // During a managed P2P switch, wait for server's phone.welcome before confirming online.
+                    send("sync.request", JSONObject())
                 } else {
                     applyPhoneOnline(true)
                     send("sync.request", JSONObject())
@@ -572,6 +581,7 @@ class ClientService : Service() {
         reconnectJob = null
         p2pResolveJob?.cancel()
         p2pResolveJob = null
+        cancelActiveP2pProbe()
 
         val mode = prefs.connectionMode
         val profileId = prefs.activeProfileId.ifBlank { mode }
@@ -812,6 +822,23 @@ class ClientService : Service() {
                     emitSwitchNotice(msg)
                     notifyEvent("connection")
                 }
+            }
+            "transport.p2p_probe_ready" -> {
+                val targetId = p.optString("profile_id").trim()
+                val serverAddr = p.optString("addr").trim()
+                val round = p.optInt("round", 1)
+                val pendingTarget = pendingSwitchTargetProfile
+                val baseTarget = pendingTarget?.takeIf { targetId.isBlank() || it.id == targetId }
+                    ?: prefs.getTransportProfiles().firstOrNull { it.id == targetId || it.type == "p2p" }
+                    ?: return
+                val effectiveAddr = serverAddr.ifBlank { baseTarget.addr }.ifBlank { prefs.redmiAddr }
+                val effectivePort = p.optInt("p2p_port", baseTarget.p2pPort).coerceIn(1024, 65534)
+                val effectiveTarget = baseTarget.copy(addr = effectiveAddr, p2pPort = effectivePort)
+                if (pendingTarget != null && pendingTarget.id == effectiveTarget.id) {
+                    pendingSwitchTargetProfile = effectiveTarget
+                    pendingSwitchAcked = true
+                }
+                startMakeBeforeBreakP2pProbe(effectiveTarget, round)
             }
             "transport.switching" -> {
                 val targetId = p.optString("profile_id").trim()
@@ -1336,7 +1363,212 @@ class ClientService : Service() {
         cur.ws.send(JSONObject().put("type", type).toString())
     }
 
+    private fun cancelActiveP2pProbe() {
+        p2pProbeJob?.cancel()
+        p2pProbeJob = null
+        val ws = activeProbeWs
+        activeProbeWs = null
+        ws?.cancel()
+    }
+
+    private fun startMakeBeforeBreakP2pProbe(target: TransportProfile, round: Int) {
+        managedSwitchJob?.cancel()
+        managedSwitchJob = null
+        cancelActiveP2pProbe()
+        val probeAddr = target.addr.trim().ifBlank { prefs.redmiAddr.trim() }
+        val token = target.e2eKey.ifBlank { prefs.token }.trim()
+        val stayLabel = pendingSwitchRollbackProfile?.displayTitle() ?: TransportProfile.shortTitle(activeMode)
+        if (probeAddr.isBlank() || token.isBlank()) {
+            send("transport.p2p_probe_abort", JSONObject().put("profile_id", target.id))
+            clearPendingSwitch()
+            emitSwitchNotice(getString(R.string.toast_switch_p2p_unreachable, stayLabel))
+            notifyEvent("connection")
+            return
+        }
+        log("P2P make-before-break probe round $round -> $probeAddr (keeping ${activeMode.uppercase()} online)")
+        p2pProbeJob = scope.launch {
+            wakeClientTailscaleIfInstalled()
+            val parsed = SharedHelpers.normalizeP2pHostPort(probeAddr, target.p2pPort)
+            val resolvedUrl = if (parsed != null) {
+                val rawHost = parsed.first.trim('[', ']')
+                val port = parsed.second
+                when {
+                    SharedHelpers.isTailscaleOrLoopback(rawHost) -> "ws://${parsed.first}:$port/"
+                    isNumericIpLiteral(rawHost) -> null
+                    else -> {
+                        val ip = runCatching { InetAddress.getByName(rawHost).hostAddress }.getOrNull()
+                        if (ip != null && SharedHelpers.isTailscaleOrLoopback(ip)) {
+                            val pinned = if (':' in ip) "[$ip]" else ip
+                            "ws://$pinned:$port/"
+                        } else null
+                    }
+                }
+            } else null
+
+            if (resolvedUrl == null) {
+                log("P2P probe aborted: non-Tailscale or invalid addr ($probeAddr)")
+                send("transport.p2p_probe_abort", JSONObject().put("profile_id", target.id))
+                clearPendingSwitch()
+                emitSwitchNotice(getString(R.string.toast_switch_p2p_unreachable, stayLabel))
+                notifyEvent("connection")
+                return@launch
+            }
+
+            var promotedWs: WebSocket? = null
+            for (attempt in 1..2) {
+                if (stoppedByUser || !prefs.clientEnabled) return@launch
+                if (attempt > 1) delay(600L)
+                val probeOk = CompletableDeferred<Boolean>()
+                val promoted = AtomicBoolean(false)
+                val req = runCatching {
+                    Request.Builder()
+                        .url(resolvedUrl)
+                        .header("Authorization", "Bearer $token")
+                        .build()
+                }.getOrNull() ?: break
+
+                val listener = object : WebSocketListener() {
+                    private fun isCurrentBound(ws: WebSocket): Boolean =
+                        synchronized(wsLock) { boundWs?.ws === ws }
+
+                    override fun onMessage(webSocket: WebSocket, text: String) {
+                        val env = runCatching { JSONObject(text) }.getOrNull() ?: return
+                        val msgType = env.optString("type")
+                        val msgPayload = env.optJSONObject("payload") ?: JSONObject()
+                        if (!promoted.get()) {
+                            if (msgType == "p2p.probe_ok") {
+                                probeOk.complete(true)
+                            }
+                            return
+                        }
+                        if (!isCurrentBound(webSocket)) return
+                        handleMessage(msgType, msgPayload)
+                    }
+
+                    override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                        if (!promoted.get()) {
+                            probeOk.complete(false)
+                            return
+                        }
+                        synchronized(wsLock) {
+                            if (boundWs?.ws !== webSocket) return
+                            boundWs = null
+                            connected = false
+                            phoneOnline = false
+                            relayWelcomeReceived = false
+                        }
+                        if (stoppedByUser || !prefs.clientEnabled) return
+                        if (offlineSinceMs == 0L) offlineSinceMs = monoMs()
+                        if (System.currentTimeMillis() < serverUpdatingUntilMs) {
+                            serverRestartObserved = true
+                            log("Server rebooting (installing update)...")
+                            updateServiceNotif("Server rebooting...")
+                        } else {
+                            log("Disconnected ($code): $reason")
+                            updateServiceNotif("Server unreachable — retrying in 5s")
+                        }
+                        notifyEvent("connection")
+                        scheduleReconnect()
+                    }
+
+                    override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                        if (!promoted.get()) {
+                            log("P2P probe attempt $attempt failed: ${t.message ?: t.javaClass.simpleName}")
+                            probeOk.complete(false)
+                            return
+                        }
+                        synchronized(wsLock) {
+                            if (boundWs?.ws !== webSocket) return
+                            boundWs = null
+                            connected = false
+                            phoneOnline = false
+                            relayWelcomeReceived = false
+                        }
+                        if (stoppedByUser || !prefs.clientEnabled) return
+                        if (offlineSinceMs == 0L) offlineSinceMs = monoMs()
+                        if (System.currentTimeMillis() < serverUpdatingUntilMs) {
+                            serverRestartObserved = true
+                            log("Server rebooting (installing update)...")
+                            updateServiceNotif("Server rebooting...")
+                        } else {
+                            log("WS error: ${t.message ?: t.javaClass.simpleName}")
+                            updateServiceNotif("Server unreachable — retrying in 5s")
+                        }
+                        notifyEvent("connection")
+                        scheduleReconnect()
+                    }
+                }
+
+                val ws = runCatching { p2pFastHttp.newWebSocket(req, listener) }.getOrNull()
+                if (ws == null) continue
+                activeProbeWs = ws
+                val ok = withTimeoutOrNull(4_500L) { probeOk.await() } == true
+                if (ok && !stoppedByUser && prefs.clientEnabled) {
+                    // Promote verified probe socket atomically with zero downtime!
+                    val prevWs = synchronized(wsLock) {
+                        val old = boundWs?.ws
+                        boundWs = BoundWs(ws, "p2p")
+                        connected = true
+                        relayWelcomeReceived = false
+                        old
+                    }
+                    promoted.set(true)
+                    activeProbeWs = null
+                    val prevMqtt = mqttClient
+                    mqttClient = null
+                    mqttConfigKey = null
+                    activeMode = "p2p"
+                    activeProfileId = target.id
+                    activeTargetKey = "p2p|$probeAddr"
+                    dynamicIceServers = emptyList()
+                    prefs.applyProfile(target)
+                    // Commit switch on the verified P2P socket first, then cleanly close old relay.
+                    send("transport.p2p_commit", JSONObject().put("profile_id", target.id))
+                    prevWs?.cancel()
+                    prevMqtt?.disconnect()
+                    p2pProbeJob = null
+                    log("P2P probe verified -> switched atomically to Tailscale ($probeAddr)")
+                    applyPhoneOnline(true)
+                    notifyEvent("connection")
+                    promotedWs = ws
+                    break
+                } else {
+                    if (activeProbeWs === ws) activeProbeWs = null
+                    ws.cancel()
+                }
+            }
+
+            if (promotedWs != null) return@launch
+
+            if (round == 1 && !p2pProbeWakeRequested && connected && phoneOnline) {
+                p2pProbeWakeRequested = true
+                log("P2P probe round 1 timed out — asking server to restart Tailscale over live ${activeMode.uppercase()}")
+                send("transport.p2p_probe_retry_wake", JSONObject().put("profile_id", target.id))
+                emitSwitchNotice(getString(R.string.toast_switch_waking_tailscale))
+                managedSwitchJob?.cancel()
+                managedSwitchJob = scope.launch {
+                    delay(16_000L)
+                    if (pendingSwitchTargetProfile?.id == target.id && activeMode != "p2p") {
+                        log("Server Tailscale wake timed out — staying on $stayLabel")
+                        send("transport.p2p_probe_abort", JSONObject().put("profile_id", target.id))
+                        clearPendingSwitch()
+                        emitSwitchNotice(getString(R.string.toast_switch_p2p_unreachable, stayLabel))
+                        notifyEvent("connection")
+                    }
+                }
+            } else {
+                log("P2P probe round $round failed — staying online on $stayLabel")
+                send("transport.p2p_probe_abort", JSONObject().put("profile_id", target.id))
+                clearPendingSwitch()
+                emitSwitchNotice(getString(R.string.toast_switch_p2p_unreachable, stayLabel))
+                notifyEvent("connection")
+            }
+        }
+    }
+
     private fun clearPendingSwitch() {
+        cancelActiveP2pProbe()
+        p2pProbeWakeRequested = false
         pendingSwitchRollbackProfile = null
         pendingSwitchTargetProfile = null
         pendingSwitchProfilesToCommit = null
@@ -2105,6 +2337,7 @@ class ClientService : Service() {
         pendingSwitchTargetProfile = target
         pendingSwitchProfilesToCommit = profilesToCommit
         pendingSwitchAcked = false
+        p2pProbeWakeRequested = false
         val switchPayload = JSONObject().apply {
             put("profile_id", target.id)
             put("profile", target.toJson(includeServerSecrets = true))
@@ -2477,6 +2710,7 @@ class ClientService : Service() {
         offlineWatchJob?.cancel()
         preConnectJob?.cancel()
         managedSwitchJob?.cancel()
+        cancelActiveP2pProbe()
         otaTimeoutJob?.cancel()
         chargeLimitTimeoutJob?.cancel()
         oemKillerTimeoutJob?.cancel()

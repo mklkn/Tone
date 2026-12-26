@@ -319,4 +319,47 @@ class DiagEchoAndChargeTest {
         assertEquals("no_sysfs_node", unsupRes.detail)
         assertFalse(unsupCfg)
     }
+
+    @Test
+    fun chargeLimitController_idleNodeDrainingBelow78ReportsDischargeAndResumesViaIdleAt60() = runBlocking {
+        val calls = mutableListOf<Pair<Boolean, ChargeControlMode>>()
+        var discharging = false
+        val ctrl = ChargeLimitController(
+            isEnabled = { true },
+            setEnabledConfig = {},
+            setCharging = { en, _, _, mode ->
+                calls.add(en to mode)
+                if (!en && mode == ChargeControlMode.DISCHARGE) {
+                    false to "no_vbus_node"
+                } else {
+                    true to "current_cmd"
+                }
+            },
+            isDischargingNow = { discharging },
+            delayFn = {}
+        )
+
+        // At 80%: DISCHARGE node unavailable -> falls back to IDLE ("idle")
+        ctrl.check(batteryPct = 80, plugged = true, activelyCharging = true)
+        assertEquals(true, ctrl.paused)
+        assertEquals("idle", ctrl.mode)
+
+        // Battery actually drains to 77% on the IDLE node -> reports honest "discharge" label
+        ctrl.check(batteryPct = 77, plugged = true, activelyCharging = false)
+        assertEquals("discharge", ctrl.mode)
+
+        // At 60%: MUST resume charging using ChargeControlMode.IDLE (the actual sysfs node that paused it!)
+        calls.clear()
+        ctrl.check(batteryPct = 60, plugged = true, activelyCharging = false)
+        assertEquals(false, ctrl.paused)
+        assertEquals(listOf(true to ChargeControlMode.IDLE), calls)
+    }
+
+    @Test
+    fun cfDeployUrl_pointsToRepoRootForCloudflareOneClickDeploy() {
+        assertEquals(
+            "https://deploy.workers.cloudflare.com/?url=https://github.com/mklkn/tone",
+            ru.gsmbridge.shared.TransportProfile.CF_DEPLOY_URL
+        )
+    }
 }

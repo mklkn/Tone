@@ -56,7 +56,7 @@ data class TransportProfile(
     }
 
     companion object {
-        const val CF_DEPLOY_URL = "https://deploy.workers.cloudflare.com/?url=https://github.com/mklkn/tone/tree/main/cf-relay"
+        const val CF_DEPLOY_URL = "https://deploy.workers.cloudflare.com/?url=https://github.com/mklkn/tone"
         val VALID_TYPES = setOf("p2p", "cf", "vps", "mqtt")
 
         fun shortTitle(type: String): String = when (type.lowercase()) {

@@ -91,7 +91,7 @@
 
 **3B. Cloudflare *(без Tailscale и без ПК)***
 1. В **Tone Client → Настройки → Cloudflare** (или на **Tone Server → Настройки → Cloudflare**) нажмите **«1. Сгенерировать секрет (PHONE_TOKEN)»**, затем **«2. Открыть Deploy to Cloudflare»** (подробный гайд в [cf-relay/README.md](cf-relay/README.md)).
-2. Войдите в бесплатный аккаунт Cloudflare, подключите GitHub и на экране **«Set up your application»** оставьте поля по умолчанию (`tone-cf-relay`) → нажмите **«Create and Deploy»**.
+2. Войдите в бесплатный аккаунт Cloudflare, на экране **«Set up your application → Clone a repository»** нажмите **`Deploy`**, подключите GitHub (можно выбрать **Private**) → **«Create and Deploy»**.
 3. После деплоя в **Worker → Settings → Variables and Secrets** добавьте Secret **`PHONE_TOKEN`** (и при желании **`TURN_KEY_ID`** + **`TURN_KEY_API_TOKEN`** из *Realtime → TURN Server* для 4G-звонков).
 4. Вставьте URL Worker (`https://tone-cf-relay.<поддомен>.workers.dev`) в **Tone Client** → **«Проверить / Передать на сервер»** (если связь уже есть по другому каналу) или в **Tone Server** → **«Сохранить и применить»** → **«Показать QR-код (5 мин)»** → отсканируйте в **Tone Client**.
 

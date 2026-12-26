@@ -130,6 +130,8 @@ class BridgeService : Service() {
     @Volatile private var relayClient: CfE2eWsClient? = null
     @Volatile private var mqttClient: MqttE2eClient? = null
     @Volatile private var p2pServer: P2pWsServer? = null
+    @Volatile private var probeP2pServer: P2pWsServer? = null
+    @Volatile private var probeTargetProfile: TransportProfile? = null
     @Volatile private var updateServer: BridgeUpdateServer? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
@@ -140,6 +142,7 @@ class BridgeService : Service() {
     private var p2pRetryJob: Job? = null
     private var failoverWatchJob: Job? = null
     private var managedSwitchRollbackJob: Job? = null
+    private var probeCleanupJob: Job? = null
     private var preConnectExpireJob: Job? = null
     private var whitelistJob: Job? = null
     @Volatile private var pendingSwitchTargetId: String? = null
@@ -467,7 +470,19 @@ class BridgeService : Service() {
         activeRelayClientToken = ""
     }
 
+    private fun stopProbeP2pLocked() {
+        probeCleanupJob?.cancel()
+        probeCleanupJob = null
+        val srv = probeP2pServer
+        probeP2pServer = null
+        probeTargetProfile = null
+        if (srv != null && srv !== p2pServer) {
+            runCatching { srv.stop(400) }
+        }
+    }
+
     private fun stopCurrentTransportLocked() {
+        stopProbeP2pLocked()
         stopNonP2pTransportsLocked()
         p2pRetryJob?.cancel()
         p2pRetryJob = null
@@ -1447,12 +1462,23 @@ class BridgeService : Service() {
                     sendPeer("transport.switching", JSONObject().put("profile_id", target.id))
                     return
                 }
-                if (pendingSwitchTargetId == target.id && managedSwitchRollbackJob?.isActive == true) {
-                    if (target.type == "p2p" && !pendingSwitchP2pReady) {
-                        sendPeer("transport.switch_preparing", JSONObject().apply {
-                            put("profile_id", target.id)
-                            put("reason", "waking_tailscale")
-                        })
+                if (pendingSwitchTargetId == target.id && (managedSwitchRollbackJob?.isActive == true || probeP2pServer != null)) {
+                    if (target.type == "p2p") {
+                        val probeSrv = probeP2pServer
+                        val tsIp = BridgeConfig.detectTailscaleIp()
+                        if (probeSrv != null && pendingSwitchP2pReady && tsIp != null) {
+                            sendPeer("transport.p2p_probe_ready", JSONObject().apply {
+                                put("profile_id", target.id)
+                                put("addr", "$tsIp:${probeSrv.port}")
+                                put("p2p_port", probeSrv.port)
+                                put("round", 1)
+                            })
+                        } else {
+                            sendPeer("transport.switch_preparing", JSONObject().apply {
+                                put("profile_id", target.id)
+                                put("reason", "waking_tailscale")
+                            })
+                        }
                     } else {
                         sendPeer("transport.switching", JSONObject().put("profile_id", target.id))
                     }
@@ -1484,11 +1510,33 @@ class BridgeService : Service() {
                     }
                 }
             }
+            "transport.p2p_probe_retry_wake" -> {
+                val targetId = p.optString("profile_id").trim()
+                val target = probeTargetProfile?.takeIf { targetId.isBlank() || it.id == targetId } ?: return
+                managedSwitchRollbackJob?.cancel()
+                managedSwitchRollbackJob = scope.launch {
+                    handleP2pProbeWakeRetry(target)
+                }
+            }
+            "transport.p2p_probe_abort" -> {
+                val targetId = p.optString("profile_id").trim()
+                if (targetId.isBlank() || pendingSwitchTargetId == targetId || probeTargetProfile?.id == targetId) {
+                    emitLog("P2P probe aborted by client — staying on $activeMode")
+                    managedSwitchRollbackJob?.cancel()
+                    managedSwitchRollbackJob = null
+                    pendingSwitchRollbackProfile = null
+                    pendingSwitchTargetId = null
+                    pendingSwitchP2pReady = false
+                    synchronized(transportLock) { stopProbeP2pLocked() }
+                }
+            }
             "transport.confirm" -> {
+                if (probeP2pServer != null && activeMode != "p2p") return
                 managedSwitchRollbackJob?.cancel()
                 managedSwitchRollbackJob = null
                 pendingSwitchRollbackProfile = null
                 pendingSwitchTargetId = null
+                pendingSwitchP2pReady = false
                 emitLog("Transport switch confirmed by client ($activeProfileId)")
             }
             "profiles.sync" -> {
@@ -1754,6 +1802,163 @@ class BridgeService : Service() {
         }
     }
 
+    private suspend fun ensureProbeP2pBound(target: TransportProfile): P2pWsServer? {
+        val bindPort = target.p2pPort.coerceIn(1024, 65534)
+        val bindToken = target.e2eKey.ifBlank { config.bearerToken }
+        synchronized(transportLock) {
+            val existing = probeP2pServer
+            if (existing != null && existing.port == bindPort) {
+                probeTargetProfile = target
+                return existing
+            }
+        }
+        val bindReady = CompletableDeferred<Boolean>()
+        var createdRef: P2pWsServer? = null
+        val created = synchronized(transportLock) {
+            if (!isRunning) return null
+            stopProbeP2pLocked()
+            val srv = P2pWsServer(
+                port = bindPort,
+                expectedToken = bindToken,
+                onClientMessage = { type, payload ->
+                    val self = createdRef ?: return@P2pWsServer
+                    if (probeP2pServer === self && type == "transport.p2p_commit") {
+                        commitProbeP2pSwitch(self, probeTargetProfile ?: target)
+                        return@P2pWsServer
+                    }
+                    if (p2pServer === self && activeMode == "p2p") {
+                        handlePeerMessage(type, payload)
+                    }
+                },
+                onClientCountChange = { count ->
+                    val self = createdRef ?: return@P2pWsServer
+                    if (probeP2pServer === self) {
+                        if (count > 0) {
+                            val tid = probeTargetProfile?.id ?: target.id
+                            self.sendToClients("p2p.probe_ok", JSONObject().put("profile_id", tid))
+                            emitLog("P2P probe client authenticated — sent p2p.probe_ok")
+                        }
+                        return@P2pWsServer
+                    }
+                    if (p2pServer !== self || activeMode != "p2p") return@P2pWsServer
+                    lastClientCount = count
+                    onClientPresenceChanged(count > 0)
+                    updateNotification("P2P :$bindPort | clients: $count")
+                    if (count > 0) {
+                        confirmPendingTransportSwitch("p2p")
+                        sendPeer("phone.welcome", buildPhoneWelcome())
+                        sendPeer("phone.telemetry", buildTelemetry())
+                        scope.launch { flushPendingSms() }
+                    }
+                },
+                onLog = { emitLog(it) },
+                onPairRedeem = { candidate -> redeemPairSession(candidate, "p2p") },
+                onStarted = {
+                    bindReady.complete(true)
+                    val self = createdRef
+                    if (self != null && p2pServer === self && activeMode == "p2p") wssConnected = true
+                },
+                onFatalError = { ex ->
+                    bindReady.complete(false)
+                    val self = createdRef
+                    if (self != null && p2pServer === self && activeMode == "p2p") {
+                        wssConnected = false
+                        emitLog("P2P WS fatal error: ${ex.message}")
+                        if (isRunning) scheduleP2pRetry(self)
+                    }
+                }
+            )
+            createdRef = srv
+            probeP2pServer = srv
+            probeTargetProfile = target
+            scope.launch {
+                runCatching { srv.start() }.onFailure {
+                    emitLog("P2P probe start err: ${it.message}")
+                    bindReady.complete(false)
+                }
+            }
+            srv
+        }
+        val boundOk = withTimeoutOrNull(3_500L) { bindReady.await() } == true
+        if (!boundOk || !isRunning) {
+            synchronized(transportLock) {
+                if (probeP2pServer === created) stopProbeP2pLocked()
+            }
+            return null
+        }
+        return created
+    }
+
+    private fun armProbeCleanupTimer(targetId: String, ttlMs: Long = 25_000L) {
+        probeCleanupJob?.cancel()
+        probeCleanupJob = scope.launch {
+            delay(ttlMs)
+            synchronized(transportLock) {
+                if (probeP2pServer != null && activeMode != "p2p" &&
+                    (probeTargetProfile?.id == targetId || pendingSwitchTargetId == targetId)
+                ) {
+                    emitLog("P2P probe expired (${ttlMs / 1000}s) — closing temporary listener, staying on $activeMode")
+                    stopProbeP2pLocked()
+                    if (pendingSwitchTargetId == targetId) {
+                        pendingSwitchTargetId = null
+                        pendingSwitchRollbackProfile = null
+                        pendingSwitchP2pReady = false
+                    }
+                }
+            }
+        }
+    }
+
+    private fun commitProbeP2pSwitch(srv: P2pWsServer, target: TransportProfile) {
+        val oldMqtt: MqttE2eClient?
+        val oldRelay: CfE2eWsClient?
+        val oldP2p: P2pWsServer?
+        synchronized(transportLock) {
+            if (!isRunning || probeP2pServer !== srv) return
+            oldMqtt = mqttClient
+            oldRelay = relayClient
+            oldP2p = p2pServer
+            mqttReconnectJob?.cancel()
+            mqttReconnectJob = null
+            mqttClient = null
+            relayClient = null
+            dynamicIceServers = emptyList()
+            activeRelayClientToken = ""
+            probeCleanupJob?.cancel()
+            probeCleanupJob = null
+            probeP2pServer = null
+            probeTargetProfile = null
+            managedSwitchRollbackJob?.cancel()
+            managedSwitchRollbackJob = null
+            pendingSwitchRollbackProfile = null
+            pendingSwitchTargetId = null
+            pendingSwitchP2pReady = false
+
+            p2pServer = srv
+            config.applyProfile(target)
+            activeMode = "p2p"
+            activeProfileId = target.id
+            activeBearerToken = config.bearerToken
+            wssConnected = true
+            lastClientCount = 1
+            onClientPresenceChanged(true)
+            updateServer?.stop()
+            updateServer = BridgeUpdateServer(this, config.p2pPort + 1, config.bearerToken) { emitLog(it) }.also { it.start() }
+            updateNotification("P2P :${config.p2pPort} | clients: 1")
+        }
+        emitLog("Transport -> ${target.displayTitle()} (p2p, verified make-before-break :${config.p2pPort})")
+        sendPeer("phone.welcome", buildPhoneWelcome())
+        sendPeer("phone.telemetry", buildTelemetry())
+        scope.launch { flushPendingSms() }
+        // Disconnect the previous relay on a detached coroutine so nothing can cancel cleanup.
+        scope.launch {
+            delay(150L)
+            runCatching { oldMqtt?.disconnect() }
+            runCatching { oldRelay?.disconnect() }
+            if (oldP2p != null && oldP2p !== srv) runCatching { oldP2p.stop(400) }
+        }
+    }
+
     private suspend fun handleManagedSwitchToP2p(
         target: TransportProfile,
         previous: TransportProfile?
@@ -1787,43 +1992,14 @@ class BridgeService : Service() {
             emitLog("Switch -> Tailscale woke up: IP $tsIp")
         }
 
-        // Pre-bind P2pWsServer before dropping the current transport so :8765 is already listening.
-        val bindPort = target.p2pPort.coerceIn(1024, 65534)
-        val bindToken = target.e2eKey.ifBlank { config.bearerToken }
-        val bindReady = CompletableDeferred<Boolean>()
-        val preBound = synchronized(transportLock) {
-            if (!isRunning || pendingSwitchTargetId != target.id) return
-            runCatching { p2pServer?.stop(400) }
-            p2pServer = null
-            createP2pServer(
-                port = bindPort,
-                token = bindToken,
-                onStartedSignal = { bindReady.complete(true) },
-                onFatalSignal = { bindReady.complete(false) }
-            ).also { srv ->
-                p2pServer = srv
-                scope.launch {
-                    runCatching { srv.start() }.onFailure {
-                        emitLog("P2P pre-bind start err: ${it.message}")
-                        bindReady.complete(false)
-                    }
-                }
-            }
-        }
-
-        val boundOk = withTimeoutOrNull(3_500L) { bindReady.await() } == true
-        if (!boundOk || !isRunning || pendingSwitchTargetId != target.id) {
-            synchronized(transportLock) {
-                if (p2pServer === preBound) {
-                    runCatching { preBound.stop(400) }
-                    p2pServer = null
-                }
-            }
+        // Make-before-break: open temporary P2P probe listener while keeping the active relay 100% live.
+        val probeSrv = ensureProbeP2pBound(target)
+        if (probeSrv == null || !isRunning || pendingSwitchTargetId != target.id) {
             if (pendingSwitchTargetId == target.id) {
                 pendingSwitchTargetId = null
                 pendingSwitchRollbackProfile = null
             }
-            emitLog("Switch -> Tailscale rejected: P2P bind failed on :$bindPort")
+            emitLog("Switch -> Tailscale rejected: P2P bind failed on :${target.p2pPort}")
             sendPeer("transport.switch_rejected", JSONObject().apply {
                 put("profile_id", target.id)
                 put("reason", "p2p_bind_failed")
@@ -1831,51 +2007,66 @@ class BridgeService : Service() {
             return
         }
 
-        // Port is live — tell Client over the still-open channel, then close the old transport cleanly.
-        pendingSwitchP2pReady = true
-        sendPeer("transport.switching", JSONObject().put("profile_id", target.id))
         pendingSwitchRollbackProfile = previous
-        delay(250L)
+        pendingSwitchP2pReady = true
+        armProbeCleanupTimer(target.id, 25_000L)
+        emitLog("P2P probe ready on $tsIp:${probeSrv.port} — waiting for client verification")
+        sendPeer("transport.p2p_probe_ready", JSONObject().apply {
+            put("profile_id", target.id)
+            put("addr", "$tsIp:${probeSrv.port}")
+            put("p2p_port", probeSrv.port)
+            put("round", 1)
+        })
+    }
 
-        var earlyClientAttached = false
-        synchronized(transportLock) {
-            if (!isRunning || pendingSwitchTargetId != target.id || p2pServer !== preBound) return
-            stopNonP2pTransportsLocked()
-            config.applyProfile(target)
-            activeMode = "p2p"
-            activeProfileId = target.id
-            activeBearerToken = config.bearerToken
-            wssConnected = true
-            updateServer?.stop()
-            updateServer = BridgeUpdateServer(this, config.p2pPort + 1, config.bearerToken) { emitLog(it) }.also { it.start() }
-            emitLog("Transport -> ${target.displayTitle()} (p2p, pre-bound :$bindPort)")
-            if (preBound.hasClients()) {
-                earlyClientAttached = true
-                lastClientCount = 1
-                onClientPresenceChanged(true)
-                updateNotification("P2P :$bindPort | clients: 1")
-            } else {
-                pcOnline = false
-                lastClientCount = 0
-                updateNotification("P2P listening $tsIp:$bindPort")
-            }
+    private suspend fun handleP2pProbeWakeRetry(target: TransportProfile) {
+        if (!isRunning || activeMode == "p2p") return
+        probeCleanupJob?.cancel()
+        pendingSwitchP2pReady = false
+        emitLog("P2P probe round 1 unreachable — hard-restarting Tailscale while keeping $activeMode online...")
+        sendPeer("transport.switch_preparing", JSONObject().apply {
+            put("profile_id", target.id)
+            put("reason", "waking_tailscale")
+        })
+        ServerStabilityHelper.triggerTailscaleReconnect(hardRestart = true)
+        var tsIp: String? = null
+        for (i in 0 until 8) {
+            if (!isRunning || activeMode == "p2p") return
+            tsIp = BridgeConfig.detectTailscaleIp()
+            if (tsIp != null) break
+            delay(1_000L)
         }
-        if (earlyClientAttached) {
-            confirmPendingTransportSwitch("p2p")
-            sendPeer("phone.welcome", buildPhoneWelcome())
-            sendPeer("phone.telemetry", buildTelemetry())
-            scope.launch { flushPendingSms() }
+        if (tsIp == null) {
+            emitLog("P2P wake retry failed: no Tailscale IP — staying on $activeMode")
+            synchronized(transportLock) { stopProbeP2pLocked() }
+            pendingSwitchTargetId = null
+            pendingSwitchRollbackProfile = null
+            sendPeer("transport.switch_rejected", JSONObject().apply {
+                put("profile_id", target.id)
+                put("reason", "no_tailscale_ip")
+            })
             return
         }
-
-        delay(FailoverScheduler.MANAGED_SWITCH_ROLLBACK_MS)
-        val rb = pendingSwitchRollbackProfile
-        if (rb != null && pendingSwitchTargetId == target.id) {
-            emitLog("Switch to ${target.displayTitle()} unconfirmed — rolling back to ${rb.displayTitle()}")
-            pendingSwitchRollbackProfile = null
+        val probeSrv = ensureProbeP2pBound(target)
+        if (probeSrv == null || !isRunning || activeMode == "p2p") {
+            synchronized(transportLock) { stopProbeP2pLocked() }
             pendingSwitchTargetId = null
-            switchActiveProfile(rb)
+            pendingSwitchRollbackProfile = null
+            sendPeer("transport.switch_rejected", JSONObject().apply {
+                put("profile_id", target.id)
+                put("reason", "p2p_bind_failed")
+            })
+            return
         }
+        pendingSwitchP2pReady = true
+        armProbeCleanupTimer(target.id, 20_000L)
+        emitLog("P2P probe round 2 ready on $tsIp:${probeSrv.port}")
+        sendPeer("transport.p2p_probe_ready", JSONObject().apply {
+            put("profile_id", target.id)
+            put("addr", "$tsIp:${probeSrv.port}")
+            put("p2p_port", probeSrv.port)
+            put("round", 2)
+        })
     }
 
     private fun applySettings(s: JSONObject, fromClient: Boolean = false) {

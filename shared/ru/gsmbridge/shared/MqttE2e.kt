@@ -13,7 +13,7 @@ import java.io.ByteArrayOutputStream
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
-import java.util.LinkedHashSet
+import java.util.LinkedHashMap
 import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
@@ -23,7 +23,6 @@ import java.util.zip.GZIPOutputStream
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
-import kotlin.math.abs
 
 /**
  * Pure Kotlin MQTT 3.1.1 over OkHttp WebSocket with gzip + AES-256-GCM E2E encryption.
@@ -125,18 +124,33 @@ object MqttE2eCodec {
     }
 }
 
-class ReplayGuard(private val maxSize: Int = 128) {
-    private val seen = LinkedHashSet<String>()
+class ReplayGuard(private val maxSize: Int = 4096) {
+    private val seen = LinkedHashMap<String, Long>()
+    @Volatile private var minAcceptedTsMs = 0L
 
     @Synchronized
     fun accept(id: String, tsMs: Long, nowMs: Long = System.currentTimeMillis()): Boolean {
-        if (id.isBlank() || abs(nowMs - tsMs) > MqttE2eCodec.MAX_TS_SKEW_MS) return false
-        if (!seen.add(id)) return false
-        while (seen.size > maxSize) {
-            val it = seen.iterator()
-            if (it.hasNext()) {
-                it.next()
-                it.remove()
+        if (id.isBlank()) return false
+        if (tsMs < nowMs - MqttE2eCodec.MAX_TS_SKEW_MS || tsMs > nowMs + MqttE2eCodec.MAX_TS_SKEW_MS) return false
+        if (tsMs < minAcceptedTsMs) return false
+
+        val expIter = seen.entries.iterator()
+        while (expIter.hasNext()) {
+            if (nowMs - expIter.next().value > MqttE2eCodec.MAX_TS_SKEW_MS) {
+                expIter.remove()
+            }
+        }
+
+        if (seen.containsKey(id)) return false
+        seen[id] = tsMs
+
+        val evictIter = seen.entries.iterator()
+        while (seen.size > maxSize && evictIter.hasNext()) {
+            val evictedTs = evictIter.next().value
+            evictIter.remove()
+            val nextFloor = if (evictedTs < Long.MAX_VALUE) evictedTs + 1L else Long.MAX_VALUE
+            if (nextFloor > minAcceptedTsMs) {
+                minAcceptedTsMs = nextFloor
             }
         }
         return true
@@ -174,7 +188,7 @@ object MqttCodec {
         return out
     }
 
-    fun encodeConnect(clientId: String, keepAliveSec: Int = 30): ByteArray {
+    fun encodeConnect(clientId: String, keepAliveSec: Int = 60): ByteArray {
         val bos = ByteArrayOutputStream()
         bos.write(encodeUtf8("MQTT"))
         bos.write(0x04) // MQTT 3.1.1
@@ -206,24 +220,38 @@ object MqttCodec {
 
     data class Packet(val header: Int, val body: ByteArray, val consumed: Int)
 
-    fun decodeNext(buffer: ByteArray): Packet? {
-        if (buffer.size < 2) return null
+    sealed class DecodeResult {
+        data class Ok(val packet: Packet) : DecodeResult()
+        object Incomplete : DecodeResult()
+        object Malformed : DecodeResult()
+    }
+
+    fun decodeNextChecked(
+        buffer: ByteArray,
+        maxPayloadBytes: Int = MqttE2eClient.MAX_RX_BUF_BYTES
+    ): DecodeResult {
+        if (buffer.size < 2) return DecodeResult.Incomplete
         var multiplier = 1
         var value = 0
         var idx = 1
         while (true) {
-            if (idx >= buffer.size) return null
+            if (idx >= buffer.size) return DecodeResult.Incomplete
             val encoded = buffer[idx].toInt() and 0xFF
             value += (encoded and 127) * multiplier
             idx++
             if ((encoded and 128) == 0) break
             multiplier *= 128
-            if (multiplier > 128 * 128 * 128) return null
+            if (multiplier > 128 * 128 * 128) return DecodeResult.Malformed
         }
+        if (value < 0 || value > maxPayloadBytes) return DecodeResult.Malformed
         val total = idx + value
-        if (buffer.size < total) return null
-        return Packet(buffer[0].toInt() and 0xFF, buffer.copyOfRange(idx, total), total)
+        if (total < idx) return DecodeResult.Malformed
+        if (buffer.size < total) return DecodeResult.Incomplete
+        return DecodeResult.Ok(Packet(buffer[0].toInt() and 0xFF, buffer.copyOfRange(idx, total), total))
     }
+
+    fun decodeNext(buffer: ByteArray): Packet? =
+        (decodeNextChecked(buffer, Int.MAX_VALUE) as? DecodeResult.Ok)?.packet
 
     fun decodePublish(header: Int, body: ByteArray): Pair<String, ByteArray>? {
         if (body.size < 2) return null
@@ -246,27 +274,59 @@ class MqttE2eClient(
     private val customBrokerUrl: String,
     private val onMessage: (type: String, payload: JSONObject) -> Unit,
     private val onStateChange: (connected: Boolean, detail: String) -> Unit,
-    private val onLog: (String) -> Unit
+    private val onLog: (String) -> Unit,
+    private val rotateOnFirstOpenFailure: Boolean = false
 ) {
     companion object {
         const val MAX_RX_BUF_BYTES = 262_144
+        private const val HANDSHAKE_TIMEOUT_MS = 15_000L
+        private const val PING_INTERVAL_SEC = 15L
+        private const val PING_TIMEOUT_MS = 35_000L
         val DEFAULT_BROKERS = listOf(
             "wss://broker.emqx.io:8084/mqtt",
             "wss://broker.hivemq.com:8884/mqtt"
         )
 
-        /** Appends incoming bytes and decodes complete MQTT packets; returns null on buffer overflow. */
+        /**
+         * Selects the next broker index after a disconnect without causing client/server split-brain:
+         * - Mid-session drops stay on the current broker so both peers stay on the same broker.
+         * - Only after [failureThreshold] consecutive open failures do we rotate to the fallback broker.
+         */
+        fun nextBrokerAfterDisconnect(
+            currentIdx: Int,
+            brokerCount: Int,
+            hadSessionOpen: Boolean,
+            consecutiveOpenFailures: Int,
+            failureThreshold: Int = 2
+        ): Pair<Int, Int> {
+            if (brokerCount <= 1) return 0 to 0
+            if (hadSessionOpen) return (currentIdx % brokerCount) to 0
+            val threshold = failureThreshold.coerceAtLeast(1)
+            val nextFailures = consecutiveOpenFailures + 1
+            return if (nextFailures >= threshold) {
+                ((currentIdx + 1) % brokerCount) to 0
+            } else {
+                (currentIdx % brokerCount) to nextFailures
+            }
+        }
+
+        /** Appends incoming bytes and decodes complete MQTT packets; returns null on buffer overflow or malformed packet. */
         fun appendRxChunk(rxBuf: ByteArray, chunk: ByteArray, maxBytes: Int = MAX_RX_BUF_BYTES): Pair<List<MqttCodec.Packet>, ByteArray>? {
-            if (rxBuf.size + chunk.size > maxBytes) return null
+            if (rxBuf.size.toLong() + chunk.size.toLong() > maxBytes.toLong()) return null
             val combined = ByteArray(rxBuf.size + chunk.size)
             System.arraycopy(rxBuf, 0, combined, 0, rxBuf.size)
             System.arraycopy(chunk, 0, combined, rxBuf.size, chunk.size)
             val packets = mutableListOf<MqttCodec.Packet>()
             var rem = combined
             while (true) {
-                val pkt = MqttCodec.decodeNext(rem) ?: break
-                packets.add(pkt)
-                rem = rem.copyOfRange(pkt.consumed, rem.size)
+                when (val res = MqttCodec.decodeNextChecked(rem, maxBytes)) {
+                    is MqttCodec.DecodeResult.Ok -> {
+                        packets.add(res.packet)
+                        rem = rem.copyOfRange(res.packet.consumed, rem.size)
+                    }
+                    MqttCodec.DecodeResult.Incomplete -> break
+                    MqttCodec.DecodeResult.Malformed -> return null
+                }
             }
             return packets to rem
         }
@@ -287,6 +347,8 @@ class MqttE2eClient(
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .pingInterval(20, TimeUnit.SECONDS)
+        .followRedirects(false)
+        .followSslRedirects(false)
         .build()
 
     private val scheduler = Executors.newSingleThreadScheduledExecutor()
@@ -295,12 +357,17 @@ class MqttE2eClient(
     private var rxBuf = ByteArray(0)
     @Volatile private var ws: WebSocket? = null
     @Volatile private var brokerIdx = 0
+    @Volatile private var hadSessionOpen = false
+    @Volatile private var consecutiveOpenFailures = 0
     @Volatile private var closedByUser = false
     @Volatile private var disposed = false
     @Volatile var isConnected = false
         private set
     @Volatile private var lastPingRespMs = 0L
     private var pingFuture: ScheduledFuture<*>? = null
+    private var handshakeFuture: ScheduledFuture<*>? = null
+
+    private fun monoMs(): Long = System.nanoTime() / 1_000_000L
 
     fun hasActiveSocket(): Boolean = synchronized(wsLock) { ws != null }
 
@@ -323,13 +390,20 @@ class MqttE2eClient(
         synchronized(wsLock) {
             if (disposed) return
             prev = ws
+            isConnected = false
+            hadSessionOpen = false
+            stopPingLoop()
+            cancelHandshakeTimeout()
             synchronized(rxLock) { rxBuf = ByteArray(0) }
             ws = runCatching {
                 http.newWebSocket(req, object : WebSocketListener() {
                     private fun isCurrent(socket: WebSocket): Boolean = synchronized(wsLock) { ws === socket }
 
                     override fun onOpen(webSocket: WebSocket, response: Response) {
-                        if (!isCurrent(webSocket)) return
+                        synchronized(wsLock) {
+                            if (ws !== webSocket) return
+                            scheduleHandshakeTimeout(webSocket)
+                        }
                         val cid = "tone-$role-${UUID.randomUUID().toString().take(8)}"
                         webSocket.send(MqttCodec.encodeConnect(cid).toByteString())
                         onLog("MQTT WS opened ($url), authenticating...")
@@ -352,6 +426,7 @@ class MqttE2eClient(
                 openError = e
                 null
             }
+            ws?.let { scheduleHandshakeTimeout(it) }
         }
         prev?.cancel()
         openError?.let { e ->
@@ -361,14 +436,26 @@ class MqttE2eClient(
     }
 
     private fun handleDisconnect(socket: WebSocket, detail: String) {
+        val wasSessionOpen: Boolean
         synchronized(wsLock) {
             if (ws !== socket) return
             ws = null
+            cancelHandshakeTimeout()
+            stopPingLoop()
+            isConnected = false
+            wasSessionOpen = hadSessionOpen
+            hadSessionOpen = false
         }
-        stopPingLoop()
-        isConnected = false
         if (!closedByUser && brokers.size > 1) {
-            brokerIdx = (brokerIdx + 1) % brokers.size
+            val (nextIdx, nextFails) = nextBrokerAfterDisconnect(
+                currentIdx = brokerIdx,
+                brokerCount = brokers.size,
+                hadSessionOpen = wasSessionOpen,
+                consecutiveOpenFailures = consecutiveOpenFailures,
+                failureThreshold = if (rotateOnFirstOpenFailure) 1 else 2
+            )
+            brokerIdx = nextIdx
+            consecutiveOpenFailures = nextFails
         }
         onStateChange(false, detail)
     }
@@ -379,8 +466,8 @@ class MqttE2eClient(
                 ?: run { rxBuf = ByteArray(0); null }
         }
         if (decoded == null) {
-            onLog("MQTT: rx buffer overflow (> $MAX_RX_BUF_BYTES B), reconnecting")
-            socket.close(1009, "rx_overflow")
+            onLog("MQTT: rx buffer overflow or malformed packet (> $MAX_RX_BUF_BYTES B), reconnecting")
+            socket.cancel()
             return
         }
         val packets = decoded.first
@@ -396,16 +483,27 @@ class MqttE2eClient(
                 }
                 0x90 -> { // SUBACK
                     if (pkt.body.size >= 3 && (pkt.body[2].toInt() and 0xFF) != 0x80) {
-                        isConnected = true
-                        lastPingRespMs = System.currentTimeMillis()
-                        startPingLoop()
-                        onStateChange(true, "MQTT+E2E online (${brokers[brokerIdx % brokers.size]})")
+                        var becameConnected = false
+                        synchronized(wsLock) {
+                            if (ws === socket && !disposed) {
+                                cancelHandshakeTimeout()
+                                isConnected = true
+                                hadSessionOpen = true
+                                consecutiveOpenFailures = 0
+                                lastPingRespMs = monoMs()
+                                startPingLoop()
+                                becameConnected = true
+                            }
+                        }
+                        if (becameConnected) {
+                            onStateChange(true, "MQTT+E2E online (${brokers[brokerIdx % brokers.size]})")
+                        }
                     } else {
                         onLog("MQTT SUBACK rejected")
                         socket.close(1002, "suback error")
                     }
                 }
-                0xD0 -> lastPingRespMs = System.currentTimeMillis()
+                0xD0 -> lastPingRespMs = monoMs()
                 0x30 -> { // PUBLISH
                     val (_, payload) = MqttCodec.decodePublish(pkt.header, pkt.body) ?: continue
                     val (type, body) = MqttE2eCodec.openEnvelope(key, subDir, replay, payload) ?: continue
@@ -426,6 +524,25 @@ class MqttE2eClient(
         return socket.send(MqttCodec.encodePublish(pubTopic, encrypted).toByteString())
     }
 
+    private fun scheduleHandshakeTimeout(socket: WebSocket) {
+        cancelHandshakeTimeout()
+        if (disposed || scheduler.isShutdown) return
+        runCatching {
+            handshakeFuture = scheduler.schedule({
+                val shouldCancel = synchronized(wsLock) { ws === socket && !isConnected && !disposed }
+                if (shouldCancel) {
+                    onLog("MQTT handshake timeout (${HANDSHAKE_TIMEOUT_MS / 1000}s) — reconnecting")
+                    socket.cancel()
+                }
+            }, HANDSHAKE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        }
+    }
+
+    private fun cancelHandshakeTimeout() {
+        handshakeFuture?.cancel(false)
+        handshakeFuture = null
+    }
+
     private fun startPingLoop() {
         stopPingLoop()
         if (disposed || scheduler.isShutdown) return
@@ -433,13 +550,16 @@ class MqttE2eClient(
             pingFuture = scheduler.scheduleAtFixedRate({
                 val socket = synchronized(wsLock) { ws } ?: return@scheduleAtFixedRate
                 if (!isConnected || disposed) return@scheduleAtFixedRate
-                if (System.currentTimeMillis() - lastPingRespMs > 60_000L) {
+                if (monoMs() - lastPingRespMs > PING_TIMEOUT_MS) {
                     onLog("MQTT ping timeout — reconnecting")
                     socket.cancel()
                     return@scheduleAtFixedRate
                 }
-                socket.send(MqttCodec.encodePingReq().toByteString())
-            }, 25, 25, TimeUnit.SECONDS)
+                if (!socket.send(MqttCodec.encodePingReq().toByteString())) {
+                    onLog("MQTT ping send failed — reconnecting")
+                    socket.cancel()
+                }
+            }, PING_INTERVAL_SEC, PING_INTERVAL_SEC, TimeUnit.SECONDS)
         }
     }
 
@@ -451,15 +571,149 @@ class MqttE2eClient(
     fun disconnect() {
         closedByUser = true
         disposed = true
-        isConnected = false
-        stopPingLoop()
-        val prev = synchronized(wsLock) { ws.also { ws = null } }
+        val wasConnected: Boolean
+        val prev: WebSocket?
+        synchronized(wsLock) {
+            wasConnected = isConnected
+            isConnected = false
+            hadSessionOpen = false
+            cancelHandshakeTimeout()
+            stopPingLoop()
+            prev = ws
+            ws = null
+        }
         runCatching {
-            prev?.send(MqttCodec.encodeDisconnect().toByteString())
-            prev?.close(1000, "bye")
+            if (prev != null) {
+                prev.send(MqttCodec.encodeDisconnect().toByteString())
+                prev.close(1000, "bye")
+                if (!wasConnected) prev.cancel()
+            }
         }
         scheduler.shutdownNow()
         http.dispatcher.executorService.shutdown()
         http.connectionPool.evictAll()
+    }
+}
+
+data class MqttBrokerProbeResult(
+    val ok: Boolean,
+    val rttMs: Long,
+    val broker: String,
+    val detail: String
+)
+
+/**
+ * Lightweight, non-disruptive TLS WebSocket + MQTT CONNECT/CONNACK reachability probe.
+ * Uses an ephemeral client ID so it never collides with or kicks active Tone Relay sessions.
+ */
+object MqttBrokerProbe {
+    fun probe(customBrokerUrl: String = "", timeoutMs: Long = 6_000L): MqttBrokerProbeResult {
+        val candidates = if (customBrokerUrl.isNotBlank()) {
+            listOf(SharedHelpers.normalizeMqttBrokerUrl(customBrokerUrl))
+        } else {
+            MqttE2eClient.DEFAULT_BROKERS
+        }
+        var lastErr = "unreachable"
+        var lastBroker = candidates.first()
+        for (url in candidates) {
+            lastBroker = url
+            val res = probeSingle(url, timeoutMs)
+            if (res.ok) return res
+            lastErr = res.detail
+        }
+        return MqttBrokerProbeResult(ok = false, rttMs = -1L, broker = lastBroker, detail = lastErr)
+    }
+
+    private fun probeSingle(url: String, timeoutMs: Long): MqttBrokerProbeResult {
+        val http = OkHttpClient.Builder()
+            .connectTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+        val latch = java.util.concurrent.CountDownLatch(1)
+        val resultRef = java.util.concurrent.atomic.AtomicReference<MqttBrokerProbeResult?>(null)
+        val startMs = System.nanoTime() / 1_000_000L
+        val clientId = "tone-probe-${UUID.randomUUID().toString().take(8)}"
+        var ws: WebSocket? = null
+        try {
+            val req = Request.Builder()
+                .url(url)
+                .header("Sec-WebSocket-Protocol", "mqtt")
+                .build()
+            ws = http.newWebSocket(req, object : WebSocketListener() {
+                private var rxBuf = ByteArray(0)
+
+                override fun onOpen(webSocket: WebSocket, response: Response) {
+                    webSocket.send(MqttCodec.encodeConnect(clientId, keepAliveSec = 15).toByteString())
+                }
+
+                override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                    val decoded = MqttE2eClient.appendRxChunk(rxBuf, bytes.toByteArray(), maxBytes = 4096)
+                    if (decoded == null) {
+                        resultRef.compareAndSet(null, MqttBrokerProbeResult(false, -1L, url, "malformed_packet"))
+                        runCatching { webSocket.cancel() }
+                        latch.countDown()
+                        return
+                    }
+                    rxBuf = decoded.second
+                    for (pkt in decoded.first) {
+                        if ((pkt.header and 0xF0) == 0x20) {
+                            val rtt = ((System.nanoTime() / 1_000_000L) - startMs).coerceAtLeast(1L)
+                            val r = if (pkt.body.size >= 2) {
+                                val rc = pkt.body[1].toInt() and 0xFF
+                                if (rc == 0) {
+                                    MqttBrokerProbeResult(true, rtt, url, "ok")
+                                } else {
+                                    MqttBrokerProbeResult(false, rtt, url, "connack_rc_$rc")
+                                }
+                            } else {
+                                MqttBrokerProbeResult(false, rtt, url, "malformed_connack")
+                            }
+                            resultRef.compareAndSet(null, r)
+                            runCatching {
+                                webSocket.send(MqttCodec.encodeDisconnect().toByteString())
+                                webSocket.close(1000, "probe_done")
+                            }
+                            latch.countDown()
+                            return
+                        }
+                    }
+                }
+
+                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                    resultRef.compareAndSet(
+                        null,
+                        MqttBrokerProbeResult(false, -1L, url, "closed_$code")
+                    )
+                    runCatching { webSocket.close(code, reason) }
+                    latch.countDown()
+                }
+
+                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                    resultRef.compareAndSet(
+                        null,
+                        MqttBrokerProbeResult(false, -1L, url, "closed_$code")
+                    )
+                    latch.countDown()
+                }
+
+                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                    resultRef.compareAndSet(
+                        null,
+                        MqttBrokerProbeResult(false, -1L, url, t.message?.take(60) ?: "ws_fail")
+                    )
+                    latch.countDown()
+                }
+            })
+            latch.await(timeoutMs, TimeUnit.MILLISECONDS)
+            return resultRef.get() ?: MqttBrokerProbeResult(false, -1L, url, "timeout")
+        } catch (t: Throwable) {
+            return MqttBrokerProbeResult(false, -1L, url, t.message?.take(60) ?: "err")
+        } finally {
+            runCatching { ws?.cancel() }
+            runCatching { http.dispatcher.executorService.shutdown() }
+            runCatching { http.connectionPool.evictAll() }
+        }
     }
 }

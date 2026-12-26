@@ -2,6 +2,7 @@ package ru.gsmbridge.client
 
 import org.json.JSONObject
 import ru.gsmbridge.shared.PairQrShared
+import ru.gsmbridge.shared.TransportProfile
 
 /** Parser for Tone Server's one-time 5-minute pairing QR payload (v2: never holds permanent token). */
 object PairQr {
@@ -14,7 +15,8 @@ object PairQr {
         val turnUser: String,
         val turnPass: String,
         val cfClientToken: String = "",
-        val vpsClientToken: String = ""
+        val vpsClientToken: String = "",
+        val profiles: List<TransportProfile> = emptyList()
     )
 
     fun parseJson(raw: String, nowMs: Long = System.currentTimeMillis()) = PairQrShared.parseJson(raw, nowMs)
@@ -27,6 +29,7 @@ object PairQr {
         val vpsClientToken = p.optString("vps_client_token").trim().ifEmpty { cfClientToken }
         if (resolvedMode == "cf" && cfClientToken.isEmpty()) error("Server did not return cf_client_token")
         if (resolvedMode == "vps" && vpsClientToken.isEmpty()) error("Server did not return vps_client_token")
+        val profiles = p.optJSONArray("profiles")?.let { TransportProfile.decodeList(it.toString()) } ?: emptyList()
         PairGrant(
             mode = resolvedMode,
             token = token,
@@ -36,7 +39,8 @@ object PairQr {
             turnUser = p.optString("turn_user").trim(),
             turnPass = p.optString("turn_pass").trim(),
             cfClientToken = cfClientToken,
-            vpsClientToken = vpsClientToken
+            vpsClientToken = vpsClientToken,
+            profiles = profiles
         )
     }
 }

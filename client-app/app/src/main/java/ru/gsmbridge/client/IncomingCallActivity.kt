@@ -1,13 +1,19 @@
 package ru.gsmbridge.client
 
+import android.animation.ObjectAnimator
+import android.animation.PropertyValuesHolder
+import android.animation.ValueAnimator
+import android.content.Intent
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.HapticFeedbackConstants
 import android.view.View
+import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
@@ -31,11 +37,19 @@ class IncomingCallActivity : AppCompatActivity() {
     private lateinit var btnHold: MaterialButton
     private lateinit var btnMuteRedmi: MaterialButton
     private lateinit var tvAudioDevice: TextView
+    private var avatarPulse: ObjectAnimator? = null
+    private var dtmfDialog: BottomSheetDialog? = null
 
     private val handler = Handler(Looper.getMainLooper())
     private val eventListener: (String) -> Unit = { ev ->
         runOnUiThread {
-            if (ev == "call" && ClientService.activeCallState == "idle") {
+            if (isFinishing || isDestroyed) return@runOnUiThread
+            if (ev == "preconnect_failed") {
+                val st = ClientService.activeCallState
+                val msg = if (st == "ringing") R.string.toast_preconnect_failed_in else R.string.toast_preconnect_failed_out
+                Toast.makeText(this, getString(msg), Toast.LENGTH_LONG).show()
+                if (st == "idle") finishAndRemoveTask() else render()
+            } else if (ev == "call" && ClientService.activeCallState == "idle") {
                 finishAndRemoveTask()
             } else {
                 render()
@@ -68,6 +82,9 @@ class IncomingCallActivity : AppCompatActivity() {
         btnHold = findViewById(R.id.btnCallHold)
         btnMuteRedmi = findViewById(R.id.btnMuteRedmi)
         tvAudioDevice = findViewById(R.id.tvCallAudioDevice)
+        tvState.fontFeatureSettings = "tnum"
+        tvStats.fontFeatureSettings = "tnum"
+        tvTitle.fontFeatureSettings = "tnum"
 
         btnMuteRedmi.setOnClickListener {
             val next = !ClientService.activeCallRedmiMicMuted
@@ -76,6 +93,10 @@ class IncomingCallActivity : AppCompatActivity() {
         }
 
         btnAnswer.setOnClickListener {
+            if (ClientLogic.isToneRelayCallBlocked(prefs.connectionMode, prefs.turnUrl)) {
+                Toast.makeText(this, getString(R.string.toast_tone_relay_no_turn), Toast.LENGTH_LONG).show()
+                return@setOnClickListener
+            }
             it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
             ClientService.instance?.answerCurrent()
             render()
@@ -108,13 +129,30 @@ class IncomingCallActivity : AppCompatActivity() {
 
         ClientService.addEventListener(eventListener)
         render()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        render()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        handler.removeCallbacks(tickRunnable)
         handler.post(tickRunnable)
+    }
+
+    override fun onStop() {
+        handler.removeCallbacks(tickRunnable)
+        super.onStop()
     }
 
     private fun render() {
         val snap = ClientService.callSnapshot
         val st = snap.state
         if (st == "idle") {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             finishAndRemoveTask()
             return
         }
@@ -124,10 +162,10 @@ class IncomingCallActivity : AppCompatActivity() {
             for (i in 0 until arr.length()) {
                 val s = arr.optJSONObject(i) ?: continue
                 if (s.optInt("sim_slot", -1) == slot) {
-                    val net = s.optString("network_type", "")
-                    val dbm = if (!s.isNull("signal_dbm")) "${s.optInt("signal_dbm")} dBm" else ""
-                    val extra = listOf(net, dbm).filter { it.isNotBlank() && !it.startsWith("UNKNOWN") }.joinToString(" ")
-                    if (extra.isNotBlank()) simLabel = "$simLabel · $extra"
+                    if (!s.isNull("signal_dbm")) {
+                        simLabel = "$simLabel ${s.optInt("signal_dbm")} dBm"
+                        break
+                    }
                 }
             }
         }
@@ -142,12 +180,27 @@ class IncomingCallActivity : AppCompatActivity() {
         tvAvatar.text = title.firstOrNull { it.isLetterOrDigit() }?.uppercase() ?: "?"
 
         val isIncomingRinging = st == "ringing"
+        val isConnecting = st == "connecting"
+        if (isIncomingRinging) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+        val blockedNoTurn = ClientLogic.isToneRelayCallBlocked(prefs.connectionMode, prefs.turnUrl)
         btnAnswer.visibility = if (isIncomingRinging) View.VISIBLE else View.GONE
+        btnAnswer.isEnabled = isIncomingRinging && !blockedNoTurn
+        btnAnswer.alpha = if (isIncomingRinging && blockedNoTurn) 0.35f else 1f
         llActive.visibility = if (isIncomingRinging) View.GONE else View.VISIBLE
         btnMuteRedmi.visibility = if (isIncomingRinging) View.GONE else View.VISIBLE
+        updateAvatarPulse(isIncomingRinging || isConnecting)
 
         val effectiveState = snap.effectiveState()
-        tvState.text = ClientService.formatCallState(this, effectiveState, snap.effectiveConnectedBaseMs())
+        val answeredOnServer = st == "active" && !ClientService.webrtcInitiatedByThisClient
+        tvState.text = if (answeredOnServer) {
+            getString(R.string.call_state_answered_on_server)
+        } else {
+            ClientService.formatCallState(this, effectiveState, snap.effectiveConnectedBaseMs())
+        }
         val muted = snap.muted
         btnMute.setIconResource(if (muted) R.drawable.ic_mic_off else R.drawable.ic_mic)
         btnMute.backgroundTintList = ContextCompat.getColorStateList(this, if (muted) R.color.primary_container else R.color.surface_high)
@@ -155,6 +208,9 @@ class IncomingCallActivity : AppCompatActivity() {
         btnMute.setTextColor(muteFg)
         btnMute.iconTint = muteFg
         val held = snap.held
+        val canHold = (st == "active" || st == "holding") && !snap.callId.orEmpty().startsWith("diag:")
+        btnHold.isEnabled = canHold
+        btnHold.alpha = if (canHold) 1f else 0.4f
         btnHold.backgroundTintList = ContextCompat.getColorStateList(this, if (held) R.color.primary_container else R.color.surface_high)
         val holdFg = ContextCompat.getColorStateList(this, if (held) R.color.on_primary_container else R.color.on_surface)
         btnHold.setTextColor(holdFg)
@@ -164,7 +220,11 @@ class IncomingCallActivity : AppCompatActivity() {
         btnMuteRedmi.setTextColor(ContextCompat.getColor(this, if (redmiMuted) R.color.on_primary_container else R.color.on_surface_muted))
         btnMuteRedmi.backgroundTintList = ContextCompat.getColorStateList(this, if (redmiMuted) R.color.primary_container else R.color.bg)
 
-        tvStats.text = if (isIncomingRinging) "" else ClientService.lastStatsText
+        tvStats.text = when {
+            isIncomingRinging && blockedNoTurn -> getString(R.string.call_blocked_no_turn)
+            isIncomingRinging || answeredOnServer -> ""
+            else -> ClientService.lastStatsText
+        }
         if (isIncomingRinging) {
             val bt = ClientService.instance?.previewHeadset()
             if (bt != null && bt.first) {
@@ -255,10 +315,44 @@ class IncomingCallActivity : AppCompatActivity() {
             root.addView(lr)
         }
         dlg.setContentView(root)
+        dtmfDialog?.dismiss()
+        dtmfDialog = dlg
+        dlg.setOnDismissListener {
+            if (dtmfDialog === dlg) dtmfDialog = null
+        }
         dlg.show()
     }
 
+    private fun updateAvatarPulse(active: Boolean) {
+        if (!active || MotionTokens.isReducedMotion(this)) {
+            avatarPulse?.cancel()
+            avatarPulse = null
+            tvAvatar.scaleX = 1f
+            tvAvatar.scaleY = 1f
+            tvAvatar.alpha = 1f
+            return
+        }
+        if (avatarPulse?.isRunning == true) return
+        avatarPulse = ObjectAnimator.ofPropertyValuesHolder(
+            tvAvatar,
+            PropertyValuesHolder.ofFloat(View.SCALE_X, 1f, 1.06f),
+            PropertyValuesHolder.ofFloat(View.SCALE_Y, 1f, 1.06f),
+            PropertyValuesHolder.ofFloat(View.ALPHA, 1f, 0.86f)
+        ).apply {
+            duration = 900L
+            repeatCount = ValueAnimator.INFINITE
+            repeatMode = ValueAnimator.REVERSE
+            interpolator = MotionTokens.EASE_OUT
+            start()
+        }
+    }
+
     override fun onDestroy() {
+        dtmfDialog?.dismiss()
+        dtmfDialog = null
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        avatarPulse?.cancel()
+        avatarPulse = null
         handler.removeCallbacks(tickRunnable)
         ClientService.removeEventListener(eventListener)
         super.onDestroy()

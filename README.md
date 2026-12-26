@@ -89,10 +89,11 @@
 3. На **Tone Server** (режим *Tailscale P2P* выбран по умолчанию) нажмите **«Запустить сервер»**, затем **«Показать QR-код (5 мин)»**.
 4. На **Tone Client → Настройки** нажмите **«Сканировать QR-код»** и наведите камеру на экран сервера — всё сохранится и подключится само.
 
-**3B. Cloudflare Workers + TURN *(без Tailscale и без ПК)***
-1. На **Tone Server → Настройки** выберите **Cloudflare Workers (E2E + TURN)** → **«Сгенерировать секрет»** → **«Инструкция ?»** (или откройте подробный гайд [cf-relay/README.md](cf-relay/README.md)).
-2. Создайте бесплатный Worker прямо из браузера телефона по кнопке *Deploy to Cloudflare*, вставьте `PHONE_TOKEN` (и по желанию TURN-ключи).
-3. Вставьте URL Worker в **Tone Server** → **«Сохранить и применить»** → **«Запустить сервер»** → **«Показать QR-код (5 мин)»** → отсканируйте в **Tone Client**.
+**3B. Cloudflare *(без Tailscale и без ПК)***
+1. В **Tone Client → Настройки → Cloudflare** (или на **Tone Server → Настройки → Cloudflare**) нажмите **«1. Сгенерировать секрет (PHONE_TOKEN)»**, затем **«2. Открыть Deploy to Cloudflare»** (подробный гайд в [cf-relay/README.md](cf-relay/README.md)).
+2. Войдите в бесплатный аккаунт Cloudflare, подключите GitHub и на экране **«Set up your application»** оставьте поля по умолчанию (`tone-cf-relay`) → нажмите **«Create and Deploy»**.
+3. После деплоя в **Worker → Settings → Variables and Secrets** добавьте Secret **`PHONE_TOKEN`** (и при желании **`TURN_KEY_ID`** + **`TURN_KEY_API_TOKEN`** из *Realtime → TURN Server* для 4G-звонков).
+4. Вставьте URL Worker (`https://tone-cf-relay.<поддомен>.workers.dev`) в **Tone Client** → **«Проверить / Передать на сервер»** (если связь уже есть по другому каналу) или в **Tone Server** → **«Сохранить и применить»** → **«Показать QR-код (5 мин)»** → отсканируйте в **Tone Client**.
 
 **3C. MQTT + E2E *(без Tailscale, без VPS и без аккаунтов)***
 1. На **Tone Server → Настройки** выберите **Без Tailscale (MQTT + E2E)**.
@@ -106,7 +107,7 @@
 **3D. Свой VPS *(если нужен собственный сервер-посредник)***
 1. На вашем Linux VPS с доменом и Docker выполните пошаговую установку из [vps-relay/README.md](vps-relay/README.md) (4 команды: скачать файлы → сгенерировать токены → заполнить `.env` с подсказками → `docker compose up -d --build`).
 2. На **Tone Server → Настройки** выберите **Свой VPS**, введите `https://ваш-домен`, раскройте *«Дополнительно: токен доступа вручную»*, вставьте `PHONE_TOKEN` → **«Сохранить и применить»** → **«Запустить сервер»** → **«Показать QR-код (5 мин)»**.
-3. На **Tone Client → Настройки** нажмите **«Сканировать QR-код»** (одноразовая привязка через `/ws/bridge/pair` передаст адрес, E2E-ключ и параметры подключения; VPS-релей использует сквозное шифрование **AES-256-GCM** и автообновление динамических TURN-ключей, не видя открытого текста SMS/OTP/SDP), либо введите `https://ваш-домен` и `BRIDGE_WEB_TOKEN` вручную.
+3. На **Tone Client → Настройки** нажмите **«Сканировать QR-код»** (одноразовая привязка через `/ws/bridge/pair` передаст адрес, `BRIDGE_WEB_TOKEN` и E2E-ключ; VPS-релей использует сквозное шифрование **AES-256-GCM** и автообновление динамических TURN-ключей, не видя открытого текста SMS/OTP/SDP). Если связь с сервером уже настроена по другому каналу, VPS также можно настроить удалённо кнопкой **«Проверить / Передать на сервер»**.
 
 #### Шаг 4 — Обновления
 - Репозиторий **`mklkn/tone`** уже встроен в **Tone Client → Настройки → Обновления** (поддерживаются `.apk` и Magisk `.zip`).
@@ -154,7 +155,7 @@ keyPassword=your-key-password
 - **E2E-шифрование (`AES-256-GCM`)** в режимах Cloudflare, VPS и MQTT с gzip-сжатием, привязкой направления (`AAD`: `c2s`/`s2c`), проверкой метки времени (±5 мин) и защитой от повторов (`ReplayGuard`).
 - **Одноразовый QR-обмен (5 мин):** QR содержит только временный ключ; постоянный ключ передаётся один раз и сгорает после первого использования.
 - **OTA-защита (порт `8766`):** доступ строго из диапазона Tailscale (`100.64.0.0/10`) и loopback, Bearer-токен в постоянном времени, пиннинг разрешённого IP, запрет HTTP-редиректов, проверка `SHA-256`, `packageName` и сертификата подписи (`v1+v2`).
-- **Локальное хранилище:** оба приложения используют `android:allowBackup="false"` и `MODE_PRIVATE` `SharedPreferences` (сознательный выбор вместо устаревшего `EncryptedSharedPreferences`, чтобы бесперебойно подниматься по `BOOT_COMPLETED` после перезагрузки без ручной разблокировки).
+- **Локальное хранилище:** оба приложения используют `android:allowBackup="false"`, `android:dataExtractionRules` (блокируя облачный и D2D-экспорт) и `MODE_PRIVATE` `SharedPreferences` (сознательный выбор вместо устаревшего `EncryptedSharedPreferences`, чтобы бесперебойно подниматься по `BOOT_COMPLETED` после перезагрузки без ручной разблокировки).
 - **VPS и Cloudflare:** релеи работают без хранения и никогда не видят открытый текст SMS, OTP, контактов и SDP.
 
 ### Структура репозитория
@@ -264,7 +265,7 @@ keyPassword=your-key-password
 **3D. Self-hosted VPS**
 1. Follow the 4-command Docker setup in [vps-relay/README.md](vps-relay/README.md) (download files → generate tokens → edit commented `.env` → `docker compose up -d --build`).
 2. Enter `https://your-domain` and `PHONE_TOKEN` on **Tone Server** (under *Advanced: manual access token*), tap **Save & apply** → **Start server** → **Show QR code (5 min)**.
-3. Scan the one-time QR code in **Tone Client** (`/ws/bridge/pair`) — VPS mode uses the same **AES-256-GCM** end-to-end encryption as Cloudflare/MQTT plus automatic dynamic TURN refresh, so the VPS relay never sees plaintext SMS, OTPs, or SDP (manual entry with `BRIDGE_WEB_TOKEN` is also supported).
+3. Scan the one-time QR code in **Tone Client** (`/ws/bridge/pair`) — which transfers `BRIDGE_WEB_TOKEN` and the E2E key automatically (VPS mode uses **AES-256-GCM** E2E encryption and dynamic TURN refresh, never seeing plaintext SMS, OTPs, or SDP). If you already have an active connection via another transport, you can also configure VPS remotely using **Verify / Send to server**.
 
 #### Step 4 — Updates
 - **`mklkn/tone`** is built into **Tone Client → Settings → Updates** (supports `.apk` and Magisk `.zip`).
@@ -292,7 +293,7 @@ To sign release builds, create a gitignored `keystore.properties` in the repo ro
 - **One-time 5-minute QR pairing** — permanent keys are never placed in QR codes.
 - **Hardened local OTA (port `8766`)** — Tailscale/loopback only, constant-time Bearer token check, resolved-IP pinning, redirects disabled, SHA-256 + package + `v1+v2` certificate match verification.
 - **Stateless blind relays** — neither Cloudflare Worker nor VPS relay sees plaintext SMS, OTPs, contacts, or SDP, and neither stores or logs them.
-- **Local storage** — `android:allowBackup="false"` with `MODE_PRIVATE` `SharedPreferences` (chosen intentionally over deprecated `EncryptedSharedPreferences` for reliable unattended `BOOT_COMPLETED` startup after power loss).
+- **Local storage** — `android:allowBackup="false"` and `android:dataExtractionRules` (blocking both cloud backup and D2D transfer) with `MODE_PRIVATE` `SharedPreferences` (chosen intentionally over deprecated `EncryptedSharedPreferences` for reliable unattended `BOOT_COMPLETED` startup after power loss).
 
 ### Repository Layout
 

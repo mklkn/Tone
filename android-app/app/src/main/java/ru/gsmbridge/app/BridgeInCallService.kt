@@ -2,8 +2,12 @@ package ru.gsmbridge.app
 
 import android.content.Context
 import android.media.AudioManager
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.telecom.Call
 import android.telecom.InCallService
+import android.telecom.TelecomManager
 import android.telecom.VideoProfile
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -11,12 +15,28 @@ import java.util.concurrent.ConcurrentHashMap
 class BridgeInCallService : InCallService() {
 
     companion object {
+        private const val PENDING_OUTGOING_TTL_MS = 15_000L
+
         @Volatile var instance: BridgeInCallService? = null
         @Volatile var currentCall: Call? = null
         @Volatile var currentCallId: String? = null
         @Volatile var pendingOutgoingCallId: String? = null
+        @Volatile var pendingOutgoingSlot: Int = -1
+        @Volatile private var pendingOutgoingCallIdAtMs: Long = 0L
         @Volatile var phoneMicMuted: Boolean = false
         var onCallEvent: ((event: String, callId: String, simSlot: Int, number: String, state: String) -> Unit)? = null
+
+        fun setPendingOutgoingCall(callId: String, simSlot: Int) {
+            pendingOutgoingCallId = callId
+            pendingOutgoingSlot = simSlot
+            pendingOutgoingCallIdAtMs = SystemClock.elapsedRealtime()
+        }
+
+        fun clearPendingOutgoingCallId() {
+            pendingOutgoingCallId = null
+            pendingOutgoingSlot = -1
+            pendingOutgoingCallIdAtMs = 0L
+        }
 
         internal fun resetHalMutesWith(setter: (String) -> Unit) {
             setter("Set_SpeechCall_DL_Mute=0")
@@ -35,18 +55,49 @@ class BridgeInCallService : InCallService() {
     private lateinit var config: BridgeConfig
     private var prevRingerMode: Int? = null
     private var prevVoiceCallVol: Int? = null
+    private var prevRingVol: Int? = null
     private var prevSpeakerOn: Boolean? = null
     @Volatile private var userOverrodeMicMute = false
     private val callIds = ConcurrentHashMap<Call, String>()
-    private val mainHandler by lazy { android.os.Handler(mainLooper) }
+    private val pendingSlotsByCall = ConcurrentHashMap<Call, Int>()
+    private val mainHandler by lazy { Handler(mainLooper) }
+    private var stopDtmfRunnable: Runnable? = null
     private val reapplySilenceTask = Runnable {
         if (callIds.isNotEmpty() && config.routingMode != "phone_and_pc") {
-            enforceSilentBridgeAudio(silenceRinger = false)
+            @Suppress("DEPRECATION")
+            val hasRinging = callIds.keys.any { it.state == Call.STATE_RINGING }
+            val silenceRinger = hasRinging && config.routingMode == "pc_only_silent"
+            enforceSilentBridgeAudio(silenceRinger = silenceRinger)
+        }
+    }
+
+    private fun runOnMain(block: () -> Unit) {
+        if (Looper.myLooper() == mainLooper) block() else mainHandler.post(block)
+    }
+
+    private fun resolveCall(callId: String?): Call? {
+        if (!callId.isNullOrBlank()) {
+            return callIds.entries.firstOrNull { it.value == callId }?.key
+        }
+        return currentCall?.takeIf { callIds.containsKey(it) }
+    }
+
+    private fun handleSelectPhoneAccount(call: Call, explicitSlot: Int? = null) {
+        val slot = explicitSlot ?: pendingSlotsByCall[call] ?: pendingOutgoingSlot
+        val handle = if (slot >= 0) dualSim.getPhoneAccountHandleForSlot(slot) else null
+        if (handle != null) {
+            call.phoneAccountSelected(handle, false)
+        } else {
+            call.disconnect()
         }
     }
 
     private val callback = object : Call.Callback() {
         override fun onStateChanged(call: Call, state: Int) {
+            if (state == Call.STATE_SELECT_PHONE_ACCOUNT) {
+                handleSelectPhoneAccount(call)
+                return
+            }
             val cid = callIds.computeIfAbsent(call) { UUID.randomUUID().toString() }
             val slot = dualSim.resolveSlotFromHandle(call.details.accountHandle)
             val num = call.details.handle?.schemeSpecificPart ?: ""
@@ -64,6 +115,7 @@ class BridgeInCallService : InCallService() {
             }
             if (state == Call.STATE_DISCONNECTED) {
                 callIds.remove(call)
+                pendingSlotsByCall.remove(call)
                 val wasPrimary = (currentCall == call)
                 onCallEvent?.invoke("call.state", cid, slot, num, "ended")
                 if (wasPrimary) {
@@ -86,18 +138,25 @@ class BridgeInCallService : InCallService() {
     override fun onCallAdded(call: Call) {
         super.onCallAdded(call)
         @Suppress("DEPRECATION")
-        val isIncoming = call.state == Call.STATE_RINGING
+        val state = call.state
+        val isIncoming = call.details.callDirection == Call.Details.DIRECTION_INCOMING || state == Call.STATE_RINGING
         val hasActivePrimary = currentCall != null && currentCall != call
+        val pendingAt = pendingOutgoingCallIdAtMs
+        if (pendingOutgoingCallId != null && pendingAt > 0L && (SystemClock.elapsedRealtime() - pendingAt) > PENDING_OUTGOING_TTL_MS) {
+            clearPendingOutgoingCallId()
+        }
+        var matchedSlot = -1
         val callId = if (!isIncoming && !hasActivePrimary && pendingOutgoingCallId != null) {
-            pendingOutgoingCallId!!.also { pendingOutgoingCallId = null }
+            matchedSlot = pendingOutgoingSlot
+            val id = pendingOutgoingCallId!!
+            clearPendingOutgoingCallId()
+            id
         } else {
             UUID.randomUUID().toString()
         }
         callIds[call] = callId
+        if (matchedSlot >= 0) pendingSlotsByCall[call] = matchedSlot
         call.registerCallback(callback)
-
-        val slot = dualSim.resolveSlotFromHandle(call.details.accountHandle)
-        val num = call.details.handle?.schemeSpecificPart ?: ""
 
         // Keep existing active call as primary; do not let call-waiting hijack it
         if (!hasActivePrimary) {
@@ -105,6 +164,14 @@ class BridgeInCallService : InCallService() {
             currentCallId = callId
             userOverrodeMicMute = false
         }
+
+        if (state == Call.STATE_SELECT_PHONE_ACCOUNT) {
+            handleSelectPhoneAccount(call, matchedSlot.takeIf { it >= 0 })
+            return
+        }
+
+        val slot = dualSim.resolveSlotFromHandle(call.details.accountHandle)
+        val num = call.details.handle?.schemeSpecificPart ?: ""
 
         if (isIncoming) {
             val mode = config.routingMode
@@ -116,6 +183,7 @@ class BridgeInCallService : InCallService() {
             }
             if (mode != "phone_and_pc" && !hasActivePrimary) {
                 enforceSilentBridgeAudio(silenceRinger = mode == "pc_only_silent")
+                if (mode == "pc_only_silent") scheduleSilentReapply()
             }
             onCallEvent?.invoke("call.incoming", callId, slot, num, "ringing")
         } else {
@@ -129,29 +197,39 @@ class BridgeInCallService : InCallService() {
     override fun onCallRemoved(call: Call) {
         super.onCallRemoved(call)
         call.unregisterCallback(callback)
-        callIds.remove(call)
+        pendingSlotsByCall.remove(call)
+        val removedCid = callIds.remove(call)
+        if (removedCid != null) {
+            val slot = dualSim.resolveSlotFromHandle(call.details.accountHandle)
+            val num = call.details.handle?.schemeSpecificPart ?: ""
+            onCallEvent?.invoke("call.state", removedCid, slot, num, "ended")
+        }
         if (currentCall == call) {
             promoteNextCallOrClear()
         }
         if (callIds.isEmpty()) restoreRinger()
     }
 
-    fun answerCurrent() {
+    fun answerCurrent(callId: String? = null) = runOnMain {
+        val call = resolveCall(callId) ?: return@runOnMain
+        if (!callIds.containsKey(call)) return@runOnMain
         if (config.routingMode != "phone_and_pc") {
             enforceSilentBridgeAudio(silenceRinger = false)
             scheduleSilentReapply()
         } else {
             restoreRinger()
         }
-        currentCall?.answer(VideoProfile.STATE_AUDIO_ONLY)
+        call.answer(VideoProfile.STATE_AUDIO_ONLY)
     }
 
-    fun rejectCurrent() {
-        currentCall?.reject(false, null)
+    fun rejectCurrent(callId: String? = null) = runOnMain {
+        val call = resolveCall(callId) ?: return@runOnMain
+        call.reject(false, null)
     }
 
-    fun hangupCurrent() {
-        currentCall?.disconnect()
+    fun hangupCurrent(callId: String? = null) = runOnMain {
+        val call = resolveCall(callId) ?: return@runOnMain
+        call.disconnect()
     }
 
     /** Re-asserts earpiece/mic silence after MediaTek DSP or WebRTC audio track setup. */
@@ -171,14 +249,27 @@ class BridgeInCallService : InCallService() {
         val next = callIds.entries.firstOrNull()
         currentCall = next?.key
         currentCallId = next?.value
-        if (next != null && config.routingMode != "phone_and_pc") {
-            enforceSilentBridgeAudio(silenceRinger = false)
-            scheduleSilentReapply()
+        if (next != null) {
+            val nextCall = next.key
+            val nextCid = next.value
+            @Suppress("DEPRECATION")
+            val isRinging = nextCall.state == Call.STATE_RINGING
+            if (config.routingMode != "phone_and_pc") {
+                enforceSilentBridgeAudio(silenceRinger = isRinging && config.routingMode == "pc_only_silent")
+                scheduleSilentReapply()
+            }
+            if (isRinging) {
+                val slot = dualSim.resolveSlotFromHandle(nextCall.details.accountHandle)
+                val num = nextCall.details.handle?.schemeSpecificPart ?: ""
+                onCallEvent?.invoke("call.incoming", nextCid, slot, num, "ringing")
+            }
         }
     }
 
-    fun setHold(held: Boolean) {
-        if (held) currentCall?.hold() else currentCall?.unhold()
+    fun setHold(held: Boolean, callId: String? = null) = runOnMain {
+        val call = resolveCall(callId) ?: return@runOnMain
+        if (!call.details.can(Call.Details.CAPABILITY_HOLD)) return@runOnMain
+        if (held) call.hold() else call.unhold()
     }
 
     fun setPhoneMicMuted(muted: Boolean) {
@@ -193,10 +284,17 @@ class BridgeInCallService : InCallService() {
         }
     }
 
-    fun sendDtmf(digit: Char) {
-        val c = currentCall ?: return
-        c.playDtmfTone(digit)
-        android.os.Handler(mainLooper).postDelayed({ runCatching { c.stopDtmfTone() } }, 180)
+    fun sendDtmf(digit: Char) = runOnMain {
+        val c = currentCall?.takeIf { callIds.containsKey(it) } ?: return@runOnMain
+        stopDtmfRunnable?.let { mainHandler.removeCallbacks(it) }
+        runCatching { c.stopDtmfTone() }
+        runCatching { c.playDtmfTone(digit) }
+        val stopTask = Runnable {
+            stopDtmfRunnable = null
+            runCatching { c.stopDtmfTone() }
+        }
+        stopDtmfRunnable = stopTask
+        mainHandler.postDelayed(stopTask, 180L)
     }
 
     /** Silences the server phone speaker/earpiece and physical mic so nobody nearby hears or is heard. */
@@ -204,7 +302,13 @@ class BridgeInCallService : InCallService() {
         val am = getSystemService(AUDIO_SERVICE) as AudioManager
         if (silenceRinger) {
             runCatching {
-                (getSystemService(TELECOM_SERVICE) as android.telecom.TelecomManager).silenceRinger()
+                (getSystemService(TELECOM_SERVICE) as TelecomManager).silenceRinger()
+            }
+            runCatching {
+                if (prevRingVol == null) prevRingVol = am.getStreamVolume(AudioManager.STREAM_RING)
+                val minRing = runCatching { am.getStreamMinVolume(AudioManager.STREAM_RING) }.getOrDefault(0)
+                runCatching { am.setStreamVolume(AudioManager.STREAM_RING, minRing, 0) }
+                runCatching { am.adjustStreamVolume(AudioManager.STREAM_RING, AudioManager.ADJUST_MUTE, 0) }
             }
             runCatching {
                 val currentMode = am.ringerMode
@@ -238,6 +342,8 @@ class BridgeInCallService : InCallService() {
 
     private fun restoreRinger() {
         mainHandler.removeCallbacks(reapplySilenceTask)
+        stopDtmfRunnable?.let { mainHandler.removeCallbacks(it) }
+        stopDtmfRunnable = null
         val am = getSystemService(AUDIO_SERVICE) as AudioManager
         resetHalMutes(this)
         runCatching {
@@ -246,6 +352,8 @@ class BridgeInCallService : InCallService() {
             userOverrodeMicMute = false
             runCatching { am.adjustStreamVolume(AudioManager.STREAM_VOICE_CALL, AudioManager.ADJUST_UNMUTE, 0) }
             prevVoiceCallVol?.let { runCatching { am.setStreamVolume(AudioManager.STREAM_VOICE_CALL, it, 0) } }
+            runCatching { am.adjustStreamVolume(AudioManager.STREAM_RING, AudioManager.ADJUST_UNMUTE, 0) }
+            prevRingVol?.let { runCatching { am.setStreamVolume(AudioManager.STREAM_RING, it, 0) } }
             prevSpeakerOn?.let {
                 @Suppress("DEPRECATION")
                 am.isSpeakerphoneOn = it
@@ -254,6 +362,7 @@ class BridgeInCallService : InCallService() {
         prevRingerMode?.let { runCatching { am.ringerMode = it } }
         prevRingerMode = null
         prevVoiceCallVol = null
+        prevRingVol = null
         prevSpeakerOn = null
     }
 

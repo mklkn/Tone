@@ -12,14 +12,14 @@ val releasePropsFile = File(repoRootDir, "keystore.properties")
 val releaseKeyProps = Properties().apply {
     if (releasePropsFile.isFile) releasePropsFile.inputStream().use { load(it) }
 }
-val relStorePath = releaseKeyProps.getProperty("storeFile")?.trim()
-    ?: System.getenv("TONE_KEYSTORE_PATH")?.trim()
-val relStorePass = releaseKeyProps.getProperty("storePassword")?.trim()
-    ?: System.getenv("TONE_KEYSTORE_PASSWORD")?.trim()
-val relKeyAlias = releaseKeyProps.getProperty("keyAlias")?.trim()
-    ?: System.getenv("TONE_KEY_ALIAS")?.trim()
-val relKeyPass = releaseKeyProps.getProperty("keyPassword")?.trim()
-    ?: System.getenv("TONE_KEY_PASSWORD")?.trim()
+val relStorePath = releaseKeyProps.getProperty("storeFile")?.trim()?.takeIf { it.isNotEmpty() }
+    ?: System.getenv("TONE_KEYSTORE_PATH")?.trim()?.takeIf { it.isNotEmpty() }
+val relStorePass = releaseKeyProps.getProperty("storePassword")?.trim()?.takeIf { it.isNotEmpty() }
+    ?: System.getenv("TONE_KEYSTORE_PASSWORD")?.trim()?.takeIf { it.isNotEmpty() }
+val relKeyAlias = releaseKeyProps.getProperty("keyAlias")?.trim()?.takeIf { it.isNotEmpty() }
+    ?: System.getenv("TONE_KEY_ALIAS")?.trim()?.takeIf { it.isNotEmpty() }
+val relKeyPass = releaseKeyProps.getProperty("keyPassword")?.trim()?.takeIf { it.isNotEmpty() }
+    ?: System.getenv("TONE_KEY_PASSWORD")?.trim()?.takeIf { it.isNotEmpty() }
 val resolvedStoreFile: File? = relStorePath?.takeIf { it.isNotBlank() }?.let { p ->
     val f = File(p)
     if (f.isAbsolute) f else File(repoRootDir, p)
@@ -72,7 +72,12 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
             signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
     }
@@ -102,6 +107,7 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("io.getstream:stream-webrtc-android:1.3.10")
+    implementation("com.google.zxing:core:3.5.3")
     implementation("com.journeyapps:zxing-android-embedded:4.3.0") {
         isTransitive = true
     }

@@ -2,6 +2,7 @@ package ru.gsmbridge.client
 
 import android.content.Context
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
@@ -12,6 +13,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.content.ContextCompat
+import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.RecyclerView
 import org.json.JSONObject
 import java.text.SimpleDateFormat
@@ -23,6 +25,8 @@ internal class RowViews(
     val avatar: TextView,
     val avatarIcon: ImageView,
     val title: TextView,
+    val subRow: LinearLayout,
+    val simChip: TextView,
     val sub: TextView,
     val meta: TextView,
     val unreadBadge: TextView,
@@ -38,16 +42,18 @@ internal fun simColors(slot: Int): Pair<Int, Int> = when (slot.mod(ClientLogic.M
 
 internal sealed class HistoryEntry {
     data class Header(val title: String) : HistoryEntry()
-    data class Row(val obj: JSONObject) : HistoryEntry()
+    data class Row(val obj: JSONObject, val key: String, val snapshot: String) : HistoryEntry()
 }
 
 internal fun buildRowViews(ctx: Context): RowViews {
     val d = ctx.resources.displayMetrics.density
+    val padV = (11 * d).toInt()
+    val padH = (12 * d).toInt()
     val root = LinearLayout(ctx).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        setPadding((10 * d).toInt(), (10 * d).toInt(), (10 * d).toInt(), (10 * d).toInt())
+        setPadding(padH, padV, padH, padV)
         isClickable = true
         isFocusable = true
         val ta = ctx.obtainStyledAttributes(intArrayOf(android.R.attr.selectableItemBackground))
@@ -63,10 +69,11 @@ internal fun buildRowViews(ctx: Context): RowViews {
         layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         gravity = Gravity.CENTER
         textSize = 16f
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         setTextColor(ContextCompat.getColor(ctx, R.color.on_primary_container))
     }
     val avatarIcon = ImageView(ctx).apply {
-        val iconSz = (24 * d).toInt()
+        val iconSz = (22 * d).toInt()
         layoutParams = FrameLayout.LayoutParams(iconSz, iconSz, Gravity.CENTER)
         visibility = View.GONE
     }
@@ -81,26 +88,50 @@ internal fun buildRowViews(ctx: Context): RowViews {
         }
     }
     val title = TextView(ctx).apply {
-        textSize = 15f
+        textSize = 15.5f
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         setTextColor(ContextCompat.getColor(ctx, R.color.on_surface))
         maxLines = 1
         ellipsize = TextUtils.TruncateAt.END
     }
+    val subRow = LinearLayout(ctx).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = (2 * d).toInt() }
+    }
+    val simChip = TextView(ctx).apply {
+        textSize = 10.5f
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        setPadding((6 * d).toInt(), (1 * d).toInt(), (6 * d).toInt(), (1 * d).toInt())
+        layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { marginEnd = (6 * d).toInt() }
+        visibility = View.GONE
+    }
     val sub = TextView(ctx).apply {
-        textSize = 12f
+        textSize = 12.5f
         setTextColor(ContextCompat.getColor(ctx, R.color.on_surface_muted))
         maxLines = 2
         ellipsize = TextUtils.TruncateAt.END
+        fontFeatureSettings = "tnum"
     }
+    subRow.addView(simChip)
+    subRow.addView(sub)
+
     val metaCol = LinearLayout(ctx).apply {
         orientation = LinearLayout.VERTICAL
         gravity = Gravity.END
         layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
     }
     val meta = TextView(ctx).apply {
-        textSize = 11f
+        textSize = 11.5f
         gravity = Gravity.END
         setTextColor(ContextCompat.getColor(ctx, R.color.on_surface_muted))
+        fontFeatureSettings = "tnum"
     }
     val unreadBadge = TextView(ctx).apply {
         val minSz = (20 * d).toInt()
@@ -109,6 +140,7 @@ internal fun buildRowViews(ctx: Context): RowViews {
         gravity = Gravity.CENTER
         textSize = 11f
         setTypeface(null, Typeface.BOLD)
+        fontFeatureSettings = "tnum"
         setPadding((6 * d).toInt(), 0, (6 * d).toInt(), 0)
         setBackgroundResource(R.drawable.bg_unread_badge)
         setTextColor(ContextCompat.getColor(ctx, R.color.on_primary))
@@ -131,12 +163,12 @@ internal fun buildRowViews(ctx: Context): RowViews {
         visibility = View.GONE
     }
     mid.addView(title)
-    mid.addView(sub)
+    mid.addView(subRow)
     root.addView(avatarBox)
     root.addView(mid)
     root.addView(metaCol)
     root.addView(actionBtn)
-    return RowViews(root, avatarBox, avatar, avatarIcon, title, sub, meta, unreadBadge, actionBtn).also { root.tag = it }
+    return RowViews(root, avatarBox, avatar, avatarIcon, title, subRow, simChip, sub, meta, unreadBadge, actionBtn).also { root.tag = it }
 }
 
 internal class HistoryAdapter(
@@ -162,10 +194,31 @@ internal class HistoryAdapter(
                 out.add(HistoryEntry.Header(h))
                 lastHeader = h
             }
-            out.add(HistoryEntry.Row(c))
+            out.add(HistoryEntry.Row(c, c.optString("call_id"), c.toString()))
         }
+        val old = entries
+        val diff = DiffUtil.calculateDiff(object : DiffUtil.Callback() {
+            override fun getOldListSize(): Int = old.size
+            override fun getNewListSize(): Int = out.size
+            override fun areItemsTheSame(o: Int, n: Int): Boolean {
+                val a = old[o]; val b = out[n]
+                return when {
+                    a is HistoryEntry.Header && b is HistoryEntry.Header -> a.title == b.title
+                    a is HistoryEntry.Row && b is HistoryEntry.Row -> a.key == b.key
+                    else -> false
+                }
+            }
+            override fun areContentsTheSame(o: Int, n: Int): Boolean {
+                val a = old[o]; val b = out[n]
+                return when {
+                    a is HistoryEntry.Header && b is HistoryEntry.Header -> a.title == b.title
+                    a is HistoryEntry.Row && b is HistoryEntry.Row -> a.snapshot == b.snapshot
+                    else -> false
+                }
+            }
+        })
         entries = out
-        notifyDataSetChanged()
+        diff.dispatchUpdatesTo(this)
     }
 
     override fun getItemViewType(position: Int): Int = if (entries[position] is HistoryEntry.Header) 0 else 1
@@ -179,6 +232,7 @@ internal class HistoryAdapter(
                 layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
                 setPadding((12 * d).toInt(), (14 * d).toInt(), (12 * d).toInt(), (4 * d).toInt())
                 textSize = 12f
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                 setTextColor(ContextCompat.getColor(ctx, R.color.on_surface_muted))
             }
             return object : RecyclerView.ViewHolder(tv) {}
@@ -196,14 +250,24 @@ internal class HistoryAdapter(
                 val slot = item.optInt("sim_slot", 0)
                 val dir = item.optString("direction")
                 val status = item.optString("status")
-                val remote = item.optString("remote_number")
-                val name = ClientLogic.optCleanString(item, "contact_name") ?: remote
-                val simEndpoint = prefs.formatSimEndpoint(slot)
+                val remote = item.optString("remote_number").trim()
+                val contactName = ClientLogic.optCleanString(item, "contact_name")
+                val name = contactName ?: remote.ifBlank { context.getString(R.string.call_unknown) }
                 val isMissed = status == "missed" || status == "rejected"
+                val (simFg, simBg) = simColors(slot)
+                val d = context.resources.displayMetrics.density
 
                 v.title.text = name
                 v.title.setTextColor(ContextCompat.getColor(context, if (isMissed) R.color.danger_text else R.color.on_surface))
-                v.sub.text = if (dir == "incoming") "${context.getString(R.string.history_dir_in)} · $remote → $simEndpoint" else "${context.getString(R.string.history_dir_out)} · $simEndpoint → $remote"
+                v.simChip.visibility = View.VISIBLE
+                v.simChip.text = "SIM ${slot + 1}"
+                v.simChip.setTextColor(ContextCompat.getColor(context, simFg))
+                v.simChip.background = GradientDrawable().apply {
+                    setColor(ContextCompat.getColor(context, simBg))
+                    cornerRadius = 7 * d
+                }
+                val dirWord = context.getString(if (dir == "incoming") R.string.history_dir_in else R.string.history_dir_out)
+                v.sub.text = if (contactName != null && remote.isNotEmpty()) "$dirWord · $remote" else dirWord
                 val dur = item.optInt("duration_sec", 0)
                 val durTxt = if (dur > 0) "\n${dur / 60}:${"%02d".format(dur % 60)}" else ""
                 v.meta.text = "${fmt.format(Date(item.optLong("started_at")))}$durTxt"
@@ -216,7 +280,6 @@ internal class HistoryAdapter(
                         else -> R.drawable.ic_call_out
                     }
                 )
-                val (simFg, simBg) = simColors(slot)
                 val fg = if (isMissed) R.color.danger_text else simFg
                 val bg = if (isMissed) R.color.danger_bg else simBg
                 v.avatarIcon.setColorFilter(ContextCompat.getColor(context, fg))
@@ -231,29 +294,45 @@ internal class HistoryAdapter(
 
 internal class SimpleRowAdapter(
     private val context: Context,
+    private val keyExtractor: (JSONObject) -> String = { it.toString() },
     private val bind: (RowViews, JSONObject) -> Unit
 ) : RecyclerView.Adapter<SimpleRowAdapter.VH>() {
 
     private var data: List<JSONObject> = emptyList()
+    private var snapshots: List<String> = emptyList()
 
     fun update(newData: List<JSONObject>) {
+        val newSnaps = newData.map { it.toString() }
+        val oldData = data
+        val oldSnaps = snapshots
+        val diff = DiffUtil.calculateDiff(object : DiffUtil.Callback() {
+            override fun getOldListSize(): Int = oldData.size
+            override fun getNewListSize(): Int = newData.size
+            override fun areItemsTheSame(o: Int, n: Int): Boolean =
+                keyExtractor(oldData[o]) == keyExtractor(newData[n])
+            override fun areContentsTheSame(o: Int, n: Int): Boolean =
+                oldSnaps[o] == newSnaps[n]
+        })
         data = newData
-        notifyDataSetChanged()
+        snapshots = newSnaps
+        diff.dispatchUpdatesTo(this)
     }
 
     inner class VH(val views: RowViews) : RecyclerView.ViewHolder(views.root)
 
-    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH = VH(buildRowViews(parent.context))
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH =
+        VH(buildRowViews(parent.context))
 
     override fun getItemCount(): Int = data.size
 
     override fun onBindViewHolder(h: VH, pos: Int) {
         h.views.title.setTextColor(ContextCompat.getColor(context, R.color.on_surface))
-        h.views.title.setTypeface(null, Typeface.NORMAL)
+        h.views.title.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
         h.views.sub.setTextColor(ContextCompat.getColor(context, R.color.on_surface_muted))
         h.views.sub.setTypeface(null, Typeface.NORMAL)
         h.views.meta.setTextColor(ContextCompat.getColor(context, R.color.on_surface_muted))
         h.views.meta.setTypeface(null, Typeface.NORMAL)
+        h.views.simChip.visibility = View.GONE
         h.views.unreadBadge.visibility = View.GONE
         h.views.avatarBox.backgroundTintList = ContextCompat.getColorStateList(context, R.color.primary_container)
         h.views.avatar.visibility = View.VISIBLE

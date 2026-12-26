@@ -11,7 +11,6 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import org.json.JSONObject
-import ru.gsmbridge.shared.MotionTokens
 import ru.gsmbridge.shared.SetupUi
 import java.util.concurrent.ExecutorService
 
@@ -52,7 +51,8 @@ internal object ClientDialogs {
         item: JSONObject,
         openSmsThread: (Int, String) -> Unit,
         onContactChanged: () -> Unit,
-        onHistoryChanged: () -> Unit
+        onHistoryChanged: () -> Unit,
+        onDialogShown: ((AlertDialog) -> Unit)? = null
     ) {
         val remote = item.optString("remote_number")
         val rawSlot = item.optInt("sim_slot", 0)
@@ -78,13 +78,15 @@ internal object ClientDialogs {
                 showActionMenu(activity, title, actions, destructiveIndices = setOf(4)) { which ->
                     when (which) {
                         0 -> {
-                            if (!ClientService.connected || !ClientService.phoneOnline || ClientService.instance?.dial(remote, slot) != true) {
+                            if (ClientLogic.isToneRelayCallBlocked(prefs.connectionMode, prefs.turnUrl)) {
+                                Toast.makeText(activity, activity.getString(R.string.toast_tone_relay_no_turn), Toast.LENGTH_LONG).show()
+                            } else if (!ClientService.connected || !ClientService.phoneOnline || ClientService.instance?.dial(remote, slot) != true) {
                                 Toast.makeText(activity, activity.getString(R.string.toast_server_offline), Toast.LENGTH_SHORT).show()
                             }
                         }
                         1 -> openSmsThread(slot, remote)
                         2 -> if (existing != null) {
-                            showContactEditor(
+                            val dlg = showContactEditor(
                                 activity = activity,
                                 db = db,
                                 dbExec = dbExec,
@@ -94,8 +96,9 @@ internal object ClientDialogs {
                                 lockPhone = true,
                                 onSaved = onContactChanged
                             )
+                            onDialogShown?.invoke(dlg)
                         } else {
-                            showContactEditor(
+                            val dlg = showContactEditor(
                                 activity = activity,
                                 db = db,
                                 dbExec = dbExec,
@@ -105,6 +108,7 @@ internal object ClientDialogs {
                                 lockPhone = false,
                                 onSaved = onContactChanged
                             )
+                            onDialogShown?.invoke(dlg)
                         }
                         3 -> {
                             val cm = activity.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -134,7 +138,7 @@ internal object ClientDialogs {
         initialPhone: String,
         lockPhone: Boolean,
         onSaved: () -> Unit
-    ) {
+    ): AlertDialog {
         val d = activity.resources.displayMetrics.density
         val padH = (20 * d).toInt()
         val padIn = (14 * d).toInt()
@@ -168,7 +172,7 @@ internal object ClientDialogs {
         }
         box.addView(etName)
         box.addView(etPhone)
-        AlertDialog.Builder(activity)
+        return AlertDialog.Builder(activity)
             .setTitle(activity.getString(if (existingId != null) R.string.contact_edit_title else R.string.contact_new_title))
             .setView(box)
             .setPositiveButton(activity.getString(R.string.btn_save)) { _, _ ->
@@ -202,7 +206,8 @@ internal object ClientDialogs {
         dbExec: ExecutorService,
         item: JSONObject,
         openSmsThread: (Int, String) -> Unit,
-        onContactChanged: () -> Unit
+        onContactChanged: () -> Unit,
+        onDialogShown: ((AlertDialog) -> Unit)? = null
     ) {
         val cid = item.optString("contact_id")
         val name = item.optString("display_name")
@@ -217,23 +222,28 @@ internal object ClientDialogs {
             when (which) {
                 0 -> {
                     val slot = ClientLogic.resolveSelectedSim(prefs.defaultSimSlot, prefs.activeSimSlots)
-                    if (!ClientService.connected || !ClientService.phoneOnline || ClientService.instance?.dial(num, slot) != true) {
+                    if (ClientLogic.isToneRelayCallBlocked(prefs.connectionMode, prefs.turnUrl)) {
+                        Toast.makeText(activity, activity.getString(R.string.toast_tone_relay_no_turn), Toast.LENGTH_LONG).show()
+                    } else if (!ClientService.connected || !ClientService.phoneOnline || ClientService.instance?.dial(num, slot) != true) {
                         Toast.makeText(activity, activity.getString(R.string.toast_server_offline), Toast.LENGTH_SHORT).show()
                     }
                 }
                 1 -> openSmsThread(ClientLogic.resolveSelectedSim(prefs.defaultSimSlot, prefs.activeSimSlots), num)
-                2 -> showContactEditor(
-                    activity = activity,
-                    db = db,
-                    dbExec = dbExec,
-                    existingId = cid,
-                    initialName = name,
-                    initialPhone = num,
-                    lockPhone = true,
-                    onSaved = onContactChanged
-                )
+                2 -> {
+                    val dlg = showContactEditor(
+                        activity = activity,
+                        db = db,
+                        dbExec = dbExec,
+                        existingId = cid,
+                        initialName = name,
+                        initialPhone = num,
+                        lockPhone = true,
+                        onSaved = onContactChanged
+                    )
+                    onDialogShown?.invoke(dlg)
+                }
                 3 -> {
-                    AlertDialog.Builder(activity)
+                    val dlg = AlertDialog.Builder(activity)
                         .setTitle(activity.getString(R.string.contact_delete_title))
                         .setMessage(activity.getString(R.string.contact_delete_msg, name, num))
                         .setPositiveButton(activity.getString(R.string.btn_delete)) { _, _ ->
@@ -246,6 +256,7 @@ internal object ClientDialogs {
                         }
                         .setNegativeButton(activity.getString(R.string.btn_cancel), null)
                         .show()
+                    onDialogShown?.invoke(dlg)
                 }
             }
         }
@@ -256,7 +267,7 @@ internal object ClientDialogs {
         prefs: ClientPrefs,
         smsSimSlot: Int,
         openSmsThread: (Int, String) -> Unit
-    ) {
+    ): AlertDialog {
         val d = activity.resources.displayMetrics.density
         val padH = (20 * d).toInt()
         val padIn = (14 * d).toInt()
@@ -272,7 +283,7 @@ internal object ClientDialogs {
             setHintTextColor(ContextCompat.getColor(activity, R.color.on_surface_muted))
         }
         box.addView(et)
-        AlertDialog.Builder(activity)
+        return AlertDialog.Builder(activity)
             .setTitle(activity.getString(R.string.sms_new_title, prefs.formatSimShort(smsSimSlot)))
             .setView(box)
             .setPositiveButton(activity.getString(R.string.btn_open_chat)) { _, _ ->
@@ -283,80 +294,8 @@ internal object ClientDialogs {
             .show()
     }
 
-    fun showUssdDialog(
-        activity: AppCompatActivity,
-        prefs: ClientPrefs,
-        initialSlot: Int,
-        dialDraft: String,
-        renderSimGrid: (LinearLayout, List<Int>, Int, (Int) -> String, (Int) -> Unit) -> Unit,
-        onSlotSelected: (Int) -> Unit
-    ) {
-        val d = activity.resources.displayMetrics.density
-        val padH = (22 * d).toInt()
-        val padV = (12 * d).toInt()
-        val root = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(padH, padV, padH, (4 * d).toInt())
-        }
-        val simContainer = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL }
-        val slots = prefs.activeSimSlots
-        var selectedSlot = ClientLogic.resolveSelectedSim(initialSlot, slots)
-        fun renderDialogSims() {
-            renderSimGrid(simContainer, slots, selectedSlot, { prefs.formatSimShort(it) }) { slot ->
-                selectedSlot = slot
-                onSlotSelected(slot)
-                renderDialogSims()
-            }
-        }
-        renderDialogSims()
-        root.addView(simContainer)
-
-        val et = EditText(activity).apply {
-            hint = "*100#"
-            if (dialDraft.startsWith("*") || dialDraft.startsWith("#")) {
-                setText(dialDraft)
-                setSelection(dialDraft.length)
-            }
-            inputType = InputType.TYPE_CLASS_PHONE
-            background = ContextCompat.getDrawable(activity, R.drawable.bg_card)
-            setPadding((14 * d).toInt(), (12 * d).toInt(), (14 * d).toInt(), (12 * d).toInt())
-            setTextColor(ContextCompat.getColor(activity, R.color.on_surface))
-            setHintTextColor(ContextCompat.getColor(activity, R.color.on_surface_muted))
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = (12 * d).toInt() }
-        }
-        root.addView(et)
-
-        val dlg = AlertDialog.Builder(activity)
-            .setTitle(activity.getString(R.string.btn_ussd))
-            .setView(root)
-            .setPositiveButton(activity.getString(R.string.ussd_run), null)
-            .setNegativeButton(activity.getString(R.string.btn_cancel), null)
-            .create()
-        dlg.setOnShowListener {
-            dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                val code = et.text.toString().replace(Regex("\\s+"), "")
-                if (code.isEmpty()) {
-                    MotionTokens.shakeError(et)
-                    return@setOnClickListener
-                }
-                if (!ClientService.connected || !ClientService.phoneOnline || ClientService.instance == null) {
-                    MotionTokens.shakeError(et)
-                    Toast.makeText(activity, activity.getString(R.string.toast_server_offline), Toast.LENGTH_SHORT).show()
-                    return@setOnClickListener
-                }
-                ClientService.instance?.sendUssd(code, selectedSlot)
-                Toast.makeText(activity, activity.getString(R.string.ussd_sent, code), Toast.LENGTH_SHORT).show()
-                dlg.dismiss()
-            }
-        }
-        dlg.show()
-    }
-
-    fun showPendingUssdPopup(activity: AppCompatActivity, prefs: ClientPrefs) {
-        val res = ClientService.consumePendingUssdResult() ?: return
+    fun showPendingUssdPopup(activity: AppCompatActivity, prefs: ClientPrefs): AlertDialog? {
+        val res = ClientService.consumePendingUssdResult() ?: return null
         val code = res.optString("code").trim()
         val slot = res.optInt("sim_slot", 0)
         val rawBody = res.optString("response").trim().takeIf { it.isNotEmpty() && it != "null" }
@@ -371,7 +310,7 @@ internal object ClientDialogs {
         } else {
             activity.getString(R.string.ussd_result_title)
         }
-        AlertDialog.Builder(activity)
+        return AlertDialog.Builder(activity)
             .setTitle(title)
             .setMessage(body)
             .setPositiveButton(android.R.string.ok, null)

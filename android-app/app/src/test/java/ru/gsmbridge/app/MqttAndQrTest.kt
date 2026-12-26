@@ -14,14 +14,20 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import ru.gsmbridge.shared.ApkDeltaCodec
 import ru.gsmbridge.shared.MqttCodec
+import ru.gsmbridge.shared.MqttE2eClient
 import ru.gsmbridge.shared.MqttE2eCodec
 import ru.gsmbridge.shared.ReplayGuard
 import ru.gsmbridge.shared.SharedHelpers
 import java.io.BufferedReader
+import java.io.File
 import java.io.InputStreamReader
 import java.net.ServerSocket
 import java.net.Socket
+import java.nio.file.Files
+import java.security.MessageDigest
+import java.util.Random
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
@@ -57,17 +63,54 @@ class MqttAndQrTest {
     }
 
     @Test
-    fun replayGuard_blocksDuplicateAndStaleTimestamps() {
+    fun replayGuard_blocksDuplicateStaleAndEvictedWithinWindow() {
         val rg = ReplayGuard(maxSize = 3)
         val now = 1_766_000_000_000L
         assertTrue(rg.accept("id1", now, now))
         assertFalse(rg.accept("id1", now, now))
         assertFalse(rg.accept("old", now - 400_000L, now))
         assertFalse(rg.accept("future", now + 400_000L, now))
-        assertTrue(rg.accept("id2", now, now))
-        assertTrue(rg.accept("id3", now, now))
-        assertTrue(rg.accept("id4", now, now))
-        assertTrue(rg.accept("id1", now, now)) // evicted after maxSize=3
+        assertTrue(rg.accept("id2", now + 1L, now + 1L))
+        assertTrue(rg.accept("id3", now + 2L, now + 2L))
+        assertTrue(rg.accept("id4", now + 3L, now + 3L))
+        // Evicted id1 must stay blocked by the monotonic minAcceptedTsMs floor
+        assertFalse(rg.accept("id1", now, now + 4L))
+        // Newer fresh IDs continue to pass
+        assertTrue(rg.accept("id5", now + 5L, now + 5L))
+    }
+
+    @Test
+    fun mqttCodec_decodeNextCheckedDetectsMalformedRemainingLengthAndOversize() {
+        // 5 bytes with continuation bit set -> malformed remaining length
+        val badLen = byteArrayOf(0x30, 0x80.toByte(), 0x80.toByte(), 0x80.toByte(), 0x80.toByte(), 0x01)
+        assertEquals(MqttCodec.DecodeResult.Malformed, MqttCodec.decodeNextChecked(badLen))
+        // Valid 1-byte header declaring payload > maxPayloadBytes -> Malformed
+        val huge = byteArrayOf(0x30, 0xFF.toByte(), 0xFF.toByte(), 0x7F)
+        assertEquals(MqttCodec.DecodeResult.Malformed, MqttCodec.decodeNextChecked(huge, maxPayloadBytes = 1024))
+        // Genuine incomplete packet -> Incomplete
+        val partial = byteArrayOf(0x30, 0x05, 0x00, 0x01)
+        assertEquals(MqttCodec.DecodeResult.Incomplete, MqttCodec.decodeNextChecked(partial))
+        // appendRxChunk returns null on Malformed so caller cancels socket immediately
+        assertNull(MqttE2eClient.appendRxChunk(ByteArray(0), badLen))
+    }
+
+    @Test
+    fun bridgeUpdateServer_isAllowedGithubAssetUrlBlocksTraversalAndNon443() {
+        assertTrue(
+            BridgeUpdateServer.isAllowedGithubAssetUrl(
+                "https://github.com/mklkn/tone/releases/download/v1.0.4/tone-server.apk"
+            )
+        )
+        assertFalse(
+            BridgeUpdateServer.isAllowedGithubAssetUrl(
+                "https://github.com/mklkn/tone/releases/download/%2e%2e/%2e%2e/other/repo/x.apk"
+            )
+        )
+        assertFalse(
+            BridgeUpdateServer.isAllowedGithubAssetUrl(
+                "https://github.com:8443/mklkn/tone/releases/download/v1.0.4/tone-server.apk"
+            )
+        )
     }
 
     @Test
@@ -143,6 +186,7 @@ class MqttAndQrTest {
         val port = ServerSocket(0).use { it.localPort }
         val store = PairQr.OneTimePairStore()
         store.create("temp-pk-1", "p2p")
+        val started = CountDownLatch(1)
         val srv = P2pWsServer(
             port = port,
             expectedToken = "perm-secret-token",
@@ -151,14 +195,10 @@ class MqttAndQrTest {
             onLog = {},
             onPairRedeem = { cand ->
                 if (store.redeem(cand, "p2p")) JSONObject().put("token", "perm-secret-token") else null
-            }
+            },
+            onStarted = { started.countDown() }
         )
-        val started = CountDownLatch(1)
-        Thread {
-            srv.start()
-            Thread.sleep(250)
-            started.countDown()
-        }.start()
+        srv.start()
         assertTrue(started.await(5, TimeUnit.SECONDS))
 
         val http = OkHttpClient.Builder().connectTimeout(5, TimeUnit.SECONDS).build()
@@ -204,6 +244,7 @@ class MqttAndQrTest {
         } finally {
             runCatching { srv.stop(200) }
             http.dispatcher.executorService.shutdown()
+            http.connectionPool.evictAll()
         }
     }
 
@@ -266,6 +307,135 @@ class MqttAndQrTest {
             assertTrue("Expected 401, got: $unauthLine", unauthLine.contains("401"))
         } finally {
             srv.stop()
+        }
+    }
+
+    @Test
+    fun bridgeUpdateServer_loopbackManifestAndFastCdcGzipDeltaRoundTrip() {
+        val tmpDir = Files.createTempDirectory("tone-ota-test").toFile()
+        val otaDir = File(tmpDir, "ota")
+        val baseApk = File(tmpDir, "base.apk")
+        val newApk = File(tmpDir, "new.apk")
+        val deltaFile = File(tmpDir, "update.delta.gz")
+
+        val rng = Random(42L)
+        val baseBytes = ByteArray(256 * 1024).also { rng.nextBytes(it) }
+        baseApk.writeBytes(baseBytes)
+
+        val newBytes = baseBytes.copyOf()
+        // Modify a 12 KB region in the middle so FastCDC keeps unchanged chunks as COPY ops
+        for (i in 120_000 until 132_000) newBytes[i] = (newBytes[i].toInt() xor 0x5A).toByte()
+        val extraTail = "TONE_DELTA_TAIL_V2".toByteArray(Charsets.UTF_8)
+        val fullNewBytes = newBytes + extraTail
+        newApk.writeBytes(fullNewBytes)
+        val expectedNewSha = MessageDigest.getInstance("SHA-256")
+            .digest(fullNewBytes)
+            .joinToString("") { "%02x".format(it) }
+
+        val installedBytes = AtomicReference<ByteArray?>()
+        val installLatch = CountDownLatch(1)
+        val port = ServerSocket(0).use { it.localPort }
+        val srv = BridgeUpdateServer(
+            context = null,
+            port = port,
+            expectedToken = "secret-ota-token",
+            onLog = {},
+            baseApkProvider = { baseApk },
+            otaDirProvider = { otaDir },
+            verifyApk = { null },
+            installApk = { apkFile, onFinished ->
+                installedBytes.set(apkFile.readBytes())
+                onFinished()
+                installLatch.countDown()
+            },
+            notifyProgress = { _, _, _ -> }
+        )
+        srv.start()
+        try {
+            Thread.sleep(150)
+
+            fun readHttpResponse(sock: Socket): Pair<String, String> {
+                val raw = sock.getInputStream().readBytes().toString(Charsets.UTF_8)
+                val splitIdx = raw.indexOf("\r\n\r\n")
+                val head = if (splitIdx >= 0) raw.substring(0, splitIdx) else raw
+                val body = if (splitIdx >= 0) raw.substring(splitIdx + 4) else ""
+                return head.lineSequence().firstOrNull().orEmpty() to body
+            }
+
+            // 1. GET /update/manifest
+            val (manifestStatus, manifestBody) = Socket("127.0.0.1", port).use { s ->
+                s.soTimeout = 5_000
+                s.getOutputStream().apply {
+                    write(
+                        ("GET /update/manifest HTTP/1.1\r\n" +
+                            "Host: 127.0.0.1\r\n" +
+                            "Authorization: Bearer secret-ota-token\r\n\r\n").toByteArray(Charsets.US_ASCII)
+                    )
+                    flush()
+                }
+                readHttpResponse(s)
+            }
+            assertTrue("Expected 200 on manifest, got: $manifestStatus", manifestStatus.contains("200"))
+            val manifest = ApkDeltaCodec.parseManifest(manifestBody)
+            assertNotNull("Expected valid manifest JSON", manifest)
+            assertTrue(manifest!!.chunks.isNotEmpty())
+            assertEquals(baseApk.length(), manifest.baseSize)
+
+            // 2. Build FastCDC + GZIP delta from manifest
+            val stats = ApkDeltaCodec.createDeltaFile(newApk, manifest.chunks, deltaFile)
+            assertTrue("Expected chunk reuse", stats.copiedBytes > 0L)
+            val deltaBytes = deltaFile.readBytes()
+
+            // 3. POST /update with wrong SHA-256 must be rejected with 400 sha256_mismatch
+            val wrongSha = "0".repeat(64)
+            val (badStatus, badBody) = Socket("127.0.0.1", port).use { s ->
+                s.soTimeout = 5_000
+                s.getOutputStream().apply {
+                    write(
+                        ("POST /update HTTP/1.1\r\n" +
+                            "Host: 127.0.0.1\r\n" +
+                            "Authorization: Bearer secret-ota-token\r\n" +
+                            "X-Apk-Sha256: $wrongSha\r\n" +
+                            "X-Base-Sha256: ${manifest.baseSha256}\r\n" +
+                            "X-Tone-Delta: ${ApkDeltaCodec.PROTOCOL_HEADER}\r\n" +
+                            "Content-Encoding: gzip\r\n" +
+                            "Content-Length: ${deltaBytes.size}\r\n\r\n").toByteArray(Charsets.US_ASCII)
+                    )
+                    write(deltaBytes)
+                    flush()
+                }
+                readHttpResponse(s)
+            }
+            assertTrue("Expected 400 on bad SHA, got: $badStatus", badStatus.contains("400"))
+            assertTrue("Expected sha256_mismatch, got: $badBody", badBody.contains("sha256_mismatch"))
+            assertNull(installedBytes.get())
+
+            // 4. POST /update with valid FastCDC+gzip delta must reconstruct exact APK and return 200
+            val (okStatus, okBody) = Socket("127.0.0.1", port).use { s ->
+                s.soTimeout = 5_000
+                s.getOutputStream().apply {
+                    write(
+                        ("POST /update HTTP/1.1\r\n" +
+                            "Host: 127.0.0.1\r\n" +
+                            "Authorization: Bearer secret-ota-token\r\n" +
+                            "X-Apk-Sha256: $expectedNewSha\r\n" +
+                            "X-Base-Sha256: ${manifest.baseSha256}\r\n" +
+                            "X-Tone-Delta: ${ApkDeltaCodec.PROTOCOL_HEADER}\r\n" +
+                            "Content-Encoding: gzip\r\n" +
+                            "Content-Length: ${deltaBytes.size}\r\n\r\n").toByteArray(Charsets.US_ASCII)
+                    )
+                    write(deltaBytes)
+                    flush()
+                }
+                readHttpResponse(s)
+            }
+            assertTrue("Expected 200 on delta upload, got: $okStatus ($okBody)", okStatus.contains("200"))
+            assertTrue(okBody.contains("\"ok\":true"))
+            assertTrue("Expected installApk callback", installLatch.await(3, TimeUnit.SECONDS))
+            assertArrayEquals(fullNewBytes, installedBytes.get())
+        } finally {
+            srv.stop()
+            tmpDir.deleteRecursively()
         }
     }
 

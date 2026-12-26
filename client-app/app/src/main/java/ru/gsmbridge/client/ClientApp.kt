@@ -9,6 +9,7 @@ class ClientApp : Application() {
         val prefs = ClientPrefs(this)
         SetupUi.applyTheme(prefs.themeMode)
         SetupUi.applyLanguage(prefs.language)
+        ClientNotifications.createChannels(this)
     }
 
     companion object {

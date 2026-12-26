@@ -28,4 +28,9 @@
     <color name="nav_capsule_border">#1FFFFFFF</color>
     <color name="nav_pill_bg">#22FFFFFF</color>
     <color name="nav_pill_border">#28FFFFFF</color>
+    <color name="setup_done_bg">#123526</color>
+    <color name="setup_done_stroke">#245940</color>
+    <color name="setup_done_text">#A9F5C4</color>
+    <color name="setup_cta_bg">#1E6F49</color>
+    <color name="setup_cta_text">#EAFBF0</color>
 </resources>

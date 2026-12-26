@@ -54,7 +54,7 @@ Tone incorporates or bundles the following third-party software, libraries, icon
 
 ### Cryptocurrency & Network Logos (Nominative Use)
 - **Bitcoin (BTC) logo** — CC0 / Public Domain
-- **Ethereum (ETH) logo** — CC BY 4.0 (Ethereum Foundation)
+- **Ethereum (ETH) logo (`logo_eth.png`)** — CC BY 4.0 (Ethereum Foundation, https://ethereum.org/assets/, https://creativecommons.org/licenses/by/4.0/)
 - **Other cryptocurrency and blockchain network logos** (USDT, USDC, TRON, TON, BSC, Aptos, Solana, Polygon, Base, Arbitrum) are trademarks or brand assets of their respective owners and are used solely for nominative identification of donation networks in `DONATE.md` and the in-app support screen. Tone is not affiliated with, endorsed by, or sponsored by any of these projects or foundations.
 
 ---

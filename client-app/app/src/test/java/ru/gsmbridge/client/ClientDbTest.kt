@@ -440,4 +440,277 @@ class ClientDbTest {
         assertEquals(1, rows.size)
         assertEquals("remote-99", rows[0].getString("contact_id"))
     }
+
+    @Test
+    fun listSmsThread_returnsNewest200InChronologicalOrder() {
+        db = ClientDb(ctx)
+        val t0 = 1_766_000_000_000L
+        val arr = JSONArray()
+        for (i in 1..210) {
+            arr.put(
+                JSONObject()
+                    .put("external_id", "android:$i")
+                    .put("direction", "incoming")
+                    .put("sim_slot", 0)
+                    .put("address", "+79991112233")
+                    .put("body", "msg-$i")
+                    .put("status", "received")
+                    .put("ts", t0 + i * 1_000L)
+            )
+        }
+        db.upsertSmsBatch(arr)
+        val rows = db.listSmsThread(0, "89991112233", limit = 200)
+        assertEquals(200, rows.size)
+        assertEquals("msg-11", rows.first().getString("body"))
+        assertEquals("msg-210", rows.last().getString("body"))
+    }
+
+    @Test
+    fun listSmsThreads_mergesPlus7And8AndAlphaCase() {
+        db = ClientDb(ctx)
+        val t0 = 1_766_000_000_000L
+        db.upsertSms(
+            JSONObject()
+                .put("external_id", "a:1")
+                .put("direction", "incoming")
+                .put("sim_slot", 0)
+                .put("address", "89991234567")
+                .put("body", "first")
+                .put("ts", t0),
+            isRead = 0
+        )
+        db.upsertSms(
+            JSONObject()
+                .put("external_id", "a:2")
+                .put("direction", "outgoing")
+                .put("sim_slot", 0)
+                .put("address", "+79991234567")
+                .put("body", "second")
+                .put("ts", t0 + 2_000L),
+            isRead = 1
+        )
+        db.upsertSms(
+            JSONObject()
+                .put("external_id", "b:1")
+                .put("direction", "incoming")
+                .put("sim_slot", 0)
+                .put("address", "MTS")
+                .put("body", "one")
+                .put("ts", t0 + 3_000L),
+            isRead = 0
+        )
+        db.upsertSms(
+            JSONObject()
+                .put("external_id", "b:2")
+                .put("direction", "incoming")
+                .put("sim_slot", 0)
+                .put("address", "mts")
+                .put("body", "two")
+                .put("ts", t0 + 4_000L),
+            isRead = 0
+        )
+        val threads = db.listSmsThreads(0)
+        assertEquals(2, threads.size)
+        assertEquals("two", threads[0].getString("last_body"))
+        assertEquals(2, threads[0].getInt("unread_count"))
+        assertEquals("+79991234567", threads[1].getString("address"))
+        assertEquals("second", threads[1].getString("last_body"))
+        assertEquals(1, threads[1].getInt("unread_count"))
+    }
+
+    @Test
+    fun upsertSms_symmetricDedupBlocksLateLiveAfterAndroidAndPropagatesRead() {
+        db = ClientDb(ctx)
+        val t0 = 1_766_000_000_000L
+        assertTrue(
+            db.upsertSms(
+                JSONObject()
+                    .put("external_id", "android:501")
+                    .put("direction", "incoming")
+                    .put("sim_slot", 0)
+                    .put("address", "900")
+                    .put("body", "Код 1234")
+                    .put("ts", t0),
+                isRead = 0
+            )
+        )
+        // Late live:* event for same SMS must be ignored and not notify again
+        assertFalse(
+            db.upsertSms(
+                JSONObject()
+                    .put("external_id", "live:dup501")
+                    .put("direction", "incoming")
+                    .put("sim_slot", 0)
+                    .put("address", "900")
+                    .put("body", "Код 1234")
+                    .put("ts", t0 + 3_000L),
+                isRead = 0
+            )
+        )
+        assertEquals(1, db.listSmsThread(0, "900").size)
+        assertEquals(1, db.countUnreadSms(0))
+
+        // Sync marks the existing android:501 as read -> must propagate 0 -> 1
+        assertFalse(
+            db.upsertSms(
+                JSONObject()
+                    .put("external_id", "android:501")
+                    .put("direction", "incoming")
+                    .put("sim_slot", 0)
+                    .put("address", "900")
+                    .put("body", "Код 1234")
+                    .put("ts", t0),
+                isRead = 1
+            )
+        )
+        assertEquals(0, db.countUnreadSms(0))
+    }
+
+    @Test
+    fun tombstonesAndCallDedup_preventDuplicatesAndSyncResurrection() {
+        db = ClientDb(ctx)
+        val t0 = 1_766_000_000_000L
+        db.upsertCall(
+            JSONObject()
+                .put("call_id", "uuid-live-1")
+                .put("direction", "outgoing")
+                .put("sim_slot", 0)
+                .put("remote_number", "+79991112233")
+                .put("status", "ended")
+                .put("started_at", t0)
+                .put("duration_sec", 20)
+        )
+        db.upsertCall(
+            JSONObject()
+                .put("call_id", "android:77")
+                .put("direction", "outgoing")
+                .put("sim_slot", 0)
+                .put("remote_number", "89991112233")
+                .put("status", "ended")
+                .put("started_at", t0 + 3_000L)
+                .put("duration_sec", 20)
+        )
+        val calls = db.listCallsFiltered()
+        assertEquals(1, calls.size)
+        assertEquals("android:77", calls[0].getString("call_id"))
+
+        // Deleting android:77 tombstones it so re-sync won't resurrect it
+        db.deleteCall("android:77")
+        db.upsertCall(
+            JSONObject()
+                .put("call_id", "android:77")
+                .put("direction", "outgoing")
+                .put("sim_slot", 0)
+                .put("remote_number", "89991112233")
+                .put("status", "ended")
+                .put("started_at", t0 + 3_000L)
+        )
+        assertEquals(0, db.listCallsFiltered().size)
+
+        // Same tombstone guarantee for SMS
+        db.upsertSms(
+            JSONObject()
+                .put("external_id", "android:88")
+                .put("direction", "incoming")
+                .put("sim_slot", 0)
+                .put("address", "900")
+                .put("body", "delete me")
+                .put("ts", t0),
+            isRead = 1
+        )
+        db.deleteSms("android:88")
+        assertFalse(
+            db.upsertSms(
+                JSONObject()
+                    .put("external_id", "android:88")
+                    .put("direction", "incoming")
+                    .put("sim_slot", 0)
+                    .put("address", "900")
+                    .put("body", "delete me")
+                    .put("ts", t0),
+                isRead = 1
+            )
+        )
+        assertEquals(0, db.listSmsThread(0, "900").size)
+    }
+
+    @Test
+    fun searchContacts_handlesCyrillicCase8VsPlus7ShortCodesAndEmptyFullSync() {
+        db = ClientDb(ctx)
+        db.replaceContacts(
+            JSONArray()
+                .put(JSONObject().put("contact_id", "1").put("phone_norm", "+79991112233").put("phone_display", "+7 999 111-22-33").put("display_name", "Иван Петров"))
+                .put(JSONObject().put("contact_id", "2").put("phone_norm", "900").put("phone_display", "900").put("display_name", "Сбербанк"))
+                .put(JSONObject().put("contact_id", "3").put("phone_norm", "+79990001122").put("phone_display", "+79990001122").put("display_name", "   ")),
+            isPartial = false
+        )
+        assertEquals(1, db.searchContacts("иван").size)
+        assertEquals(1, db.searchContacts("89991112233").size)
+        assertEquals("Сбербанк", db.lookupContactName("900"))
+        assertEquals(null, db.lookupContactName("+79990001122"))
+
+        db.addLocalContact("Локальный", "+79995554433")
+        // Empty full sync clears remote contacts while preserving local ones
+        db.replaceContacts(JSONArray(), isPartial = false)
+        val remaining = db.searchContacts("")
+        assertEquals(1, remaining.size)
+        assertEquals("Локальный", remaining[0].getString("display_name"))
+    }
+
+    @Test
+    fun clientPrefs_mergeRemoteBackupProfiles_preservesUserDisabledFlag() {
+        ctx.getSharedPreferences("gsm_client_prefs", Context.MODE_PRIVATE).edit().clear().commit()
+        val prefs = ClientPrefs(ctx)
+        val p2p = ru.gsmbridge.shared.TransportProfile(id = "p2p", type = "p2p", enabled = true, priority = 0, addr = "100.64.1.2:8765", e2eKey = "k1")
+        val mqttDisabled = ru.gsmbridge.shared.TransportProfile(id = "mqtt", type = "mqtt", enabled = false, priority = 1, e2eKey = "old-k")
+        prefs.saveTransportProfiles(listOf(p2p, mqttDisabled))
+
+        val remote = JSONArray().put(
+            ru.gsmbridge.shared.TransportProfile(
+                id = "mqtt", type = "mqtt", enabled = true, priority = 1, e2eKey = "fresh-k", mqttBrokerUrl = "wss://my.broker/mqtt"
+            ).toJson(includeServerSecrets = false)
+        )
+        prefs.mergeRemoteBackupProfiles(remote, "fresh-k")
+        val mqtt = prefs.getTransportProfiles().first { it.type == "mqtt" }
+        assertFalse("User-disabled backup must stay disabled", mqtt.enabled)
+        assertEquals("fresh-k", mqtt.e2eKey)
+        assertEquals("wss://my.broker/mqtt", mqtt.mqttBrokerUrl)
+    }
+
+    @Test
+    fun replaceContacts_unTombstonesDeletedRemoteWhenUserReAddsByPhone() {
+        db = ClientDb(ctx)
+        val remote = JSONArray().put(
+            JSONObject()
+                .put("contact_id", "42")
+                .put("phone_norm", "+79991112233")
+                .put("phone_display", "+7 999 111-22-33")
+                .put("display_name", "Олег")
+        )
+        db.replaceContacts(remote, isPartial = false)
+        db.deleteContact("42")
+        // Re-sync still suppresses deleted contact
+        db.replaceContacts(remote, isPartial = false)
+        assertTrue(db.searchContacts("Олег").isEmpty())
+
+        // User explicitly re-creates the contact manually -> next sync must un-tombstone id=42 and replace local:*
+        db.addLocalContact("Олег", "8 (999) 111-22-33")
+        db.replaceContacts(remote, isPartial = true)
+        val found = db.searchContacts("Олег")
+        assertEquals(1, found.size)
+        assertEquals("42", found[0].getString("contact_id"))
+    }
+
+    @Test
+    fun pendingSmsReadQueue_mergesAndDeletesCleanly() {
+        db = ClientDb(ctx)
+        db.enqueuePendingSmsRead(listOf("android:10", "android:11"), simSlot = 0, address = "+7 (999) 111-22-33", upToTs = 1000L)
+        db.enqueuePendingSmsRead(listOf("android:11", "android:12"), simSlot = 0, address = "89991112233", upToTs = 2000L)
+        val items = db.listPendingSmsReads()
+        assertEquals(1, items.size)
+        assertEquals(listOf("android:10", "android:11", "android:12"), items[0].ids)
+        assertEquals(2000L, items[0].upToTs)
+        db.deletePendingSmsRead(items[0].simSlot, items[0].threadKey)
+        assertTrue(db.listPendingSmsReads().isEmpty())
+    }
 }

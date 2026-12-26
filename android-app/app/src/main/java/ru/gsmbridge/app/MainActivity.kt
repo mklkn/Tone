@@ -2,11 +2,10 @@ package ru.gsmbridge.app
 
 import android.Manifest
 import android.annotation.SuppressLint
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioManager
+import android.net.Uri
 import android.os.Bundle
 import android.os.CountDownTimer
 import android.view.Gravity
@@ -25,8 +24,9 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
-import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.button.MaterialButtonToggleGroup
 import com.google.android.material.materialswitch.MaterialSwitch
@@ -35,6 +35,7 @@ import ru.gsmbridge.shared.LicensesDialog
 import ru.gsmbridge.shared.MotionTokens
 import ru.gsmbridge.shared.SetupUi
 import ru.gsmbridge.shared.SharedHelpers
+import ru.gsmbridge.shared.TransportProfile
 
 class MainActivity : AppCompatActivity() {
 
@@ -72,6 +73,20 @@ class MainActivity : AppCompatActivity() {
     private lateinit var ivAdvancedChevron: ImageView
     private var advancedExpanded = false
     private var updatingChargeLimitUi = false
+    private var lastSyncedMode: String = ""
+    private var syncingModeUi = false
+    private var lastSyncedServerUrl = ""
+    private var lastSyncedVpsPhoneToken = ""
+    private var lastSyncedToken = ""
+    private var lastSyncedMqttBroker = ""
+    private var lastSyncedTurnUrl = ""
+    private var lastSyncedTurnUser = ""
+    private var lastSyncedTurnPass = ""
+    private var lastSyncedCfWorkerUrl = ""
+    private var lastSyncedCfPhoneToken = ""
+    private var activePairDialog: AlertDialog? = null
+    private var activePairTimer: CountDownTimer? = null
+    private var activeDialog: AlertDialog? = null
 
     @SuppressLint("BatteryLife")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -116,6 +131,11 @@ class MainActivity : AppCompatActivity() {
         findViewById<TextView>(R.id.tvServerVersion).text = "v$ver"
 
         setupBottomNav(savedInstanceState)
+        ViewCompat.setOnApplyWindowInsetsListener(window.decorView) { v, insets ->
+            val imeOpen = insets.isVisible(WindowInsetsCompat.Type.ime())
+            fluidNav.visibility = if (imeOpen) View.GONE else View.VISIBLE
+            ViewCompat.onApplyWindowInsets(v, insets)
+        }
         setupDashboardControls()
         setupSettingsControls()
         setupDiagnosticsControls()
@@ -125,6 +145,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         BridgeService.onLog = { line -> appendLogSafe(line) }
+        syncModeFromService()
         refreshPairInfo()
         refreshStatus()
     }
@@ -143,6 +164,7 @@ class MainActivity : AppCompatActivity() {
                 updatingChargeLimitUi = false
             }
         }
+        syncModeFromService()
         refreshPairInfo()
         refreshStatus()
     }
@@ -210,7 +232,6 @@ class MainActivity : AppCompatActivity() {
         MotionTokens.attachPressSquash(btnToggleServer, 0.96f)
         btnToggleServer.setOnClickListener {
             it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-            saveFormFields()
             if (BridgeService.isRunning) {
                 confirmIfActiveCall(getString(R.string.active_call_stop_msg), getString(R.string.btn_stop_confirm)) {
                     config.serviceEnabled = false
@@ -224,16 +245,14 @@ class MainActivity : AppCompatActivity() {
         val btnShowQr = findViewById<Button>(R.id.btnShowQr)
         MotionTokens.attachPressSquash(btnShowQr, 0.96f)
         btnShowQr.setOnClickListener {
-            saveFormFields()
             if (pairPreconditionError() != null) MotionTokens.shakeError(btnShowQr)
             showPairQrDialog()
         }
         val btnCopyPair = findViewById<Button>(R.id.btnCopyPair)
         MotionTokens.attachPressSquash(btnCopyPair, 0.96f)
         btnCopyPair.setOnClickListener {
-            saveFormFields()
             val text = when (config.mode) {
-                "mqtt" -> "MODE: MQTT+E2E\nTOKEN: ${config.bearerToken}" +
+                "mqtt" -> "MODE: Tone Relay\nTOKEN: ${config.bearerToken}" +
                     (if (config.mqttBrokerUrl.isNotBlank()) "\nBROKER: ${config.mqttBrokerUrl}" else "") +
                     (if (config.turnUrl.isNotBlank()) {
                         "\nTURN: ${config.turnUrl}" +
@@ -241,7 +260,7 @@ class MainActivity : AppCompatActivity() {
                             (if (config.turnPass.isNotBlank()) "\nTURN_PASS: ${config.turnPass}" else "")
                     } else "")
                 "vps" -> "MODE: VPS\nURL: ${config.serverBaseUrl}\n(Pair client via one-time QR)"
-                "cf" -> "MODE: CLOUDFLARE\nURL: ${config.cfWorkerUrl}\n(Pair client via one-time QR)"
+                "cf" -> "MODE: Cloudflare\nURL: ${config.cfWorkerUrl}\n(Pair client via one-time QR)"
                 else -> {
                     val ip = BridgeConfig.detectTailscaleIp()
                     if (ip == null) {
@@ -268,24 +287,14 @@ class MainActivity : AppCompatActivity() {
         etTurnPass.setText(config.turnPass)
         etCfWorkerUrl.setText(config.cfWorkerUrl)
         etCfPhoneToken.setText(config.cfPhoneToken)
-        when (config.mode) {
-            "vps" -> rbVps.isChecked = true
-            "mqtt" -> rbMqtt.isChecked = true
-            "cf" -> rbCf.isChecked = true
-            else -> rbP2p.isChecked = true
-        }
+        recordSyncedFormFields()
+        lastSyncedMode = config.mode
+        checkModeRadio(config.mode)
         updateModeVisibility()
 
-        findViewById<RadioGroup>(R.id.rgMode).setOnCheckedChangeListener { _, checkedId ->
-            config.mode = when (checkedId) {
-                R.id.rbVps -> "vps"
-                R.id.rbMqtt -> "mqtt"
-                R.id.rbCf -> "cf"
-                else -> "p2p"
-            }
+        findViewById<RadioGroup>(R.id.rgMode).setOnCheckedChangeListener { _, _ ->
+            if (syncingModeUi) return@setOnCheckedChangeListener
             updateModeVisibility()
-            refreshPairInfo()
-            refreshStatus()
         }
 
         findViewById<View>(R.id.llAdvancedHeader).setOnClickListener {
@@ -293,20 +302,47 @@ class MainActivity : AppCompatActivity() {
             updateTokenVisibility()
         }
 
-        findViewById<Button>(R.id.btnCfGenToken).setOnClickListener {
-            val sec = BridgeConfig.generateToken()
-            etCfPhoneToken.setText(sec)
-            config.cfPhoneToken = sec
-            copyToClipboard("Tone CF PHONE_TOKEN", sec)
-            Toast.makeText(this, getString(R.string.toast_cf_token_copied), Toast.LENGTH_LONG).show()
+        val tvMqttAdv = findViewById<TextView>(R.id.tvServerMqttAdvToggle)
+        val llMqttAdv = findViewById<View>(R.id.llServerMqttAdv)
+        var mqttAdvExpanded = false
+        tvMqttAdv.setOnClickListener {
+            MotionTokens.beginExpandTransition(llMqttAdv.parent?.parent as? android.view.ViewGroup ?: llMqttAdv.parent as? android.view.ViewGroup)
+            mqttAdvExpanded = !mqttAdvExpanded
+            llMqttAdv.visibility = if (mqttAdvExpanded) View.VISIBLE else View.GONE
+            tvMqttAdv.text = getString(if (mqttAdvExpanded) R.string.mqtt_advanced_expanded else R.string.mqtt_advanced_collapsed)
+        }
+
+        findViewById<MaterialButton>(R.id.btnCfGenToken).apply {
+            MotionTokens.attachPressSquash(this, 0.96f)
+            setOnClickListener {
+                val sec = BridgeConfig.generateToken()
+                etCfPhoneToken.setText(sec)
+                config.cfPhoneToken = sec
+                lastSyncedCfPhoneToken = sec
+                copyToClipboard("Tone CF PHONE_TOKEN", sec)
+                Toast.makeText(this@MainActivity, getString(R.string.toast_cf_token_copied), Toast.LENGTH_LONG).show()
+            }
+        }
+
+        findViewById<MaterialButton>(R.id.btnCfDeploy).apply {
+            MotionTokens.attachPressSquash(this, 0.96f)
+            setOnClickListener {
+                runCatching {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(TransportProfile.CF_DEPLOY_URL)))
+                }.onFailure {
+                    Toast.makeText(this@MainActivity, getString(R.string.toast_browser_unavailable), Toast.LENGTH_SHORT).show()
+                }
+            }
         }
 
         findViewById<Button>(R.id.btnCfHelp).setOnClickListener {
-            AlertDialog.Builder(this)
-                .setTitle(getString(R.string.cf_help_title))
-                .setMessage(getString(R.string.cf_help_msg))
-                .setPositiveButton(getString(R.string.btn_ok), null)
-                .show()
+            showTrackedDialog(
+                AlertDialog.Builder(this)
+                    .setTitle(getString(R.string.cf_help_title))
+                    .setMessage(getString(R.string.cf_help_msg))
+                    .setPositiveButton(getString(R.string.btn_ok), null)
+                    .create()
+            )
         }
 
         findViewById<Button>(R.id.btnSaveApply).apply {
@@ -343,12 +379,56 @@ class MainActivity : AppCompatActivity() {
                 if (svc != null) {
                     svc.setChargeLimitEnabled(checked)
                 } else {
-                    if (checked) BridgeService.resetChargeLimitSupport()
-                    else Thread {
-                        val (ok, detail) = RootHelper.setChargingEnabled(true)
-                        if (ok) appendLogSafe("Charging enabled: $detail")
-                    }.start()
+                    if (checked) {
+                        BridgeService.resetChargeLimitSupport()
+                    } else {
+                        val target = config.lastChargeTargetState
+                        config.chargeLimitPausedState = false
+                        config.chargeLimitModeState = ""
+                        config.lastChargeTargetState = null
+                        BridgeService.lastChargeLimitPaused = false
+                        BridgeService.lastChargeLimitMode = ""
+                        Thread {
+                            val (ok, detail) = RootHelper.setChargingEnabled(
+                                enabled = true,
+                                preferredTarget = target,
+                                mode = ChargeControlMode.DISCHARGE
+                            )
+                            if (ok) appendLogSafe("Charging enabled: $detail")
+                            if (!ok || target == null) {
+                                val (ok2, detail2) = RootHelper.setChargingEnabled(
+                                    enabled = true,
+                                    preferredTarget = target,
+                                    mode = ChargeControlMode.IDLE
+                                )
+                                if (!ok && ok2) appendLogSafe("Charging enabled: $detail2")
+                            }
+                        }.start()
+                    }
                 }
+            }
+        }
+
+        val oemInfo = ServerStabilityHelper.detectOemKiller()
+        findViewById<MaterialSwitch>(R.id.swOemKiller).apply {
+            if (oemInfo != null) {
+                visibility = View.VISIBLE
+                text = getString(R.string.sw_oem_killer_named, oemInfo.displayName)
+                isChecked = config.oemKillerDisabled
+                setOnCheckedChangeListener { _, checked ->
+                    config.oemKillerDisabled = checked
+                    val svc = BridgeService.instance
+                    if (svc != null) {
+                        svc.setOemKillerDisabled(checked)
+                    } else {
+                        Thread {
+                            val (ok, msg) = ServerStabilityHelper.setOemKillerDisabled(checked)
+                            appendLogSafe("OEM killer (${if (checked) "off" else "on"}): ok=$ok ($msg)")
+                        }.start()
+                    }
+                }
+            } else {
+                visibility = View.GONE
             }
         }
 
@@ -405,7 +485,8 @@ class MainActivity : AppCompatActivity() {
 
         findViewById<Button>(R.id.btnLicenses).setOnClickListener {
             val isRu = resources.configuration.locales[0]?.language.equals("ru", ignoreCase = true)
-            LicensesDialog.show(
+            activeDialog?.dismiss()
+            val dlg = LicensesDialog.show(
                 this,
                 LicensesDialog.ThemeColors(
                     surfaceHigh = ContextCompat.getColor(this, R.color.surface_high),
@@ -416,6 +497,8 @@ class MainActivity : AppCompatActivity() {
                 ),
                 isRu
             )
+            activeDialog = dlg
+            dlg.setOnDismissListener { if (activeDialog === dlg) activeDialog = null }
         }
     }
 
@@ -448,9 +531,6 @@ class MainActivity : AppCompatActivity() {
                 config.hwDlMuteEnabled = checked
                 if (!checked) {
                     BridgeInCallService.resetHalMutes(this@MainActivity)
-                    if (BridgeInCallService.currentCall != null) {
-                        BridgeInCallService.instance?.setPhoneMicMuted(false)
-                    }
                     tvLog.append("HAL DL/UL_Mute disabled (reset to 0)\n")
                 } else {
                     if (BridgeInCallService.currentCall != null && config.routingMode != "phone_and_pc") {
@@ -483,29 +563,40 @@ class MainActivity : AppCompatActivity() {
 
     private fun startOrRestartService() {
         config.serviceEnabled = true
+        val intent = Intent(this, BridgeService::class.java)
         if (BridgeService.isRunning) {
-            stopService(Intent(this, BridgeService::class.java))
+            intent.action = BridgeService.ACTION_RELOAD_TRANSPORT
         }
-        ContextCompat.startForegroundService(this, Intent(this, BridgeService::class.java))
+        ContextCompat.startForegroundService(this, intent)
+        syncModeFromService()
         refreshPairInfo()
         refreshStatus()
     }
 
+    private fun showTrackedDialog(dlg: AlertDialog) {
+        activeDialog?.dismiss()
+        activeDialog = dlg
+        dlg.setOnDismissListener { if (activeDialog === dlg) activeDialog = null }
+        dlg.show()
+    }
+
     private fun confirmIfActiveCall(message: String, positiveLabel: String, onConfirm: () -> Unit) {
         if (BridgeInCallService.currentCall != null) {
-            AlertDialog.Builder(this)
-                .setTitle(getString(R.string.active_call_title))
-                .setMessage(message)
-                .setPositiveButton(positiveLabel) { _, _ -> onConfirm() }
-                .setNegativeButton(getString(R.string.btn_cancel), null)
-                .show()
+            showTrackedDialog(
+                AlertDialog.Builder(this)
+                    .setTitle(getString(R.string.active_call_title))
+                    .setMessage(message)
+                    .setPositiveButton(positiveLabel) { _, _ -> onConfirm() }
+                    .setNegativeButton(getString(R.string.btn_cancel), null)
+                    .create()
+            )
         } else {
             onConfirm()
         }
     }
 
     private fun copyToClipboard(label: String, text: String) {
-        getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(label, text))
+        SharedHelpers.copySensitiveToClipboard(this, label, text)
     }
 
     private fun selectedMode(): String = when {
@@ -522,18 +613,81 @@ class MainActivity : AppCompatActivity() {
         else -> getString(R.string.mode_p2p)
     }
 
+    private fun checkModeRadio(mode: String) {
+        syncingModeUi = true
+        when (mode) {
+            "vps" -> rbVps.isChecked = true
+            "mqtt" -> rbMqtt.isChecked = true
+            "cf" -> rbCf.isChecked = true
+            else -> rbP2p.isChecked = true
+        }
+        syncingModeUi = false
+    }
+
+    private fun syncFieldIfUnmodified(field: EditText, lastSynced: String, currentValue: String): String {
+        val uiText = field.text.toString()
+        if (uiText == lastSynced) {
+            if (currentValue != uiText) field.setText(currentValue)
+            return currentValue
+        }
+        return lastSynced
+    }
+
+    private fun recordSyncedFormFields() {
+        lastSyncedServerUrl = etServerUrl.text.toString()
+        lastSyncedVpsPhoneToken = etVpsPhoneToken.text.toString()
+        lastSyncedToken = etToken.text.toString()
+        lastSyncedMqttBroker = etMqttBroker.text.toString()
+        lastSyncedTurnUrl = etTurnUrl.text.toString()
+        lastSyncedTurnUser = etTurnUser.text.toString()
+        lastSyncedTurnPass = etTurnPass.text.toString()
+        lastSyncedCfWorkerUrl = etCfWorkerUrl.text.toString()
+        lastSyncedCfPhoneToken = etCfPhoneToken.text.toString()
+    }
+
+    private fun syncFormFieldsFromConfig() {
+        lastSyncedServerUrl = syncFieldIfUnmodified(etServerUrl, lastSyncedServerUrl, config.serverBaseUrl)
+        lastSyncedVpsPhoneToken = syncFieldIfUnmodified(etVpsPhoneToken, lastSyncedVpsPhoneToken, config.vpsPhoneToken)
+        lastSyncedToken = syncFieldIfUnmodified(etToken, lastSyncedToken, config.bearerToken)
+        lastSyncedMqttBroker = syncFieldIfUnmodified(etMqttBroker, lastSyncedMqttBroker, config.mqttBrokerUrl)
+        lastSyncedTurnUrl = syncFieldIfUnmodified(etTurnUrl, lastSyncedTurnUrl, config.turnUrl)
+        lastSyncedTurnUser = syncFieldIfUnmodified(etTurnUser, lastSyncedTurnUser, config.turnUser)
+        lastSyncedTurnPass = syncFieldIfUnmodified(etTurnPass, lastSyncedTurnPass, config.turnPass)
+        lastSyncedCfWorkerUrl = syncFieldIfUnmodified(etCfWorkerUrl, lastSyncedCfWorkerUrl, config.cfWorkerUrl)
+        lastSyncedCfPhoneToken = syncFieldIfUnmodified(etCfPhoneToken, lastSyncedCfPhoneToken, config.cfPhoneToken)
+    }
+
+    private fun syncModeFromService() {
+        val current = config.mode
+        val synced = resolveSyncedUiMode(selectedMode(), lastSyncedMode, current)
+        if (synced != null) {
+            lastSyncedMode = synced
+            checkModeRadio(synced)
+            updateModeVisibility()
+        } else if (selectedMode() == current) {
+            lastSyncedMode = current
+        }
+        syncFormFieldsFromConfig()
+    }
+
     private fun saveFormFields() {
-        config.mode = selectedMode()
+        val mode = selectedMode()
+        config.mode = mode
+        lastSyncedMode = mode
         config.serverBaseUrl = etServerUrl.text.toString()
         config.vpsPhoneToken = etVpsPhoneToken.text.toString()
         val tok = etToken.text.toString().trim()
-        if (tok.isNotEmpty()) config.bearerToken = tok
+        if (tok.isNotEmpty() && tok != config.bearerToken) {
+            config.rotateBearerToken(tok)
+        }
         config.mqttBrokerUrl = etMqttBroker.text.toString()
         config.turnUrl = etTurnUrl.text.toString()
         config.turnUser = etTurnUser.text.toString()
         config.turnPass = etTurnPass.text.toString()
         config.cfWorkerUrl = etCfWorkerUrl.text.toString()
         config.cfPhoneToken = etCfPhoneToken.text.toString()
+        config.syncLegacyFieldsIntoProfiles()
+        recordSyncedFormFields()
     }
 
     private fun updateModeVisibility() {
@@ -548,12 +702,6 @@ class MainActivity : AppCompatActivity() {
             else -> getString(R.string.mode_hint_p2p)
         }
         updateTokenVisibility()
-        findViewById<Button>(R.id.btnCopyPair).text = when (m) {
-            "mqtt" -> getString(R.string.btn_copy_mqtt)
-            "cf" -> getString(R.string.btn_copy_cf)
-            "vps" -> getString(R.string.btn_copy_vps)
-            else -> getString(R.string.btn_copy_p2p)
-        }
     }
 
     private fun updateTokenVisibility() {
@@ -561,31 +709,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun animateExpandSection(content: View, chevron: ImageView, show: Boolean) {
-        val reduced = MotionTokens.isReducedMotion(this)
-        chevron.animate().cancel()
-        if (reduced) {
-            chevron.rotation = if (show) 180f else 0f
-        } else {
-            chevron.animate().rotation(if (show) 180f else 0f)
-                .setDuration(MotionTokens.DUR_BASE)
-                .setInterpolator(MotionTokens.EASE_OUT)
-                .start()
-        }
-        content.animate().cancel()
-        if (show) {
-            if (content.visibility != View.VISIBLE) {
-                content.visibility = View.VISIBLE
-                if (!reduced) {
-                    content.alpha = 0f
-                    content.animate().alpha(1f).setDuration(MotionTokens.DUR_FAST)
-                        .setInterpolator(MotionTokens.EASE_OUT).start()
-                } else {
-                    content.alpha = 1f
-                }
-            }
-        } else {
-            content.visibility = View.GONE
-        }
+        val sceneRoot = (content.parent?.parent as? android.view.ViewGroup)
+            ?: (content.parent as? android.view.ViewGroup)
+        MotionTokens.beginExpandTransition(sceneRoot)
+        MotionTokens.animateChevron(chevron, show)
+        content.visibility = if (show) View.VISIBLE else View.GONE
     }
 
     private fun pairPreconditionError(): String? {
@@ -652,17 +780,22 @@ class MainActivity : AppCompatActivity() {
         }
         box.addView(ivQr); box.addView(tvTimer); box.addView(tvNote)
 
-        var timer: CountDownTimer? = null
+        activePairTimer?.cancel()
+        activePairTimer = null
+        activePairDialog?.dismiss()
+        activePairDialog = null
+
         var dlgRef: AlertDialog? = null
-        val refreshQr: () -> Unit = {
+        val refreshQr: () -> Boolean = {
             val activeSvc = BridgeService.instance
             val err = pairPreconditionError()
             if (err != null) {
                 Toast.makeText(this, err, Toast.LENGTH_LONG).show()
                 dlgRef?.dismiss()
+                false
             } else {
                 val ip = if (config.mode == "p2p") BridgeConfig.detectTailscaleIp() else null
-                timer?.cancel()
+                activePairTimer?.cancel()
                 val p2pAddr = if (ip != null) "$ip:${config.p2pPort}" else ""
                 val pairKey = activeSvc!!.startPairSession(config.mode).first
                 val (json, _) = PairQr.buildJson(
@@ -680,21 +813,23 @@ class MainActivity : AppCompatActivity() {
                     "vps" -> getString(R.string.pair_note_vps)
                     else -> getString(R.string.pair_note_p2p, p2pAddr)
                 }
-                timer = object : CountDownTimer(PairQr.QR_TTL_MS, 1000L) {
+                activePairTimer = object : CountDownTimer(PairQr.QR_TTL_MS, 1000L) {
                     override fun onTick(ms: Long) {
+                        if (isFinishing || isDestroyed) return
                         val s = (ms / 1000L).toInt()
                         tvTimer.text = getString(R.string.pair_timer_left, s / 60, s % 60)
                         tvTimer.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.primary))
                     }
                     override fun onFinish() {
+                        if (isFinishing || isDestroyed) return
                         tvTimer.text = getString(R.string.pair_timer_expired)
-                        tvTimer.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.danger))
+                        tvTimer.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.danger_text))
                     }
                 }.start()
+                true
             }
         }
 
-        refreshQr()
         val dlg = AlertDialog.Builder(this)
             .setTitle(getString(R.string.pair_dialog_title))
             .setView(box)
@@ -703,9 +838,11 @@ class MainActivity : AppCompatActivity() {
             .setNegativeButton(getString(R.string.btn_rotate_key), null)
             .create()
         dlgRef = dlg
+        if (!refreshQr()) return
+        activePairDialog = dlg
         BridgeService.onPairRedeemed = {
             runOnUiThread {
-                timer?.cancel()
+                activePairTimer?.cancel()
                 if (!isFinishing && !isDestroyed && dlg.isShowing) {
                     tvTimer.text = getString(R.string.pair_redeemed)
                     tvTimer.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.primary))
@@ -716,8 +853,9 @@ class MainActivity : AppCompatActivity() {
             dlg.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener { refreshQr() }
             dlg.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener {
                 val newToken = BridgeConfig.generateToken()
-                config.bearerToken = newToken
+                config.rotateBearerToken(newToken)
                 etToken.setText(newToken)
+                lastSyncedToken = newToken
                 refreshPairInfo()
                 if (BridgeService.isRunning) startOrRestartService()
                 Toast.makeText(this, getString(R.string.toast_key_rotated), Toast.LENGTH_SHORT).show()
@@ -725,7 +863,9 @@ class MainActivity : AppCompatActivity() {
             }
         }
         dlg.setOnDismissListener {
-            timer?.cancel()
+            activePairTimer?.cancel()
+            activePairTimer = null
+            if (activePairDialog === dlg) activePairDialog = null
             BridgeService.onPairRedeemed = null
         }
         dlg.show()
@@ -742,10 +882,17 @@ class MainActivity : AppCompatActivity() {
                 getString(R.string.pair_info_p2p, ip, config.p2pPort, maskedKey)
             }
         }
+        findViewById<Button>(R.id.btnCopyPair).text = when (config.mode) {
+            "mqtt" -> getString(R.string.btn_copy_mqtt)
+            "cf" -> getString(R.string.btn_copy_cf)
+            "vps" -> getString(R.string.btn_copy_vps)
+            else -> getString(R.string.btn_copy_p2p)
+        }
         llTailscaleHint.visibility = if (config.mode == "p2p" && BridgeConfig.detectTailscaleIp() == null) View.VISIBLE else View.GONE
     }
 
     private fun refreshStatus() {
+        syncModeFromService()
         val running = BridgeService.isRunning
         val clientOn = BridgeService.pcOnline
         val dsm = DualSimManager(this)
@@ -776,13 +923,57 @@ class MainActivity : AppCompatActivity() {
         tvStatusClient.text = if (simSummary.isNotBlank()) "$baseStatus\n$simSummary" else baseStatus
         tvAudioReady.text = getString(if (audioOk) R.string.audio_ready else R.string.audio_missing_perms)
         tvAudioReady.backgroundTintList = ContextCompat.getColorStateList(this, if (audioOk) R.color.primary_container else R.color.danger_bg)
-        tvAudioReady.setTextColor(ContextCompat.getColor(this, if (audioOk) R.color.on_primary_container else R.color.danger))
+        tvAudioReady.setTextColor(ContextCompat.getColor(this, if (audioOk) R.color.on_primary_container else R.color.danger_text))
         tvActiveMode.text = getString(R.string.mode_row_fmt, modeLabel(config.mode))
+
+        val tvBackup = findViewById<TextView>(R.id.tvServerBackupStatus)
+        val enabledProfiles = config.getTransportProfiles().filter { it.enabled && it.isValidForServer() }
+        val backups = enabledProfiles.filter { it.type != config.mode }
+        if (backups.isNotEmpty()) {
+            val labels = backups.joinToString(", ") { b ->
+                if (b.type == "mqtt") {
+                    val ok = BridgeService.lastMqttProbeOk
+                    val ms = BridgeService.lastMqttProbeMs
+                    val badge = when {
+                        ok == true && ms > 0L -> " (${ms} ms)"
+                        ok == false -> " (${getString(R.string.server_backup_err)})"
+                        else -> " (${getString(R.string.server_backup_wait)})"
+                    }
+                    "${b.displayTitle()}$badge"
+                } else b.displayTitle()
+            }
+            tvBackup.text = getString(R.string.server_backup_fmt, labels)
+            tvBackup.visibility = View.VISIBLE
+        } else {
+            tvBackup.visibility = View.GONE
+        }
+
+        val swCharge = findViewById<MaterialSwitch>(R.id.swChargeLimit)
+        val baseCharge = getString(R.string.sw_charge_limit)
+        val paused = BridgeService.lastChargeLimitPaused ?: config.chargeLimitPausedState
+        val modeStr = BridgeService.lastChargeLimitMode.ifBlank { config.chargeLimitModeState }
+        val statusRes = when {
+            !config.chargeLimitEnabled -> null
+            paused == true && modeStr == "discharge" -> R.string.charge_status_discharge
+            paused == true && modeStr == "idle" -> R.string.charge_status_idle
+            paused == false && modeStr.isNotEmpty() -> R.string.charge_status_charging
+            else -> null
+        }
+        if (statusRes != null) {
+            val full = "$baseCharge | ${getString(statusRes)}"
+            val span = android.text.SpannableString(full)
+            val muted = ContextCompat.getColor(this, R.color.on_surface_muted)
+            span.setSpan(android.text.style.ForegroundColorSpan(muted), baseCharge.length, full.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            span.setSpan(android.text.style.RelativeSizeSpan(0.86f), baseCharge.length, full.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            swCharge.text = span
+        } else {
+            swCharge.text = baseCharge
+        }
 
         if (running) {
             btnToggleServer.text = getString(R.string.btn_stop)
             btnToggleServer.backgroundTintList = ContextCompat.getColorStateList(this, R.color.danger_bg)
-            btnToggleServer.setTextColor(ContextCompat.getColor(this, R.color.danger))
+            btnToggleServer.setTextColor(ContextCompat.getColor(this, R.color.danger_text))
         } else {
             btnToggleServer.text = getString(R.string.btn_start)
             btnToggleServer.backgroundTintList = ContextCompat.getColorStateList(this, R.color.primary)
@@ -823,11 +1014,29 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         statusHandler.removeCallbacks(debouncedRefreshStatus)
+        activePairTimer?.cancel()
+        activePairTimer = null
+        activePairDialog?.dismiss()
+        activePairDialog = null
+        activeDialog?.dismiss()
+        activeDialog = null
+        BridgeService.onPairRedeemed = null
         BridgeService.onLog = null
         super.onDestroy()
     }
 
     companion object {
         private const val KEY_TAB = "selected_tab"
+
+        /** Returns the new mode to apply to Settings radio buttons when background failover changes transport, or null to preserve unsaved manual edits. */
+        internal fun resolveSyncedUiMode(
+            uiSelectedMode: String,
+            lastSyncedServiceMode: String,
+            currentServiceMode: String
+        ): String? {
+            if (currentServiceMode.isBlank() || currentServiceMode == lastSyncedServiceMode) return null
+            if (uiSelectedMode != lastSyncedServiceMode) return null
+            return currentServiceMode
+        }
     }
 }

@@ -2,6 +2,7 @@ package ru.gsmbridge.app
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -133,6 +134,66 @@ class BridgeLogicTest {
     }
 
     @Test
+    fun buildChargeControlScript_dischargeModeUsesInputSuspendAndSuffixKey() {
+        val disableScript = RootHelper.buildChargeControlScript(
+            enabled = false,
+            mode = ChargeControlMode.DISCHARGE
+        )
+        val enPowerPathKey = "/proc/mtk_battery_cmd/en_power_path"
+        val mtkKey = "/proc/mtk_battery_cmd/current_cmd#discharge"
+        assertTrue(disableScript.contains("echo '0' > '$enPowerPathKey'"))
+        assertTrue(disableScript.contains("OK:$enPowerPathKey"))
+        assertTrue(disableScript.indexOf("OK:$enPowerPathKey") < disableScript.indexOf("OK:$mtkKey"))
+        assertTrue(disableScript.contains("echo '1 1' > '/proc/mtk_battery_cmd/current_cmd'"))
+        assertTrue(disableScript.contains("OK:$mtkKey"))
+        assertTrue(disableScript.contains("echo '1' > '/sys/class/power_supply/battery/input_suspend'"))
+        assertTrue(disableScript.contains("echo '1' > '/sys/class/power_supply/usb/input_suspend'"))
+        assertTrue(disableScript.contains("echo '1' > '/sys/class/power_supply/mtk-master-charger/input_suspend'"))
+        assertTrue(disableScript.contains("echo '1' > '/sys/class/power_supply/main/input_suspend'"))
+        assertTrue(disableScript.contains("echo '1' > '/sys/class/power_supply/battery/batt_slate_mode'"))
+        assertTrue(disableScript.contains("prioritize_batt_idle_mode=false"))
+        assertTrue(disableScript.contains("OK:acc#discharge"))
+        assertFalse(disableScript.contains("echo '0 1' > '/proc/mtk_battery_cmd/current_cmd'"))
+        assertTrue(
+            disableScript.indexOf("OK:$mtkKey") <
+                disableScript.indexOf("OK:/sys/class/power_supply/battery/input_suspend")
+        )
+
+        val enablePreferred = RootHelper.buildChargeControlScript(
+            enabled = true,
+            skipTargets = setOf("/sys/class/power_supply/battery/input_suspend"),
+            preferredTarget = mtkKey,
+            mode = ChargeControlMode.DISCHARGE
+        )
+        assertTrue(enablePreferred.contains("echo '1' > '$enPowerPathKey'"))
+        assertTrue(enablePreferred.contains("echo '0 0' > '/proc/mtk_battery_cmd/current_cmd'"))
+        assertTrue(enablePreferred.contains("echo '0' > '/sys/class/power_supply/battery/batt_slate_mode'"))
+        assertTrue(enablePreferred.contains("OK:$mtkKey"))
+        assertFalse(enablePreferred.contains("battery/input_suspend"))
+        assertFalse(enablePreferred.contains("prioritize_batt_idle_mode=false"))
+        assertTrue(enablePreferred.contains("OK:acc#discharge"))
+        assertTrue(
+            enablePreferred.indexOf("OK:$mtkKey") <
+                enablePreferred.indexOf("OK:/sys/class/power_supply/usb/input_suspend")
+        )
+
+        val skippedMtk = RootHelper.buildChargeControlScript(
+            enabled = false,
+            skipTargets = setOf(mtkKey),
+            mode = ChargeControlMode.DISCHARGE
+        )
+        assertFalse(skippedMtk.contains(mtkKey))
+        assertTrue(skippedMtk.contains("echo '1' > '/sys/class/power_supply/battery/input_suspend'"))
+
+        val crossModeRestore = RootHelper.buildChargeControlScript(
+            enabled = true,
+            preferredTarget = mtkKey,
+            mode = ChargeControlMode.IDLE
+        )
+        assertTrue(crossModeRestore.indexOf("OK:$mtkKey") < crossModeRestore.indexOf("OK:acc"))
+    }
+
+    @Test
     fun constantTimeEquals_rejectsEmptyAndMismatchedTokens() {
         assertTrue(P2pWsServer.constantTimeEquals("secret-token-123", "secret-token-123"))
         assertFalse(P2pWsServer.constantTimeEquals("secret-token-123", "secret-token-124"))
@@ -146,5 +207,155 @@ class BridgeLogicTest {
         val sent = mutableListOf<String>()
         BridgeInCallService.resetHalMutesWith { sent.add(it) }
         assertEquals(listOf("Set_SpeechCall_DL_Mute=0", "Set_SpeechCall_UL_Mute=0"), sent)
+    }
+
+    @Test
+    fun transportProfile_autoMqttBackupAndPrimaryPromotion() {
+        val p2p = ru.gsmbridge.shared.TransportProfile(
+            id = "p2p",
+            type = "p2p",
+            addr = "100.64.0.2:8765",
+            e2eKey = "shared-key-256"
+        )
+        val withBackup = ru.gsmbridge.shared.TransportProfile.ensureAutoMqttBackup(listOf(p2p), "shared-key-256")
+        assertEquals(2, withBackup.size)
+        assertEquals("p2p", withBackup[0].type)
+        assertEquals(0, withBackup[0].priority)
+        assertEquals("mqtt", withBackup[1].type)
+        assertEquals("Tone Relay", withBackup[1].displayTitle())
+        assertEquals("shared-key-256", withBackup[1].e2eKey)
+        assertTrue(withBackup[1].enabled)
+
+        // Preserves custom broker and never duplicates mqtt entry
+        val customMqtt = withBackup[1].copy(mqttBrokerUrl = "wss://broker.example/mqtt")
+        val again = ru.gsmbridge.shared.TransportProfile.ensureAutoMqttBackup(listOf(p2p, customMqtt), "other-key")
+        assertEquals(2, again.size)
+        assertEquals("wss://broker.example/mqtt", again[1].mqttBrokerUrl)
+        assertEquals("shared-key-256", again[1].e2eKey)
+
+        // Promoting Tone Relay makes it priority 0 while keeping Tailscale as backup
+        val promoted = ru.gsmbridge.shared.TransportProfile.promotePrimary(again, customMqtt)
+        assertEquals(listOf("mqtt", "p2p"), promoted.map { it.type })
+        assertEquals(listOf(0, 1), promoted.map { it.priority })
+
+        // Move priority & toggle backup participation (primary stays enabled)
+        val moved = ru.gsmbridge.shared.TransportProfile.movePriority(withBackup, 1, -1)
+        assertEquals(listOf("mqtt", "p2p"), moved.map { it.id })
+        assertTrue(moved[0].enabled)
+        val toggledBackup = ru.gsmbridge.shared.TransportProfile.setBackupEnabled(moved, 1, false)
+        assertFalse(toggledBackup[1].enabled)
+        // Primary cannot be disabled
+        val primaryLocked = ru.gsmbridge.shared.TransportProfile.setBackupEnabled(moved, 0, false)
+        assertTrue(primaryLocked[0].enabled)
+    }
+
+    @Test
+    fun failoverScheduler_convergesEvenWithInvertedPriorityOrders() {
+        val p2p = ru.gsmbridge.shared.TransportProfile(id = "p2p", type = "p2p", priority = 0, addr = "100.64.0.1:8765", e2eKey = "k")
+        val mqtt = ru.gsmbridge.shared.TransportProfile(id = "mqtt", type = "mqtt", priority = 1, e2eKey = "k")
+        val serverOrder = listOf(p2p, mqtt)
+        val clientOrder = listOf(mqtt.copy(priority = 0), p2p.copy(priority = 1))
+        val slotMs = 35_000L
+        var met = false
+        for (slot in 0 until 6) {
+            val nowMs = slot * slotMs + 1_000L
+            val sPick = ru.gsmbridge.shared.FailoverScheduler.pickFailoverProfile(
+                serverOrder, "p2p", disconnectedSinceMs = 0L, nowMs = nowMs, gracePeriodMs = 0L, slotDurationMs = slotMs
+            )
+            val cPick = ru.gsmbridge.shared.FailoverScheduler.pickFailoverProfile(
+                clientOrder, "mqtt", disconnectedSinceMs = 0L, nowMs = nowMs, gracePeriodMs = 0L, slotDurationMs = slotMs
+            )
+            if (sPick?.id == cPick?.id) met = true
+        }
+        assertTrue("Server and Client must converge on odd canonical cycle even with inverted priorities", met)
+    }
+
+    @Test
+    fun mqttBrokerSelection_staysOnSameBrokerOnMidSessionDropAndRotatesAfterTwoOpenFails() {
+        // Mid-session disconnect keeps current broker (prevents client/server broker split-brain)
+        assertEquals(0 to 0, ru.gsmbridge.shared.MqttE2eClient.nextBrokerAfterDisconnect(0, 2, hadSessionOpen = true, consecutiveOpenFailures = 0))
+        assertEquals(1 to 0, ru.gsmbridge.shared.MqttE2eClient.nextBrokerAfterDisconnect(1, 2, hadSessionOpen = true, consecutiveOpenFailures = 0))
+        // First open failure retries same broker
+        assertEquals(0 to 1, ru.gsmbridge.shared.MqttE2eClient.nextBrokerAfterDisconnect(0, 2, hadSessionOpen = false, consecutiveOpenFailures = 0))
+        // Second consecutive open failure rotates to fallback broker
+        assertEquals(1 to 0, ru.gsmbridge.shared.MqttE2eClient.nextBrokerAfterDisconnect(0, 2, hadSessionOpen = false, consecutiveOpenFailures = 1))
+    }
+
+    @Test
+    fun normalizeBatteryCurrentMa_enforcesPositiveChargeAndNegativeDischargeAcrossHals() {
+        // MediaTek/Redmi inverted HAL (negative when charging, positive when discharging)
+        assertEquals(1600, ru.gsmbridge.shared.SharedHelpers.normalizeBatteryCurrentMa(-1600, isCharging = true, isDischarging = false))
+        assertEquals(-70, ru.gsmbridge.shared.SharedHelpers.normalizeBatteryCurrentMa(70, isCharging = false, isDischarging = true))
+        // Standard Pixel/Qualcomm HAL (positive when charging, negative when discharging)
+        assertEquals(1600, ru.gsmbridge.shared.SharedHelpers.normalizeBatteryCurrentMa(1600, isCharging = true, isDischarging = false))
+        assertEquals(-70, ru.gsmbridge.shared.SharedHelpers.normalizeBatteryCurrentMa(-70, isCharging = false, isDischarging = true))
+        // Idle / bypass preserves raw reading
+        assertEquals(0, ru.gsmbridge.shared.SharedHelpers.normalizeBatteryCurrentMa(0, isCharging = false, isDischarging = false))
+
+        // Polarity-aware helper fixes sign even during idle/bypass on MediaTek
+        assertEquals(-183, ru.gsmbridge.shared.SharedHelpers.normalizeBatteryCurrentWithPolarity(183, chargingCurrentSign = -1, isCharging = false, isDischarging = false))
+        assertEquals(50, ru.gsmbridge.shared.SharedHelpers.normalizeBatteryCurrentWithPolarity(-50, chargingCurrentSign = -1, isCharging = false, isDischarging = false))
+        assertEquals(-183, ru.gsmbridge.shared.SharedHelpers.normalizeBatteryCurrentWithPolarity(-183, chargingCurrentSign = 1, isCharging = false, isDischarging = false))
+    }
+
+    @Test
+    fun failoverScheduler_convergesAcrossMismatchedProfileCounts4vs2() {
+        val p2p = ru.gsmbridge.shared.TransportProfile(id = "p2p", type = "p2p", priority = 0, addr = "100.64.0.1:8765", e2eKey = "k")
+        val vps = ru.gsmbridge.shared.TransportProfile(id = "vps", type = "vps", priority = 1, addr = "https://v.example", relayPhoneToken = "pt", relayClientToken = "ct", e2eKey = "k")
+        val cf = ru.gsmbridge.shared.TransportProfile(id = "cf", type = "cf", priority = 2, addr = "https://c.example", relayPhoneToken = "pt", relayClientToken = "ct", e2eKey = "k")
+        val mqtt = ru.gsmbridge.shared.TransportProfile(id = "mqtt", type = "mqtt", priority = 3, e2eKey = "k")
+        val server4 = listOf(p2p, vps, cf, mqtt)
+        val client2 = listOf(vps.copy(priority = 0), cf.copy(priority = 1))
+        val slotMs = 35_000L
+        val metTypes = mutableSetOf<String>()
+        for (slot in 0 until 8) {
+            val nowMs = slot * slotMs + 1_000L
+            val s = ru.gsmbridge.shared.FailoverScheduler.pickFailoverProfile(server4, "p2p", 0L, nowMs, gracePeriodMs = 0L, slotDurationMs = slotMs)
+            val c = ru.gsmbridge.shared.FailoverScheduler.pickFailoverProfile(client2, "vps", 0L, nowMs, gracePeriodMs = 0L, slotDurationMs = slotMs)
+            if (s?.type == c?.type && s != null) metTypes.add(s.type)
+        }
+        assertTrue("Must converge on both shared transports (vps & cf), got $metTypes", metTypes.containsAll(listOf("vps", "cf")))
+    }
+
+    @Test
+    fun ensureAutoMqttBackup_preservesExplicitDisabledState() {
+        val p2p = ru.gsmbridge.shared.TransportProfile(id = "p2p", type = "p2p", priority = 0, addr = "100.64.0.1:8765", e2eKey = "k")
+        val disabledMqtt = ru.gsmbridge.shared.TransportProfile(id = "mqtt", type = "mqtt", priority = 1, enabled = false, e2eKey = "k")
+        val out = ru.gsmbridge.shared.TransportProfile.ensureAutoMqttBackup(listOf(p2p, disabledMqtt), "k")
+        assertFalse("Existing disabled mqtt profile must remain disabled", out.first { it.type == "mqtt" }.enabled)
+    }
+
+    @Test
+    fun dualSimManager_subMatchDoesNotConfuseSub1WithSub10() {
+        val subs = listOf(
+            Triple(0, 1, "8970101000000000001"),
+            Triple(1, 10, "8970102000000000010")
+        )
+        assertEquals(1, DualSimManager.matchSlotIndex("com.android.phone:sub=10", subs))
+        assertEquals(0, DualSimManager.matchSlotIndex("com.android.phone:sub=1", subs))
+    }
+
+    @Test
+    fun sharedHelpers_sanitizeTurnUrlAndIdempotentPreferOpusFec() {
+        assertEquals("turn:turn.example.com:3478", ru.gsmbridge.shared.SharedHelpers.sanitizeTurnUrl("  turn:turn.example.com:3478 "))
+        assertEquals("turns:t.example:5349?transport=tcp", ru.gsmbridge.shared.SharedHelpers.sanitizeTurnUrl("turns:t.example:5349?transport=tcp"))
+        assertNull(ru.gsmbridge.shared.SharedHelpers.sanitizeTurnUrl("turn.example.com:3478"))
+        assertNull(ru.gsmbridge.shared.SharedHelpers.sanitizeTurnUrl("http://bad.example"))
+        assertNull(ru.gsmbridge.shared.SharedHelpers.sanitizeTurnUrl("turn:a:3478,turn:b:3478"))
+
+        val sdp = "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=rtpmap:111 opus/48000/2\r\na=fmtp:111 minptime=10;useinbandfec=1\r\n"
+        val once = ru.gsmbridge.shared.SharedHelpers.preferOpusFec(sdp)
+        val twice = ru.gsmbridge.shared.SharedHelpers.preferOpusFec(once)
+        assertEquals("preferOpusFec must be idempotent", once, twice)
+        assertTrue(once.contains("usedtx=1"))
+        assertTrue(once.contains("maxaveragebitrate=32000"))
+    }
+
+    @Test
+    fun bridgeService_formatDeviceModel_keepsReadableModelNamesClean() {
+        assertEquals("Redmi Note 8 Pro", BridgeService.formatDeviceModel("Redmi Note 8 Pro", "begonia", "Xiaomi"))
+        assertEquals("Pixel 7", BridgeService.formatDeviceModel("Pixel 7", "panther", "Google"))
+        assertEquals("Sony X1", BridgeService.formatDeviceModel("X1", "x1", "Sony"))
+        assertEquals("begonia", BridgeService.formatDeviceModel("", "begonia", ""))
     }
 }

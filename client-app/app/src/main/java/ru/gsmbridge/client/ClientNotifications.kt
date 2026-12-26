@@ -12,26 +12,58 @@ import androidx.core.app.NotificationCompat
 internal object ClientNotifications {
     const val CHANNEL_SERVICE = "gsm_client_svc"
     const val CHANNEL_CALL = "gsm_client_call"
+    const val CHANNEL_INCOMING_CALL = "gsm_client_incoming_call"
     const val CHANNEL_SMS = "gsm_client_sms"
     const val CHANNEL_ALERTS = "gsm_client_alerts"
+    const val CHANNEL_UPDATES = "gsm_client_updates"
+
+    const val GROUP_SERVICE = "tone_service"
+    const val GROUP_UPDATES = "tone_updates"
+    const val GROUP_FAILOVER = "tone_failover"
 
     const val NOTIF_SVC = 2001
     const val NOTIF_CALL = 2002
     const val NOTIF_ALERT_OFFLINE = 2003
     const val NOTIF_ALERT_BATTERY = 2004
     const val NOTIF_ALERT_TEMP = 2005
+    const val NOTIF_ALERT_FAILOVER = 2008
     const val NOTIF_SMS = 2100
     const val NOTIF_MISSED = 2200
 
+    private const val MAX_UNREAD_LINES_PER_THREAD = 8
+    private const val MAX_TRACKED_SMS_THREADS = 32
+    @Volatile private var activeSmsThreadKey: String? = null
+    private val smsUnreadLock = Any()
+    private val smsUnreadLines = LinkedHashMap<String, ArrayDeque<String>>()
+
     fun smsTag(slot: Int, address: String): String = "sms:$slot:${ClientLogic.notificationKey(address)}"
     fun missedTag(slot: Int, number: String): String = "missed:$slot:${ClientLogic.notificationKey(number)}"
+
+    fun setActiveSmsThread(slot: Int?, address: String?) {
+        activeSmsThreadKey = if (slot != null && !address.isNullOrBlank()) smsTag(slot, address) else null
+    }
+
+    fun isActiveSmsThread(slot: Int, address: String): Boolean {
+        val active = activeSmsThreadKey ?: return false
+        return address.isNotBlank() && active == smsTag(slot, address)
+    }
 
     fun createChannels(context: Context) {
         val nm = context.getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(CHANNEL_SERVICE, context.getString(R.string.ch_service), NotificationManager.IMPORTANCE_LOW))
         nm.createNotificationChannel(NotificationChannel(CHANNEL_CALL, context.getString(R.string.ch_calls), NotificationManager.IMPORTANCE_HIGH))
+        val incomingCh = NotificationChannel(
+            CHANNEL_INCOMING_CALL,
+            context.getString(R.string.ch_calls),
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            setSound(null, null)
+            enableVibration(false)
+        }
+        nm.createNotificationChannel(incomingCh)
         nm.createNotificationChannel(NotificationChannel(CHANNEL_SMS, context.getString(R.string.ch_sms), NotificationManager.IMPORTANCE_HIGH))
         nm.createNotificationChannel(NotificationChannel(CHANNEL_ALERTS, context.getString(R.string.ch_alerts), NotificationManager.IMPORTANCE_HIGH))
+        nm.createNotificationChannel(NotificationChannel(CHANNEL_UPDATES, context.getString(R.string.ch_updates), NotificationManager.IMPORTANCE_DEFAULT))
     }
 
     fun buildServiceNotification(
@@ -55,6 +87,7 @@ internal object ClientNotifications {
                     .setContentIntent(pi)
                     .setOngoing(true)
                     .setOnlyAlertOnce(true)
+                    .setGroup(GROUP_SERVICE)
                     .build()
             }
             val effectiveState = snap.effectiveState()
@@ -70,6 +103,7 @@ internal object ClientNotifications {
                 .setContentIntent(pi)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
+                .setGroup(GROUP_SERVICE)
                 .setShowWhen(showChrono)
                 .apply {
                     if (showChrono) {
@@ -79,10 +113,13 @@ internal object ClientNotifications {
                 }
                 .build()
         }
+        val openMain = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
         val pi = PendingIntent.getActivity(
             context,
             0,
-            Intent(context, MainActivity::class.java),
+            openMain,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         return NotificationCompat.Builder(context, CHANNEL_SERVICE)
@@ -90,13 +127,14 @@ internal object ClientNotifications {
             .setContentTitle(fallbackText)
             .setContentIntent(pi)
             .setOngoing(true)
+            .setGroup(GROUP_SERVICE)
             .build()
     }
 
     fun showIncomingCall(context: Context, prefs: ClientPrefs, snap: CallSnapshot) {
         val fullIntent = ClientService.openCallIntent(context)
         val pi = PendingIntent.getActivity(context, 10, fullIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        val n = NotificationCompat.Builder(context, CHANNEL_CALL)
+        val n = NotificationCompat.Builder(context, CHANNEL_INCOMING_CALL)
             .setSmallIcon(R.drawable.ic_call_in)
             .setContentTitle(context.getString(R.string.notif_incoming_fmt, prefs.formatSimEndpoint(snap.simSlot)))
             .setContentText(snap.callerName(context))
@@ -114,25 +152,47 @@ internal object ClientNotifications {
     }
 
     fun showSms(context: Context, prefs: ClientPrefs, db: ClientDb, slot: Int, address: String, body: String) {
+        if (isActiveSmsThread(slot, address)) return
         val tag = smsTag(slot, address)
+        val lines = synchronized(smsUnreadLock) {
+            val deque = smsUnreadLines.remove(tag) ?: ArrayDeque()
+            deque.addLast(body)
+            while (deque.size > MAX_UNREAD_LINES_PER_THREAD) deque.removeFirst()
+            smsUnreadLines[tag] = deque
+            while (smsUnreadLines.size > MAX_TRACKED_SMS_THREADS) {
+                val iter = smsUnreadLines.entries.iterator()
+                if (iter.hasNext()) { iter.next(); iter.remove() } else break
+            }
+            deque.toList()
+        }
         val open = Intent(context, SmsThreadActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
             putExtra("sim_slot", slot)
             putExtra("address", address)
         }
         val reqCode = tag.hashCode()
         val pi = PendingIntent.getActivity(context, reqCode, open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val title = "SMS ${prefs.formatSimShort(slot)} · ${db.lookupContactName(address) ?: address}"
         val builder = NotificationCompat.Builder(context, CHANNEL_SMS)
             .setSmallIcon(R.drawable.ic_sms)
-            .setContentTitle("SMS ${prefs.formatSimShort(slot)} · ${db.lookupContactName(address) ?: address}")
+            .setContentTitle(title)
             .setContentText(body)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setContentIntent(pi)
             .setAutoCancel(true)
+        if (lines.size > 1) {
+            val inbox = NotificationCompat.InboxStyle().setBigContentTitle(title)
+            for (line in lines) inbox.addLine(line)
+            builder.setNumber(lines.size).setStyle(inbox)
+        } else {
+            builder.setStyle(NotificationCompat.BigTextStyle().bigText(body))
+        }
         ClientLogic.extractOtpCode(body)?.let { code ->
             val copyIntent = Intent(context, CopyOtpReceiver::class.java).apply {
                 putExtra("otp_code", code)
                 putExtra("notif_id", NOTIF_SMS)
                 putExtra("notif_tag", tag)
+                putExtra("sim_slot", slot)
+                putExtra("address", address)
             }
             val copyPi = PendingIntent.getBroadcast(context, reqCode, copyIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
             builder.addAction(0, context.getString(R.string.notif_copy_code_fmt, code), copyPi)
@@ -142,7 +202,9 @@ internal object ClientNotifications {
 
     fun cancelSms(context: Context, slot: Int, address: String) {
         if (address.isBlank()) return
-        context.getSystemService(NotificationManager::class.java).cancel(smsTag(slot, address), NOTIF_SMS)
+        val tag = smsTag(slot, address)
+        synchronized(smsUnreadLock) { smsUnreadLines.remove(tag) }
+        context.getSystemService(NotificationManager::class.java).cancel(tag, NOTIF_SMS)
     }
 
     fun showMissedCall(context: Context, prefs: ClientPrefs, slot: Int, number: String, contact: String) {
@@ -172,7 +234,10 @@ internal object ClientNotifications {
     }
 
     fun showHealthAlert(context: Context, id: Int, title: String, text: String) {
-        val pi = PendingIntent.getActivity(context, id, Intent(context, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+        val open = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+        val pi = PendingIntent.getActivity(context, id, open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val n = NotificationCompat.Builder(context, CHANNEL_ALERTS)
             .setSmallIcon(R.drawable.ic_notif_client)
             .setContentTitle(title)
@@ -182,5 +247,27 @@ internal object ClientNotifications {
             .setAutoCancel(true)
             .build()
         context.getSystemService(NotificationManager::class.java).notify(id, n)
+    }
+
+    fun showFailoverNotice(context: Context, title: String, text: String) {
+        val open = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+        val pi = PendingIntent.getActivity(
+            context,
+            NOTIF_ALERT_FAILOVER,
+            open,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val n = NotificationCompat.Builder(context, CHANNEL_ALERTS)
+            .setSmallIcon(R.drawable.ic_notif_client)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setContentIntent(pi)
+            .setOnlyAlertOnce(true)
+            .setAutoCancel(true)
+            .setGroup(GROUP_FAILOVER)
+            .build()
+        context.getSystemService(NotificationManager::class.java).notify(NOTIF_ALERT_FAILOVER, n)
     }
 }

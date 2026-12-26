@@ -10,6 +10,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.View
 import androidx.appcompat.app.AppCompatActivity
@@ -27,11 +28,16 @@ class SetupActivity : AppCompatActivity() {
     private lateinit var btnFullScreen: MaterialButton
     private lateinit var btnBattery: MaterialButton
     private lateinit var btnAutostart: MaterialButton
+    private var permRequestCount = 0
+    private var permRequestStartedMs = 0L
+    private var permDeniedPermanently = false
 
     @SuppressLint("BatteryLife")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_setup)
+        permRequestCount = savedInstanceState?.getInt("perm_req_count", 0) ?: 0
+        permDeniedPermanently = savedInstanceState?.getBoolean("perm_denied_perm", false) ?: false
 
         prefs = ClientPrefs(this)
         btnPerms = findViewById(R.id.btnSetupClientPerms)
@@ -44,10 +50,16 @@ class SetupActivity : AppCompatActivity() {
             val missing = requiredPermissions().filter {
                 ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
             }
-            if (missing.isNotEmpty()) {
-                ActivityCompat.requestPermissions(this, missing.toTypedArray(), 310)
-            } else {
+            if (missing.isEmpty()) {
                 SetupUi.openAppDetails(this)
+            } else if (permDeniedPermanently ||
+                (permRequestCount >= 2 && missing.all { !ActivityCompat.shouldShowRequestPermissionRationale(this, it) })
+            ) {
+                SetupUi.openAppDetails(this)
+            } else {
+                permRequestCount++
+                permRequestStartedMs = SystemClock.elapsedRealtime()
+                ActivityCompat.requestPermissions(this, missing.toTypedArray(), 310)
             }
         }
 
@@ -85,13 +97,35 @@ class SetupActivity : AppCompatActivity() {
         refreshChecklist()
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putInt("perm_req_count", permRequestCount)
+        outState.putBoolean("perm_denied_perm", permDeniedPermanently)
+    }
+
     override fun onResume() {
         super.onResume()
+        if (hasAllRuntimePermissions(this)) permDeniedPermanently = false
         refreshChecklist()
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 310) {
+            val missing = requiredPermissions().filter {
+                ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+            }
+            if (missing.isEmpty()) {
+                permDeniedPermanently = false
+            } else {
+                val noneShowRationale = missing.all { !ActivityCompat.shouldShowRequestPermissionRationale(this, it) }
+                val instantAutoDeny = (SystemClock.elapsedRealtime() - permRequestStartedMs) < 350L
+                if (noneShowRationale && (permRequestCount >= 2 || instantAutoDeny)) {
+                    permDeniedPermanently = true
+                    if (instantAutoDeny) SetupUi.openAppDetails(this)
+                }
+            }
+        }
         refreshChecklist()
     }
 
@@ -169,10 +203,11 @@ class SetupActivity : AppCompatActivity() {
                 done = done,
                 doneLabel = doneLabel,
                 todoLabel = todoLabel,
-                primaryColor = ContextCompat.getColor(ctx, R.color.primary),
-                onPrimaryColor = ContextCompat.getColor(ctx, R.color.on_primary),
+                primaryColor = ContextCompat.getColor(ctx, R.color.setup_done_bg),
+                onPrimaryColor = ContextCompat.getColor(ctx, R.color.setup_done_text),
                 onSurfaceColor = ContextCompat.getColor(ctx, R.color.on_surface),
-                outlineColor = ContextCompat.getColor(ctx, R.color.outline)
+                outlineColor = ContextCompat.getColor(ctx, R.color.outline),
+                doneStrokeColor = ContextCompat.getColor(ctx, R.color.setup_done_stroke)
             )
         }
     }

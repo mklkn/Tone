@@ -18,18 +18,24 @@ import android.telephony.SmsManager
 import android.telephony.TelephonyManager
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.atomic.AtomicBoolean
 
 class TelephonyController(
     private val context: Context,
     private val dualSim: DualSimManager
 ) {
+    private val ussdInFlight = AtomicBoolean(false)
 
     @SuppressLint("MissingPermission")
     fun placeCall(number: String, simSlot: Int): Boolean {
         val telecom = context.getSystemService(Context.TELECOM_SERVICE) as TelecomManager
         val uri = Uri.fromParts("tel", number, null)
         val extras = Bundle()
+        val activeSubs = dualSim.getActiveSubscriptions()
         val handle = dualSim.getPhoneAccountHandleForSlot(simSlot)
+        if (activeSubs.isNotEmpty() && handle == null) {
+            return false
+        }
         if (handle != null) {
             extras.putParcelable(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, handle)
         }
@@ -43,7 +49,12 @@ class TelephonyController(
 
     fun sendSms(externalId: String, address: String, body: String, simSlot: Int, onStatus: (String, String?) -> Unit): Int {
         return try {
-            val subId = dualSim.getSubscriptionIdForSlot(simSlot)
+            val activeSubs = dualSim.getActiveSubscriptions()
+            val subId = activeSubs.firstOrNull { it.simSlotIndex == simSlot }?.subscriptionId
+            if (activeSubs.isNotEmpty() && subId == null) {
+                onStatus("failed", "SIM ${simSlot + 1} unavailable")
+                return 0
+            }
             @Suppress("DEPRECATION")
             val smsManager = (if (android.os.Build.VERSION.SDK_INT >= 31) {
                 context.getSystemService(SmsManager::class.java)?.let { base ->
@@ -61,7 +72,7 @@ class TelephonyController(
                     context,
                     "$externalId:$idx".hashCode(),
                     i,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                    PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE
                 )
             }
             if (parts.size > 1) {
@@ -86,10 +97,29 @@ class TelephonyController(
             onResult("error", "Empty USSD code")
             return
         }
+        val activeSubs = dualSim.getActiveSubscriptions()
+        val subId = activeSubs.firstOrNull { it.simSlotIndex == simSlot }?.subscriptionId
+        if (activeSubs.isNotEmpty() && subId == null) {
+            onResult("error", "SIM ${simSlot + 1} unavailable")
+            return
+        }
+        if (!ussdInFlight.compareAndSet(false, true)) {
+            onResult("error", "USSD busy")
+            return
+        }
         val tm = context.getSystemService(Context.TELEPHONY_SERVICE) as TelephonyManager
-        val subId = dualSim.getSubscriptionIdForSlot(simSlot)
         val subTm = if (subId != null) tm.createForSubscriptionId(subId) else tm
         val handler = Handler(Looper.getMainLooper())
+        val completed = AtomicBoolean(false)
+        lateinit var timeoutRunnable: Runnable
+        fun finish(status: String, response: String?) {
+            if (!completed.compareAndSet(false, true)) return
+            handler.removeCallbacks(timeoutRunnable)
+            ussdInFlight.set(false)
+            onResult(status, response)
+        }
+        timeoutRunnable = Runnable { finish("error", "USSD timeout") }
+        handler.postDelayed(timeoutRunnable, 35_000L)
         handler.post {
             try {
                 subTm.sendUssdRequest(
@@ -100,7 +130,7 @@ class TelephonyController(
                             request: String,
                             response: CharSequence
                         ) {
-                            onResult("ok", response.toString())
+                            finish("ok", response.toString())
                         }
 
                         override fun onReceiveUssdResponseFailed(
@@ -108,13 +138,13 @@ class TelephonyController(
                             request: String,
                             failureCode: Int
                         ) {
-                            onResult("error", "USSD failureCode=$failureCode")
+                            finish("error", "USSD failureCode=$failureCode")
                         }
                     },
                     handler
                 )
             } catch (e: Exception) {
-                onResult("error", "${e.javaClass.simpleName}: ${e.message}")
+                finish("error", "${e.javaClass.simpleName}: ${e.message}")
             }
         }
     }
@@ -122,6 +152,7 @@ class TelephonyController(
     @SuppressLint("MissingPermission")
     fun readRecentCalls(limit: Int = 200): JSONArray {
         val arr = JSONArray()
+        val subs = dualSim.getActiveSubscriptions()
         val projection = arrayOf(
             CallLog.Calls._ID,
             CallLog.Calls.NUMBER,
@@ -129,7 +160,8 @@ class TelephonyController(
             CallLog.Calls.DATE,
             CallLog.Calls.DURATION,
             CallLog.Calls.CACHED_NAME,
-            CallLog.Calls.PHONE_ACCOUNT_ID
+            CallLog.Calls.PHONE_ACCOUNT_ID,
+            CallLog.Calls.NUMBER_PRESENTATION
         )
         runCatching {
             context.contentResolver.query(
@@ -142,7 +174,8 @@ class TelephonyController(
                 var count = 0
                 while (c.moveToNext() && count < limit) {
                     val id = c.getLong(0)
-                    val number = c.getString(1) ?: ""
+                    val presentation = c.getInt(7)
+                    val number = if (presentation == CallLog.Calls.PRESENTATION_ALLOWED) (c.getString(1) ?: "") else ""
                     val type = c.getInt(2)
                     val date = c.getLong(3)
                     val duration = c.getInt(4)
@@ -154,7 +187,7 @@ class TelephonyController(
                         CallLog.Calls.REJECTED_TYPE -> "rejected"
                         else -> "ended"
                     }
-                    val slot = dualSim.resolveSlotFromAccountId(accountId)
+                    val slot = dualSim.resolveSlotFromAccountId(accountId, subs)
                     arr.put(JSONObject().apply {
                         put("call_id", "android:$id")
                         put("direction", direction)
@@ -175,6 +208,7 @@ class TelephonyController(
     @SuppressLint("MissingPermission")
     fun readRecentSms(limit: Int = 150): JSONArray {
         val arr = JSONArray()
+        val subs = dualSim.getActiveSubscriptions()
         val projection = arrayOf(
             Telephony.Sms._ID,
             Telephony.Sms.ADDRESS,
@@ -182,7 +216,8 @@ class TelephonyController(
             Telephony.Sms.DATE,
             Telephony.Sms.TYPE,
             Telephony.Sms.READ,
-            Telephony.Sms.SUBSCRIPTION_ID
+            Telephony.Sms.SUBSCRIPTION_ID,
+            Telephony.Sms.DATE_SENT
         )
         runCatching {
             context.contentResolver.query(
@@ -201,17 +236,19 @@ class TelephonyController(
                     val type = c.getInt(4)
                     val read = c.getInt(5) == 1
                     val subId = c.getInt(6)
+                    val dateSent = c.getLong(7)
                     val direction = if (type == Telephony.Sms.MESSAGE_TYPE_INBOX) "incoming" else "outgoing"
                     arr.put(JSONObject().apply {
                         put("external_id", "android:$id")
                         put("direction", direction)
-                        put("sim_slot", dualSim.getSlotForSubscriptionId(subId))
+                        put("sim_slot", dualSim.getSlotForSubscriptionId(subId, subs))
                         put("subscription_id", subId)
                         put("address", address)
                         put("body", body)
                         put("status", if (direction == "incoming") "received" else "sent")
                         put("is_read", read)
                         put("ts", date)
+                        if (dateSent > 0L) put("date_sent", dateSent)
                     })
                     count++
                 }
@@ -223,6 +260,7 @@ class TelephonyController(
     @SuppressLint("MissingPermission")
     fun readContacts(limit: Int = 500): JSONArray {
         val arr = JSONArray()
+        val deduped = LinkedHashMap<String, JSONObject>()
         val projection = arrayOf(
             ContactsContract.CommonDataKinds.Phone.CONTACT_ID,
             ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
@@ -237,23 +275,47 @@ class TelephonyController(
                 null,
                 "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} ASC"
             )?.use { c ->
-                var count = 0
-                while (c.moveToNext() && count < limit) {
+                while (c.moveToNext()) {
                     val cid = c.getString(0) ?: continue
                     val name = c.getString(1) ?: ""
                     val raw = c.getString(2) ?: continue
-                    val norm = c.getString(3) ?: raw.replace(Regex("[^+0-9]"), "")
-                    arr.put(JSONObject().apply {
+                    val normRaw = c.getString(3)?.takeIf { it.isNotBlank() } ?: raw
+                    val norm = normalizePhone(normRaw)
+                    if (norm.isEmpty()) continue
+                    val digitsOnly = norm.removePrefix("+")
+                    val phoneKey = if (digitsOnly.length >= 10) digitsOnly.takeLast(10) else norm
+                    val dedupeKey = "$cid:$phoneKey"
+                    val existing = deduped[dedupeKey]
+                    if (existing != null) {
+                        if (!existing.optString("phone_norm").startsWith("+") && norm.startsWith("+")) {
+                            deduped[dedupeKey] = JSONObject().apply {
+                                put("contact_id", cid)
+                                put("display_name", name)
+                                put("phone_display", raw)
+                                put("phone_norm", norm)
+                            }
+                        }
+                        continue
+                    }
+                    if (deduped.size >= limit) break
+                    deduped[dedupeKey] = JSONObject().apply {
                         put("contact_id", cid)
                         put("display_name", name)
                         put("phone_display", raw)
                         put("phone_norm", norm)
-                    })
-                    count++
+                    }
                 }
             }
         }
+        for (item in deduped.values) arr.put(item)
         return arr
+    }
+
+    private fun normalizePhone(raw: String): String {
+        val trimmed = raw.trim()
+        val hasLeadingPlus = trimmed.startsWith("+")
+        val digits = trimmed.filter { it.isDigit() }
+        return if (hasLeadingPlus && digits.isNotEmpty()) "+$digits" else digits
     }
 
     /** Looks up a contact's display name on the server by phone number. */
@@ -298,55 +360,53 @@ class TelephonyController(
                     "${ContactsContract.Data.CONTACT_ID} = ? AND ${ContactsContract.Data.MIMETYPE} = ?",
                     arrayOf(existingId, ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE)
                 )
-                if (updated == 0) {
-                    val rawId = cr.query(
-                        ContactsContract.RawContacts.CONTENT_URI,
-                        arrayOf(ContactsContract.RawContacts._ID),
-                        "${ContactsContract.RawContacts.CONTACT_ID} = ?",
-                        arrayOf(existingId),
-                        null
-                    )?.use { c -> if (c.moveToFirst()) c.getLong(0) else null }
-                    if (rawId != null) {
-                        val ops = arrayListOf(
-                            ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
-                                .withValue(ContactsContract.Data.RAW_CONTACT_ID, rawId)
-                                .withValue(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE)
-                                .withValue(ContactsContract.CommonDataKinds.StructuredName.DISPLAY_NAME, cleanName)
-                                .build()
-                        )
-                        cr.applyBatch(ContactsContract.AUTHORITY, ops)
-                    }
-                }
-                existingId
-            } else {
-                val ops = arrayListOf(
-                    ContentProviderOperation.newInsert(ContactsContract.RawContacts.CONTENT_URI)
-                        .withValue(ContactsContract.RawContacts.ACCOUNT_TYPE, null)
-                        .withValue(ContactsContract.RawContacts.ACCOUNT_NAME, null)
-                        .build(),
-                    ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
-                        .withValueBackReference(ContactsContract.Data.RAW_CONTACT_ID, 0)
-                        .withValue(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE)
-                        .withValue(ContactsContract.CommonDataKinds.StructuredName.DISPLAY_NAME, cleanName)
-                        .build(),
-                    ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
-                        .withValueBackReference(ContactsContract.Data.RAW_CONTACT_ID, 0)
-                        .withValue(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE)
-                        .withValue(ContactsContract.CommonDataKinds.Phone.NUMBER, cleanPhone)
-                        .withValue(ContactsContract.CommonDataKinds.Phone.TYPE, ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE)
-                        .build()
-                )
-                val res = cr.applyBatch(ContactsContract.AUTHORITY, ops)
-                val rawUri = res.firstOrNull()?.uri ?: return@runCatching null
-                val rawId = android.content.ContentUris.parseId(rawUri)
-                cr.query(
+                if (updated > 0) return@runCatching existingId
+                val rawId = cr.query(
                     ContactsContract.RawContacts.CONTENT_URI,
-                    arrayOf(ContactsContract.RawContacts.CONTACT_ID),
-                    "${ContactsContract.RawContacts._ID} = ?",
-                    arrayOf(rawId.toString()),
+                    arrayOf(ContactsContract.RawContacts._ID),
+                    "${ContactsContract.RawContacts.CONTACT_ID} = ? AND ${ContactsContract.RawContacts.DELETED} = 0",
+                    arrayOf(existingId),
                     null
-                )?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+                )?.use { c -> if (c.moveToFirst()) c.getLong(0) else null }
+                if (rawId != null) {
+                    val ops = arrayListOf(
+                        ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                            .withValue(ContactsContract.Data.RAW_CONTACT_ID, rawId)
+                            .withValue(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE)
+                            .withValue(ContactsContract.CommonDataKinds.StructuredName.DISPLAY_NAME, cleanName)
+                            .build()
+                    )
+                    cr.applyBatch(ContactsContract.AUTHORITY, ops)
+                    return@runCatching existingId
+                }
             }
+            val ops = arrayListOf(
+                ContentProviderOperation.newInsert(ContactsContract.RawContacts.CONTENT_URI)
+                    .withValue(ContactsContract.RawContacts.ACCOUNT_TYPE, null)
+                    .withValue(ContactsContract.RawContacts.ACCOUNT_NAME, null)
+                    .build(),
+                ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                    .withValueBackReference(ContactsContract.Data.RAW_CONTACT_ID, 0)
+                    .withValue(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE)
+                    .withValue(ContactsContract.CommonDataKinds.StructuredName.DISPLAY_NAME, cleanName)
+                    .build(),
+                ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                    .withValueBackReference(ContactsContract.Data.RAW_CONTACT_ID, 0)
+                    .withValue(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE)
+                    .withValue(ContactsContract.CommonDataKinds.Phone.NUMBER, cleanPhone)
+                    .withValue(ContactsContract.CommonDataKinds.Phone.TYPE, ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE)
+                    .build()
+            )
+            val res = cr.applyBatch(ContactsContract.AUTHORITY, ops)
+            val rawUri = res.firstOrNull()?.uri ?: return@runCatching null
+            val rawId = android.content.ContentUris.parseId(rawUri)
+            cr.query(
+                ContactsContract.RawContacts.CONTENT_URI,
+                arrayOf(ContactsContract.RawContacts.CONTACT_ID),
+                "${ContactsContract.RawContacts._ID} = ?",
+                arrayOf(rawId.toString()),
+                null
+            )?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
         }.getOrNull()
     }
 }

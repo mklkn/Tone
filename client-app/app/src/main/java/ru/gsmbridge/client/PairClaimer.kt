@@ -11,15 +11,29 @@ import ru.gsmbridge.shared.MqttE2eCodec
 import ru.gsmbridge.shared.PairQrShared
 import ru.gsmbridge.shared.ReplayGuard
 import ru.gsmbridge.shared.SharedHelpers
+import java.net.InetAddress
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 /** Exchanges a one-time 5-minute QR pairKey for the server's permanent key (off main thread). */
 object PairClaimer {
     private const val CLAIM_TIMEOUT_SEC = 18L
-    private val p2pHttp = OkHttpClient.Builder().connectTimeout(12, TimeUnit.SECONDS).build()
+    private const val MAX_MQTT_ATTEMPTS = 3
+    private val p2pHttp = OkHttpClient.Builder()
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
+    private val relayHttp = OkHttpClient.Builder()
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
 
     fun claim(payload: PairQrShared.PairPayload): Result<PairQr.PairGrant> = when (payload.mode) {
         "mqtt" -> claimOverMqtt(payload)
@@ -29,7 +43,16 @@ object PairClaimer {
     }
 
     private fun claimOverP2p(payload: PairQrShared.PairPayload): Result<PairQr.PairGrant> = runCatching {
-        val url = ClientLogic.buildWsUrl("p2p", payload.addr)
+        val (rawHost, port) = SharedHelpers.normalizeP2pHostPort(payload.addr)
+            ?: error("Invalid P2P server address")
+        val host = rawHost.trim('[', ']')
+        val resolvedIp = runCatching { InetAddress.getByName(host).hostAddress }.getOrNull()
+            ?: error("Could not resolve Tone Server address")
+        if (!SharedHelpers.isTailscaleOrLoopback(resolvedIp)) {
+            error("Direct P2P pairing is allowed only over Tailscale (100.64.0.0/10)")
+        }
+        val pinnedHost = if (':' in resolvedIp) "[$resolvedIp]" else resolvedIp
+        val url = "ws://$pinnedHost:$port/"
         val req = Request.Builder()
             .url(url)
             .header("Authorization", "Bearer ${payload.pairKey}")
@@ -40,7 +63,7 @@ object PairClaimer {
             override fun onMessage(webSocket: WebSocket, text: String) {
                 val env = runCatching { JSONObject(text) }.getOrNull() ?: return
                 if (env.optString("type") == "pair.grant") {
-                    result.set(PairQr.parseGrant(env.optJSONObject("payload") ?: JSONObject(), "p2p", payload.addr))
+                    result.compareAndSet(null, PairQr.parseGrant(env.optJSONObject("payload") ?: JSONObject(), "p2p", payload.addr))
                     done.countDown()
                     webSocket.close(1000, "done")
                 }
@@ -48,29 +71,23 @@ object PairClaimer {
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
                 webSocket.close(code, reason)
-                if (result.get() == null) {
-                    val msg = if (code == 1000 && reason == "pair_closed") {
-                        "Tone Server closed pairing — check connection and refresh QR"
-                    } else {
-                        "QR already used or expired (code $code)"
-                    }
-                    result.set(Result.failure(IllegalStateException(msg)))
-                    done.countDown()
+                val msg = if (code == 1000 && reason == "pair_closed") {
+                    "Tone Server closed pairing — check connection and refresh QR"
+                } else {
+                    "QR already used or expired (code $code)"
                 }
+                result.compareAndSet(null, Result.failure(IllegalStateException(msg)))
+                done.countDown()
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                if (result.get() == null) {
-                    result.set(Result.failure(IllegalStateException("QR already used or expired (code $code)")))
-                    done.countDown()
-                }
+                result.compareAndSet(null, Result.failure(IllegalStateException("QR already used or expired (code $code)")))
+                done.countDown()
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                if (result.get() == null) {
-                    result.set(Result.failure(IllegalStateException("Could not reach Tone Server: ${t.message}")))
-                    done.countDown()
-                }
+                result.compareAndSet(null, Result.failure(IllegalStateException("Could not reach Tone Server: ${t.message}")))
+                done.countDown()
             }
         })
         try {
@@ -86,8 +103,10 @@ object PairClaimer {
     private fun claimOverMqtt(payload: PairQrShared.PairPayload): Result<PairQr.PairGrant> = runCatching {
         val done = CountDownLatch(1)
         val result = AtomicReference<Result<PairQr.PairGrant>?>()
-        val retriedBackup = AtomicBoolean(false)
         val closed = AtomicBoolean(false)
+        val failedAttempts = AtomicInteger(0)
+        val scheduler = Executors.newSingleThreadScheduledExecutor()
+        val claimTaskRef = AtomicReference<ScheduledFuture<*>?>(null)
         var tempClient: MqttE2eClient? = null
         tempClient = MqttE2eClient(
             role = "client",
@@ -95,21 +114,43 @@ object PairClaimer {
             customBrokerUrl = payload.mqttBroker,
             onMessage = { type, body ->
                 if (type == "pair.grant") {
-                    result.set(PairQr.parseGrant(body, "mqtt", ""))
+                    result.compareAndSet(null, PairQr.parseGrant(body, "mqtt", ""))
                     done.countDown()
                 }
             },
-            onStateChange = { ok, _ ->
+            onStateChange = { ok, detail ->
+                if (closed.get() || result.get() != null) return@MqttE2eClient
                 if (ok) {
                     tempClient?.send("pair.claim", JSONObject())
-                } else if (result.get() == null && !closed.get() && payload.mqttBroker.isBlank() && retriedBackup.compareAndSet(false, true)) {
-                    Thread {
-                        runCatching { Thread.sleep(400) }
-                        if (!closed.get() && result.get() == null) tempClient?.connect()
-                    }.start()
+                    claimTaskRef.getAndSet(null)?.cancel(false)
+                    runCatching {
+                        val task = scheduler.scheduleWithFixedDelay({
+                            if (!closed.get() && result.get() == null && tempClient?.isConnected == true) {
+                                tempClient?.send("pair.claim", JSONObject())
+                            }
+                        }, 2L, 2L, TimeUnit.SECONDS)
+                        claimTaskRef.set(task)
+                    }
+                } else {
+                    claimTaskRef.getAndSet(null)?.cancel(false)
+                    val fatal = detail.contains("invalid broker URL", ignoreCase = true)
+                    if (fatal || failedAttempts.incrementAndGet() >= MAX_MQTT_ATTEMPTS) {
+                        result.compareAndSet(
+                            null,
+                            Result.failure(IllegalStateException("Could not reach MQTT broker: $detail"))
+                        )
+                        done.countDown()
+                    } else {
+                        runCatching {
+                            scheduler.schedule({
+                                if (!closed.get() && result.get() == null) tempClient?.connect()
+                            }, 400L, TimeUnit.MILLISECONDS)
+                        }
+                    }
                 }
             },
-            onLog = {}
+            onLog = {},
+            rotateOnFirstOpenFailure = true
         )
         try {
             tempClient.connect()
@@ -119,6 +160,8 @@ object PairClaimer {
             result.get()?.getOrThrow() ?: error("Empty key-exchange response")
         } finally {
             closed.set(true)
+            claimTaskRef.getAndSet(null)?.cancel(false)
+            scheduler.shutdownNow()
             tempClient.disconnect()
         }
     }
@@ -134,7 +177,7 @@ object PairClaimer {
         val url = SharedHelpers.buildRelayWsUrl(payload.addr, "$pathPrefix?room=$room&role=client")
         val done = CountDownLatch(1)
         val result = AtomicReference<Result<PairQr.PairGrant>?>()
-        val socket = p2pHttp.newWebSocket(Request.Builder().url(url).build(), object : WebSocketListener() {
+        val socket = relayHttp.newWebSocket(Request.Builder().url(url).build(), object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 val sealed = MqttE2eCodec.sealEnvelope(key, "c2s", "pair.claim", JSONObject())
                 webSocket.send(String(sealed, Charsets.UTF_8))
@@ -145,7 +188,7 @@ object PairClaimer {
                     key, "s2c", replay, text.toByteArray(Charsets.UTF_8)
                 ) ?: return
                 if (type == "pair.grant") {
-                    result.set(PairQr.parseGrant(body, payload.mode, payload.addr))
+                    result.compareAndSet(null, PairQr.parseGrant(body, payload.mode, payload.addr))
                     done.countDown()
                     webSocket.close(1000, "done")
                 }
@@ -153,32 +196,26 @@ object PairClaimer {
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
                 webSocket.close(code, reason)
-                if (result.get() == null) {
-                    val msg = if (code == 1000 && reason == "pair_closed") {
-                        "Tone Server closed pairing — check connection and refresh QR"
-                    } else {
-                        "QR already used or expired (code $code)"
-                    }
-                    result.set(Result.failure(IllegalStateException(msg)))
-                    done.countDown()
+                val msg = if (code == 1000 && reason == "pair_closed") {
+                    "Tone Server closed pairing — check connection and refresh QR"
+                } else {
+                    "QR already used or expired (code $code)"
                 }
+                result.compareAndSet(null, Result.failure(IllegalStateException(msg)))
+                done.countDown()
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                if (result.get() == null) {
-                    result.set(Result.failure(IllegalStateException("QR already used or expired (code $code)")))
-                    done.countDown()
-                }
+                result.compareAndSet(null, Result.failure(IllegalStateException("QR already used or expired (code $code)")))
+                done.countDown()
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                if (result.get() == null) {
-                    val code = response?.code
-                    val msg = if (code == 410) "QR already used, expired, or Tone Server did not open pairing"
-                    else "Could not reach $label: ${t.message}"
-                    result.set(Result.failure(IllegalStateException(msg)))
-                    done.countDown()
-                }
+                val code = response?.code
+                val msg = if (code == 410) "QR already used, expired, or Tone Server did not open pairing"
+                else "Could not reach $label: ${t.message}"
+                result.compareAndSet(null, Result.failure(IllegalStateException(msg)))
+                done.countDown()
             }
         })
         try {

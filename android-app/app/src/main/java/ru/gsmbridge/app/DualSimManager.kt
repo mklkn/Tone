@@ -24,12 +24,13 @@ class DualSimManager(private val context: Context) {
         return getActiveSubscriptions().firstOrNull { it.simSlotIndex == slot }?.subscriptionId
     }
 
-    fun getSlotForSubscriptionId(subId: Int): Int {
-        val subs = getActiveSubscriptions()
-        return subs.firstOrNull { it.subscriptionId == subId }?.simSlotIndex
+    fun getSlotForSubscriptionId(subId: Int): Int =
+        getSlotForSubscriptionId(subId, getActiveSubscriptions())
+
+    fun getSlotForSubscriptionId(subId: Int, subs: List<SubscriptionInfo>): Int =
+        subs.firstOrNull { it.subscriptionId == subId }?.simSlotIndex
             ?: subs.minOfOrNull { it.simSlotIndex }
             ?: 0
-    }
 
     fun getCarrierNameForSlot(slot: Int): String? {
         return getActiveSubscriptions().firstOrNull { it.simSlotIndex == slot }?.carrierName?.toString()
@@ -49,10 +50,16 @@ class DualSimManager(private val context: Context) {
     fun getPhoneAccountHandleForSlot(slot: Int): PhoneAccountHandle? {
         val telecom = context.getSystemService(Context.TELECOM_SERVICE) as TelecomManager
         val subs = getActiveSubscriptions().sortedBy { it.simSlotIndex }
-        if (subs.none { it.simSlotIndex == slot }) return null
+        val targetSub = subs.firstOrNull { it.simSlotIndex == slot } ?: return null
+        val subId = targetSub.subscriptionId
         val triples = subs.map { Triple(it.simSlotIndex, it.subscriptionId, it.iccId ?: "") }
         val allHandles = runCatching { telecom.callCapablePhoneAccounts }.getOrDefault(emptyList())
         val simHandles = allHandles.filter { it.componentName?.packageName == "com.android.phone" }.ifEmpty { allHandles }
+        if (Build.VERSION.SDK_INT >= 30) {
+            (context.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager)?.let { tm ->
+                simHandles.firstOrNull { h -> runCatching { tm.getSubscriptionId(h) }.getOrNull() == subId }?.let { return it }
+            }
+        }
         simHandles.firstOrNull { h -> resolveSubMatch(h.id ?: "", triples) == slot }?.let { return it }
         return if (simHandles.size == subs.size) {
             simHandles.getOrNull(subs.indexOfFirst { it.simSlotIndex == slot })
@@ -61,14 +68,24 @@ class DualSimManager(private val context: Context) {
 
     @SuppressLint("MissingPermission")
     fun resolveSlotFromHandle(handle: PhoneAccountHandle?): Int {
+        if (handle != null && Build.VERSION.SDK_INT >= 30) {
+            val subId = (context.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager)?.let { tm ->
+                runCatching { tm.getSubscriptionId(handle) }.getOrNull()
+            }
+            if (subId != null && subId != SubscriptionManager.INVALID_SUBSCRIPTION_ID) {
+                val subs = getActiveSubscriptions()
+                subs.firstOrNull { it.subscriptionId == subId }?.let { return it.simSlotIndex }
+            }
+        }
         return resolveSlotFromAccountId(handle?.id ?: "")
     }
 
     /** Resolves SIM slot from either subscriptionId or iccId (MIUI CallLog often stores iccId). */
-    fun resolveSlotFromAccountId(accountId: String): Int {
-        val subs = getActiveSubscriptions().map { Triple(it.simSlotIndex, it.subscriptionId, it.iccId ?: "") }
-        return matchSlotIndex(accountId, subs)
-    }
+    fun resolveSlotFromAccountId(accountId: String): Int =
+        resolveSlotFromAccountId(accountId, getActiveSubscriptions())
+
+    fun resolveSlotFromAccountId(accountId: String, subs: List<SubscriptionInfo>): Int =
+        matchSlotIndex(accountId, subs.map { Triple(it.simSlotIndex, it.subscriptionId, it.iccId ?: "") })
 
     companion object {
         /** Returns matching simSlotIndex or null when accountId does not uniquely match a subscription. */
@@ -78,7 +95,8 @@ class DualSimManager(private val context: Context) {
             for ((slot, subId, rawIcc) in subs) {
                 val subIdStr = subId.toString()
                 val icc = rawIcc.lowercase().trimEnd('f')
-                if (accountId == subIdStr || accountId.contains("sub=$subIdStr") || (icc.length >= 6 && lower.contains(icc))) {
+                val subMatch = Regex("""(?:^|\D)sub=${Regex.escape(subIdStr)}(?:\D|$)""").containsMatchIn(accountId)
+                if (accountId == subIdStr || subMatch || (icc.length >= 6 && lower.contains(icc))) {
                     return slot
                 }
             }

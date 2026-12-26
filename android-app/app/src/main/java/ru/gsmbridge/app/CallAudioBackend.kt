@@ -2,6 +2,8 @@ package ru.gsmbridge.app
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
 import android.media.AudioFormat
@@ -9,6 +11,8 @@ import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
+import android.os.BatteryManager
+import ru.gsmbridge.shared.SharedHelpers
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.util.concurrent.TimeUnit
@@ -125,8 +129,6 @@ object CallAudioSelfTest {
     @SuppressLint("MissingPermission")
     fun runSilentRxCheck(context: Context, log: (String) -> Unit) {
         val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        val cfg = BridgeConfig(context)
-        val restoreVal = if (BridgeInCallService.currentCall != null && cfg.hwDlMuteEnabled && cfg.routingMode != "phone_and_pc") 1 else 0
 
         fun measureDownlinkDb(): Double? {
             val sr = 16000
@@ -186,6 +188,8 @@ object CallAudioSelfTest {
             }
             log(hint)
         } finally {
+            val cfg = BridgeConfig(context)
+            val restoreVal = if (BridgeInCallService.currentCall != null && cfg.hwDlMuteEnabled && cfg.routingMode != "phone_and_pc") 1 else 0
             runCatching { am.setParameters("Set_SpeechCall_DL_Mute=$restoreVal") }
         }
     }
@@ -214,18 +218,81 @@ object CallAudioSelfTest {
     }
 }
 
+enum class ChargeControlMode { DISCHARGE, IDLE }
+
 object RootHelper {
+
+    private const val MAX_EXEC_OUTPUT_CHARS = 256 * 1024
+
+    @Volatile
+    private var observedChargingSign: Int = 0
+
+    private data class ChargeTarget(
+        val key: String,
+        val path: String?,
+        val enableValue: String,
+        val disableValue: String
+    )
+
+    private val dischargeTargets = listOf(
+        ChargeTarget("/proc/mtk_battery_cmd/en_power_path", "/proc/mtk_battery_cmd/en_power_path", "1", "0"),
+        ChargeTarget("/proc/mtk_battery_cmd/current_cmd#discharge", "/proc/mtk_battery_cmd/current_cmd", "0 0", "1 1"),
+        ChargeTarget("/sys/class/power_supply/battery/input_suspend", "/sys/class/power_supply/battery/input_suspend", "0", "1"),
+        ChargeTarget("/sys/class/power_supply/usb/input_suspend", "/sys/class/power_supply/usb/input_suspend", "0", "1"),
+        ChargeTarget("/sys/class/power_supply/mtk-master-charger/input_suspend", "/sys/class/power_supply/mtk-master-charger/input_suspend", "0", "1"),
+        ChargeTarget("/sys/class/power_supply/main/input_suspend", "/sys/class/power_supply/main/input_suspend", "0", "1"),
+        ChargeTarget("/sys/class/power_supply/battery/batt_slate_mode", "/sys/class/power_supply/battery/batt_slate_mode", "0", "1"),
+        ChargeTarget("acc#discharge", path = null, enableValue = "-e", disableValue = "-d")
+    )
+
+    private val idleTargets = listOf(
+        ChargeTarget("acc", path = null, enableValue = "-e", disableValue = "-d"),
+        ChargeTarget("/sys/devices/platform/charger/bypass_charger", "/sys/devices/platform/charger/bypass_charger", "0", "1"),
+        ChargeTarget("/sys/class/power_supply/mtk-master-charger/charging_enabled", "/sys/class/power_supply/mtk-master-charger/charging_enabled", "1", "0"),
+        ChargeTarget("/proc/mtk_battery_cmd/current_cmd", "/proc/mtk_battery_cmd/current_cmd", "0 0", "0 1"),
+        ChargeTarget("/sys/class/power_supply/battery/input_suspend", "/sys/class/power_supply/battery/input_suspend", "0", "1"),
+        ChargeTarget("/sys/class/power_supply/battery/charging_enabled", "/sys/class/power_supply/battery/charging_enabled", "1", "0"),
+        ChargeTarget("/sys/class/power_supply/battery/battery_charging_enabled", "/sys/class/power_supply/battery/battery_charging_enabled", "1", "0"),
+        ChargeTarget("/sys/class/power_supply/battery/mmi_charging_enable", "/sys/class/power_supply/battery/mmi_charging_enable", "1", "0"),
+        ChargeTarget("/sys/devices/platform/battery/ChargerEnable", "/sys/devices/platform/battery/ChargerEnable", "1", "0")
+    )
+
+    private fun buildTargetStep(target: ChargeTarget, enabled: Boolean): String {
+        val path = target.path
+        if (path != null) {
+            val value = if (enabled) target.enableValue else target.disableValue
+            return "if [ -e '$path' ] && echo '$value' > '$path' 2>/dev/null; then echo 'OK:${target.key}'; exit 0; fi"
+        }
+        val findAcc = "ACC=\$(command -v acc || ([ -x /sbin/acc ] && echo /sbin/acc) || ([ -x /dev/.vr25/acc/acca ] && echo /dev/.vr25/acc/acca))"
+        return if (target.key == "acc#discharge" && !enabled) {
+            "$findAcc; if [ -n \"\$ACC\" ]; then \"\$ACC\" -s prioritize_batt_idle_mode=false >/dev/null 2>&1; if \"\$ACC\" -d >/dev/null 2>&1; then echo 'OK:${target.key}'; exit 0; fi; fi"
+        } else {
+            val flag = if (enabled) target.enableValue else target.disableValue
+            "$findAcc; if [ -n \"\$ACC\" ] && \"\$ACC\" $flag >/dev/null 2>&1; then echo 'OK:${target.key}'; exit 0; fi"
+        }
+    }
 
     fun exec(cmd: String, timeoutSec: Long = 20): Pair<Int, String> {
         return try {
             val proc = ProcessBuilder("su", "-c", cmd).redirectErrorStream(true).start()
+            runCatching { proc.outputStream.close() }
             val sb = StringBuilder()
+            val sbLock = Any()
             val reader = Thread {
                 runCatching {
                     BufferedReader(InputStreamReader(proc.inputStream)).use { br ->
                         var line = br.readLine()
                         while (line != null) {
-                            sb.append(line).append('\n')
+                            synchronized(sbLock) {
+                                val remaining = MAX_EXEC_OUTPUT_CHARS - sb.length
+                                if (remaining > 0) {
+                                    if (line.length + 1 <= remaining) {
+                                        sb.append(line).append('\n')
+                                    } else {
+                                        sb.append(line, 0, remaining)
+                                    }
+                                }
+                            }
                             line = br.readLine()
                         }
                     }
@@ -235,11 +302,18 @@ object RootHelper {
             val ok = proc.waitFor(timeoutSec, TimeUnit.SECONDS)
             if (!ok) {
                 proc.destroyForcibly()
+                runCatching { proc.inputStream.close() }
                 reader.join(1000)
-                return -1 to (sb.toString() + "\n[TIMEOUT]")
+                val out = synchronized(sbLock) { sb.toString() }
+                return -1 to (out + "\n[TIMEOUT]")
             }
             reader.join(2000)
-            proc.exitValue() to sb.toString().trimEnd()
+            if (reader.isAlive) {
+                runCatching { proc.inputStream.close() }
+                reader.join(500)
+            }
+            val out = synchronized(sbLock) { sb.toString().trimEnd() }
+            proc.exitValue() to out
         } catch (e: Exception) {
             -1 to "EXCEPTION: ${e.message}"
         }
@@ -248,37 +322,32 @@ object RootHelper {
     internal fun buildChargeControlScript(
         enabled: Boolean,
         skipTargets: Set<String> = emptySet(),
-        preferredTarget: String? = null
+        preferredTarget: String? = null,
+        mode: ChargeControlMode = ChargeControlMode.IDLE
     ): String {
-        val accFlag = if (enabled) "-e" else "-d"
-        val sysfsCandidates = listOf(
-            "/sys/devices/platform/charger/bypass_charger" to (if (enabled) "0" else "1"),
-            "/sys/class/power_supply/mtk-master-charger/charging_enabled" to (if (enabled) "1" else "0"),
-            "/proc/mtk_battery_cmd/current_cmd" to (if (enabled) "0 0" else "0 1"),
-            "/sys/class/power_supply/battery/input_suspend" to (if (enabled) "0" else "1"),
-            "/sys/class/power_supply/battery/charging_enabled" to (if (enabled) "1" else "0"),
-            "/sys/class/power_supply/battery/battery_charging_enabled" to (if (enabled) "1" else "0"),
-            "/sys/class/power_supply/battery/mmi_charging_enable" to (if (enabled) "1" else "0"),
-            "/sys/devices/platform/battery/ChargerEnable" to (if (enabled) "1" else "0")
-        )
-        val steps = mutableListOf<String>()
-        val accStep = "ACC=\$(command -v acc || ([ -x /sbin/acc ] && echo /sbin/acc) || ([ -x /dev/.vr25/acc/acca ] && echo /dev/.vr25/acc/acca)); " +
-            "if [ -n \"\$ACC\" ] && \"\$ACC\" $accFlag >/dev/null 2>&1; then echo 'OK:acc'; exit 0; fi"
-        fun sysfsStep(path: String, value: String): String =
-            "if [ -e '$path' ] && echo '$value' > '$path' 2>/dev/null; then echo 'OK:$path'; exit 0; fi"
-
-        val orderedSysfs = if (preferredTarget != null && preferredTarget != "acc") {
-            sysfsCandidates.filter { it.first == preferredTarget } + sysfsCandidates.filter { it.first != preferredTarget }
+        val baseTargets = when (mode) {
+            ChargeControlMode.DISCHARGE -> dischargeTargets
+            ChargeControlMode.IDLE -> idleTargets
+        }
+        val otherTargets = when (mode) {
+            ChargeControlMode.DISCHARGE -> idleTargets
+            ChargeControlMode.IDLE -> dischargeTargets
+        }
+        val ordered = if (preferredTarget != null) {
+            val preferred = baseTargets.firstOrNull { it.key == preferredTarget }
+                ?: if (enabled) otherTargets.firstOrNull { it.key == preferredTarget } else null
+            if (preferred != null) {
+                listOf(preferred) + baseTargets.filter { it.key != preferred.key }
+            } else {
+                baseTargets
+            }
         } else {
-            sysfsCandidates
+            baseTargets
         }
-        val tryAccFirst = preferredTarget == null || preferredTarget == "acc"
-        if (tryAccFirst && "acc" !in skipTargets) steps.add(accStep)
-        for ((path, value) in orderedSysfs) {
-            if (path !in skipTargets) steps.add(sysfsStep(path, value))
-        }
-        if (!tryAccFirst && "acc" !in skipTargets) steps.add(accStep)
-        steps.add("echo 'FAIL'; exit 1")
+        val steps = ordered
+            .filter { it.key !in skipTargets }
+            .map { buildTargetStep(it, enabled) } +
+            "echo 'FAIL'; exit 1"
         return steps.joinToString("; ")
     }
 
@@ -286,14 +355,59 @@ object RootHelper {
     fun setChargingEnabled(
         enabled: Boolean,
         skipTargets: Set<String> = emptySet(),
-        preferredTarget: String? = null
+        preferredTarget: String? = null,
+        mode: ChargeControlMode = ChargeControlMode.IDLE
     ): Pair<Boolean, String> {
-        val script = buildChargeControlScript(enabled, skipTargets, preferredTarget)
+        val script = buildChargeControlScript(enabled, skipTargets, preferredTarget, mode)
         val (code, out) = exec(script, 10)
         val okLine = out.lineSequence().map { it.trim() }.firstOrNull { it.startsWith("OK:") }
         if (code == 0 && okLine != null) {
             return true to okLine.removePrefix("OK:")
         }
         return false to "supported charge control node not found"
+    }
+
+    fun chargingCurrentSign(): Int = when {
+        observedChargingSign != 0 -> observedChargingSign
+        SharedHelpers.isMediaTekHal() -> -1
+        else -> 1
+    }
+
+    internal fun isCurrentDischarging(status: Int, currentNowUa: Int, chargingCurrentSign: Int): Boolean {
+        if (status == BatteryManager.BATTERY_STATUS_DISCHARGING) return true
+        if (status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL) return false
+        if (currentNowUa == Int.MIN_VALUE) return false
+        return if (chargingCurrentSign < 0) currentNowUa > 50_000 else currentNowUa < -50_000
+    }
+
+    private fun observeChargingSign(status: Int, currentNowUa: Int) {
+        if (status == BatteryManager.BATTERY_STATUS_CHARGING &&
+            currentNowUa != Int.MIN_VALUE &&
+            abs(currentNowUa) >= 100_000
+        ) {
+            observedChargingSign = if (currentNowUa < 0) -1 else 1
+        }
+    }
+
+    fun readBatteryCurrentMa(context: Context): Int? {
+        val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager ?: return null
+        val raw = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW)
+        val intent = runCatching {
+            context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        }.getOrNull()
+        val status = intent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+        observeChargingSign(status, raw)
+        return if (raw != Int.MIN_VALUE && raw != 0) raw / 1000 else null
+    }
+
+    fun isDischargingNow(context: Context): Boolean {
+        val intent = runCatching {
+            context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        }.getOrNull()
+        val status = intent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+        val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+        val currentNow = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW) ?: Int.MIN_VALUE
+        observeChargingSign(status, currentNow)
+        return isCurrentDischarging(status, currentNow, chargingCurrentSign())
     }
 }

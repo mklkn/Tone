@@ -19,11 +19,12 @@
 
 ### Потоки данных по режимам подключения
 
-- **Tailscale P2P:** трафик передаётся напрямую между вашими собственными устройствами по зашифрованной приватной P2P-сети WireGuard (Tailscale). Промежуточные релеи Tone не используются.
+- **Tailscale P2P:** трафик передаётся напрямую между вашими собственными устройствами по зашифрованной приватной P2P-сети WireGuard (Tailscale). Промежуточные релеи Tone и публичные STUN-серверы не используются.
 - **Cloudflare Workers / Свой VPS Relay:** все полезные данные (SMS, OTP, контакты, история вызовов, сигналинг SDP) шифруются сквозным шифрованием **AES-256-GCM** на ваших устройствах. Релей видит только сетевые метаданные подключения (IP-адреса, время, объём пакетов) и никогда не получает открытый текст SMS, OTP или SDP.
 - **Публичные MQTT-брокеры (EMQX / HiveMQ):** полезные данные также шифруются сквозным шифрованием **AES-256-GCM**, однако сторонние публичные тестовые брокеры видят IP-адреса, время подключений и метаданные пакетов и подчиняются собственным условиям использования (ToS). Для полной приватности метаданных используйте собственный MQTT-брокер, свой VPS или Cloudflare Workers.
+- **WebRTC STUN/TURN:** в режимах релея и MQTT для определения внешнего NAT-адреса при звонках могут использоваться публичные STUN-серверы (`stun.l.google.com:19302`, `stun1.l.google.com:19302`, `stun.cloudflare.com:3478`), которые видят только ваш IP-адрес и порт, но не содержимое звонка. В режиме Tailscale P2P публичные STUN-серверы не задействуются.
 
-> При использовании функции проверки обновлений **Tone Client** обращается напрямую к публичному API GitHub (`api.github.com`) для получения списка релизов репозитория.
+> Автопроверка обновлений в **Tone Client** включена по умолчанию (при запуске и раз в 12 часов) и обращается напрямую к `api.github.com` / `github.com` для проверки новых релизов репозитория. Её можно отключить в *Настройки → Обновления → Автообновление с GitHub*.
 
 ---
 
@@ -42,8 +43,9 @@ Because the developer neither collects nor processes user personal data, Tone is
 
 ### Data Flows by Connection Mode
 
-- **Tailscale P2P:** traffic travels directly between your own devices over an encrypted private WireGuard (Tailscale) peer-to-peer link. No Tone relay server is involved.
+- **Tailscale P2P:** traffic travels directly between your own devices over an encrypted private WireGuard (Tailscale) peer-to-peer link. No Tone relay or public STUN server is involved.
 - **Cloudflare Workers / Self-Hosted VPS Relay:** all application payloads (SMS, OTPs, contacts, call logs, WebRTC SDP signaling) are end-to-end encrypted with **AES-256-GCM** on your devices. The relay only sees transport/connection metadata (IP addresses, timestamps, packet sizes) and never sees plaintext SMS, OTPs, or SDP.
 - **Public MQTT Brokers (EMQX / HiveMQ):** payloads are likewise end-to-end encrypted with **AES-256-GCM**, but public third-party test brokers still observe IP addresses, connection timing, and packet metadata and are governed by their own Terms of Service. Use your own MQTT broker, VPS, or Cloudflare Workers for full metadata privacy.
+- **WebRTC STUN/TURN:** in relay and MQTT modes, voice calls may query public STUN servers (`stun.l.google.com:19302`, `stun1.l.google.com:19302`, `stun.cloudflare.com:3478`) solely for NAT discovery (they see only IP/port metadata, never call media). Public STUN servers are omitted in Tailscale P2P mode.
 
-> When the built-in update checker is used, **Tone Client** queries the public GitHub Releases API (`api.github.com`) directly to check for new versions.
+> Built-in update checking in **Tone Client** is enabled by default (on launch and every 12 hours) and queries `api.github.com` / `github.com` directly for new repository releases. You can disable it anytime under *Settings → Updates → Auto-update from GitHub*.

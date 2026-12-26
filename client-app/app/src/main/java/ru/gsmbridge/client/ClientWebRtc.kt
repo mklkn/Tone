@@ -1,6 +1,11 @@
 package ru.gsmbridge.client
 
+import android.Manifest
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
@@ -10,6 +15,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import androidx.core.content.ContextCompat
 import org.json.JSONObject
 import org.webrtc.AudioSource
 import org.webrtc.AudioTrack
@@ -37,23 +43,30 @@ class ClientWebRtc(
     private val sendSignal: (type: String, payload: JSONObject) -> Unit,
     private val onStats: (String) -> Unit,
     private val onLog: (String) -> Unit,
-    private val onRouteChanged: (AudioRoute) -> Unit = {}
+    private val onRouteChanged: (AudioRoute) -> Unit = {},
+    private val onIceConnected: (callId: String) -> Unit = {},
+    private val onIceFailed: (callId: String) -> Unit = {}
 ) {
     private val rtcLock = Any()
+    private val iceLock = Any()
     private var factory: PeerConnectionFactory? = null
     private var adm: JavaAudioDeviceModule? = null
     @Volatile private var pc: PeerConnection? = null
+    @Volatile private var activeCallId: String? = null
     private var audioSource: AudioSource? = null
     private var localTrack: AudioTrack? = null
     @Volatile private var isMuted = false
+    @Volatile private var iceReadyNotifiedForCallId: String? = null
+    @Volatile private var iceFailedNotifiedForCallId: String? = null
     private val handler = Handler(Looper.getMainLooper())
     private var statsRunnable: Runnable? = null
-    private val iceLock = Any()
     private val pendingIce = mutableListOf<IceCandidate>()
     @Volatile private var remoteDescSet = false
     private var focusRequest: AudioFocusRequest? = null
     private var proximityLock: PowerManager.WakeLock? = null
     private var deviceCallback: AudioDeviceCallback? = null
+    private var commDeviceListener: AudioManager.OnCommunicationDeviceChangedListener? = null
+    private var scoReceiver: BroadcastReceiver? = null
     @Volatile var currentRoute: AudioRoute = AudioRoute.EARPIECE
         private set
     @Volatile var currentDeviceName: String? = null
@@ -81,36 +94,55 @@ class ClientWebRtc(
             .createPeerConnectionFactory()
     }
 
-    fun startOffer(callId: String, iceServers: List<PeerConnection.IceServer>) {
+    fun startOffer(
+        callId: String,
+        iceServers: List<PeerConnection.IceServer>,
+        extraOfferFields: JSONObject? = null
+    ) {
         closeInternal(resetMute = false)
         val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        requestAudioFocus(am)
-        am.mode = AudioManager.MODE_IN_COMMUNICATION
-        registerAudioDeviceWatcher(am)
-        // Auto-pick connected Bluetooth/BLE/USB/wired headset if present, else earpiece.
-        val initial = if (findHeadsetDevice(am) != null) AudioRoute.HEADSET else AudioRoute.EARPIECE
-        applyAudioRoute(initial)
+        var initialRouteToNotify: AudioRoute? = null
 
-        val ice = iceServers.ifEmpty {
-            listOf(PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer())
-        }
-        val cfg = PeerConnection.RTCConfiguration(ice).apply {
+        val cfg = PeerConnection.RTCConfiguration(iceServers).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
             continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
         }
+
         val started = synchronized(rtcLock) {
+            activeCallId = callId
+            iceReadyNotifiedForCallId = null
+            iceFailedNotifiedForCallId = null
+            requestAudioFocus(am)
+            runCatching { am.mode = AudioManager.MODE_IN_COMMUNICATION }
+            registerAudioDeviceWatcherLocked(am)
+            // Auto-pick connected Bluetooth/BLE/USB/wired headset if present, else earpiece.
+            val initial = if (findHeadsetDevice(am) != null) AudioRoute.HEADSET else AudioRoute.EARPIECE
+            initialRouteToNotify = applyAudioRouteLocked(initial)
+
             ensureFactory()
             val f = factory ?: return@synchronized false
             val conn = f.createPeerConnection(cfg, object : PeerConnection.Observer {
                 override fun onSignalingChange(s: PeerConnection.SignalingState?) {}
                 override fun onIceConnectionChange(s: PeerConnection.IceConnectionState?) {
+                    if (activeCallId != callId) return
                     onLog("ICE: $s")
                     onStats("ICE: $s | ${currentRoute.label}")
+                    if ((s == PeerConnection.IceConnectionState.CONNECTED || s == PeerConnection.IceConnectionState.COMPLETED) &&
+                        iceReadyNotifiedForCallId != callId
+                    ) {
+                        iceReadyNotifiedForCallId = callId
+                        onIceConnected(callId)
+                    } else if (s == PeerConnection.IceConnectionState.FAILED &&
+                        iceFailedNotifiedForCallId != callId
+                    ) {
+                        iceFailedNotifiedForCallId = callId
+                        onIceFailed(callId)
+                    }
                 }
                 override fun onIceConnectionReceivingChange(b: Boolean) {}
                 override fun onIceGatheringChange(s: PeerConnection.IceGatheringState?) {}
                 override fun onIceCandidate(c: IceCandidate?) {
-                    if (c == null) return
+                    if (c == null || activeCallId != callId) return
                     sendSignal("webrtc.ice", JSONObject().apply {
                         put("call_id", callId)
                         put("candidate", c.sdp)
@@ -143,19 +175,31 @@ class ClientWebRtc(
             }
             conn.createOffer(object : SdpObserver {
                 override fun onCreateSuccess(desc: SessionDescription?) {
-                    if (desc == null || pc !== conn) return
-                    val patched = SessionDescription(desc.type, SharedHelpers.preferOpusFec(desc.description))
-                    conn.setLocalDescription(object : SdpObserver {
-                        override fun onCreateSuccess(p0: SessionDescription?) {}
-                        override fun onSetSuccess() {
-                            sendSignal("webrtc.offer", JSONObject().apply {
-                                put("call_id", callId)
-                                put("sdp", patched.description)
-                            })
-                        }
-                        override fun onCreateFailure(e: String?) = onLog("setLocal err: $e")
-                        override fun onSetFailure(e: String?) = onLog("setLocal err: $e")
-                    }, patched)
+                    if (desc == null) return
+                    synchronized(rtcLock) {
+                        if (pc !== conn) return
+                        val patched = SessionDescription(desc.type, SharedHelpers.preferOpusFec(desc.description))
+                        conn.setLocalDescription(object : SdpObserver {
+                            override fun onCreateSuccess(p0: SessionDescription?) {}
+                            override fun onSetSuccess() {
+                                val stillCurrent = synchronized(rtcLock) { pc === conn }
+                                if (!stillCurrent) return
+                                sendSignal("webrtc.offer", JSONObject().apply {
+                                    put("call_id", callId)
+                                    put("sdp", patched.description)
+                                    if (extraOfferFields != null) {
+                                        val keys = extraOfferFields.keys()
+                                        while (keys.hasNext()) {
+                                            val k = keys.next()
+                                            if (k != "call_id" && k != "sdp") put(k, extraOfferFields.get(k))
+                                        }
+                                    }
+                                })
+                            }
+                            override fun onCreateFailure(e: String?) = onLog("setLocal err: $e")
+                            override fun onSetFailure(e: String?) = onLog("setLocal err: $e")
+                        }, patched)
+                    }
                 }
                 override fun onSetSuccess() {}
                 override fun onCreateFailure(e: String?) = onLog("createOffer err: $e")
@@ -163,7 +207,25 @@ class ClientWebRtc(
             }, offerConstraints)
             true
         }
-        if (started) startStatsLoop()
+        if (started) {
+            initialRouteToNotify?.let { onRouteChanged(it) }
+            startStatsLoop()
+        } else {
+            onLog("WebRTC: createPeerConnection returned null")
+            closeInternal(resetMute = false)
+        }
+    }
+
+    fun updateIceServers(servers: List<PeerConnection.IceServer>) {
+        synchronized(rtcLock) {
+            val conn = pc ?: return
+            val cfg = PeerConnection.RTCConfiguration(servers).apply {
+                sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+                continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
+            }
+            runCatching { conn.setConfiguration(cfg) }
+                .onFailure { onLog("WebRTC setConfiguration err: ${it.message}") }
+        }
     }
 
     fun handleAnswer(sdp: String) {
@@ -172,7 +234,9 @@ class ClientWebRtc(
             conn.setRemoteDescription(object : SdpObserver {
                 override fun onCreateSuccess(p0: SessionDescription?) {}
                 override fun onSetSuccess() {
-                    if (pc === conn) flushPendingIce(conn)
+                    synchronized(rtcLock) {
+                        if (pc === conn) flushPendingIceLocked(conn)
+                    }
                     onLog("WebRTC connected (answer applied)")
                 }
                 override fun onCreateFailure(e: String?) {}
@@ -184,18 +248,20 @@ class ClientWebRtc(
     fun addIceCandidate(candidate: String, sdpMid: String?, mLineIndex: Int) {
         val ice = IceCandidate(sdpMid, mLineIndex, candidate)
         synchronized(rtcLock) {
-            val conn = pc
-            if (conn == null || !remoteDescSet) {
-                synchronized(iceLock) {
+            val target = synchronized(iceLock) {
+                val conn = pc
+                if (conn == null || !remoteDescSet) {
                     if (pendingIce.size < 64) pendingIce.add(ice)
+                    null
+                } else {
+                    conn
                 }
-                return
             }
-            conn.addIceCandidate(ice)
+            target?.addIceCandidate(ice)
         }
     }
 
-    private fun flushPendingIce(conn: PeerConnection) {
+    private fun flushPendingIceLocked(conn: PeerConnection) {
         val queued = synchronized(iceLock) {
             remoteDescSet = true
             pendingIce.toList().also { pendingIce.clear() }
@@ -211,35 +277,53 @@ class ClientWebRtc(
     }
 
     fun cycleAudioRoute(): AudioRoute {
-        val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        val hasHeadset = findHeadsetDevice(am) != null
-        val order = if (hasHeadset) listOf(AudioRoute.HEADSET, AudioRoute.EARPIECE, AudioRoute.SPEAKER)
-        else listOf(AudioRoute.EARPIECE, AudioRoute.SPEAKER)
-        val next = order[(order.indexOf(currentRoute) + 1) % order.size]
-        applyAudioRoute(next)
-        return currentRoute
+        val (route, changed) = synchronized(rtcLock) {
+            if (pc == null) return@synchronized currentRoute to false
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val headset = findHeadsetDevice(am)
+            val order = when {
+                headset == null -> listOf(AudioRoute.EARPIECE, AudioRoute.SPEAKER)
+                Build.VERSION.SDK_INT < 31 && !isBluetoothType(headset.type) ->
+                    listOf(AudioRoute.HEADSET, AudioRoute.SPEAKER)
+                else -> listOf(AudioRoute.HEADSET, AudioRoute.EARPIECE, AudioRoute.SPEAKER)
+            }
+            val idx = order.indexOf(currentRoute)
+            val next = order[(if (idx >= 0) idx + 1 else 0) % order.size]
+            applyAudioRouteLocked(next) to true
+        }
+        if (changed) onRouteChanged(route)
+        return route
     }
 
-    private fun applyAudioRoute(route: AudioRoute) {
+    private fun applyAudioRouteLocked(route: AudioRoute): AudioRoute {
         val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val activeHeadset = if (route == AudioRoute.HEADSET) findHeadsetDevice(am) else null
         var actualRoute = route
         var btActive = activeHeadset != null && isBluetoothType(activeHeadset.type)
         var devName = activeHeadset?.let { cleanDeviceName(it) }
         if (Build.VERSION.SDK_INT >= 31) {
+            val commDevices = runCatching { am.availableCommunicationDevices }.getOrDefault(emptyList())
             val target = when (route) {
                 AudioRoute.HEADSET -> activeHeadset
-                AudioRoute.SPEAKER -> am.availableCommunicationDevices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
-                AudioRoute.EARPIECE -> am.availableCommunicationDevices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
+                AudioRoute.SPEAKER -> commDevices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                AudioRoute.EARPIECE -> commDevices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
             }
             if (target != null) {
-                val ok = am.setCommunicationDevice(target)
-                if (!ok && route == AudioRoute.HEADSET) {
-                    actualRoute = AudioRoute.EARPIECE
-                    btActive = false
-                    devName = null
-                    am.availableCommunicationDevices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
-                        ?.let { am.setCommunicationDevice(it) } ?: am.clearCommunicationDevice()
+                val ok = runCatching { am.setCommunicationDevice(target) }.getOrDefault(false)
+                if (!ok) {
+                    if (route == AudioRoute.HEADSET) {
+                        actualRoute = AudioRoute.EARPIECE
+                        btActive = false
+                        devName = null
+                        val ear = commDevices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
+                        val earOk = ear != null && runCatching { am.setCommunicationDevice(ear) }.getOrDefault(false)
+                        if (!earOk) runCatching { am.clearCommunicationDevice() }
+                    } else {
+                        val currentDev = runCatching { am.communicationDevice }.getOrNull()
+                        actualRoute = routeFromDevice(currentDev)
+                        btActive = currentDev != null && isBluetoothType(currentDev.type)
+                        devName = if (actualRoute == AudioRoute.HEADSET) currentDev?.let { cleanDeviceName(it) } else null
+                    }
                 }
                 onLog("Audio route: ${actualRoute.label}${devName?.let { " ($it)" } ?: ""} (${target.type}, ok=$ok)")
             } else {
@@ -248,7 +332,7 @@ class ClientWebRtc(
                     btActive = false
                     devName = null
                 }
-                am.clearCommunicationDevice()
+                runCatching { am.clearCommunicationDevice() }
                 onLog("Audio route: ${actualRoute.label} (default)")
             }
         } else {
@@ -259,28 +343,39 @@ class ClientWebRtc(
                         actualRoute = AudioRoute.EARPIECE
                         btActive = false
                         devName = null
-                        if (am.isBluetoothScoOn) { am.isBluetoothScoOn = false; am.stopBluetoothSco() }
-                        am.isSpeakerphoneOn = false
+                        runCatching {
+                            am.isBluetoothScoOn = false
+                            am.stopBluetoothSco()
+                            am.isSpeakerphoneOn = false
+                        }
                     } else {
-                        am.isSpeakerphoneOn = false
-                        if (btActive) {
-                            if (!am.isBluetoothScoOn) {
+                        runCatching { am.isSpeakerphoneOn = false }
+                        if (activeHeadset.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) {
+                            runCatching {
                                 am.startBluetoothSco()
                                 am.isBluetoothScoOn = true
                             }
-                        } else if (am.isBluetoothScoOn) {
-                            am.isBluetoothScoOn = false
-                            am.stopBluetoothSco()
+                        } else {
+                            runCatching {
+                                am.isBluetoothScoOn = false
+                                am.stopBluetoothSco()
+                            }
                         }
                     }
                 }
                 AudioRoute.SPEAKER -> {
-                    if (am.isBluetoothScoOn) { am.isBluetoothScoOn = false; am.stopBluetoothSco() }
-                    am.isSpeakerphoneOn = true
+                    runCatching {
+                        am.isBluetoothScoOn = false
+                        am.stopBluetoothSco()
+                        am.isSpeakerphoneOn = true
+                    }
                 }
                 AudioRoute.EARPIECE -> {
-                    if (am.isBluetoothScoOn) { am.isBluetoothScoOn = false; am.stopBluetoothSco() }
-                    am.isSpeakerphoneOn = false
+                    runCatching {
+                        am.isBluetoothScoOn = false
+                        am.stopBluetoothSco()
+                        am.isSpeakerphoneOn = false
+                    }
                 }
             }
             onLog("Audio route (legacy): ${actualRoute.label}")
@@ -288,8 +383,15 @@ class ClientWebRtc(
         currentRoute = actualRoute
         isBluetoothActive = btActive
         currentDeviceName = devName
-        updateProximityLock(actualRoute == AudioRoute.EARPIECE)
-        onRouteChanged(actualRoute)
+        updateProximityLockLocked(actualRoute == AudioRoute.EARPIECE)
+        return actualRoute
+    }
+
+    private fun routeFromDevice(dev: AudioDeviceInfo?): AudioRoute = when {
+        dev == null -> AudioRoute.EARPIECE
+        dev.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> AudioRoute.SPEAKER
+        isHeadsetType(dev.type) -> AudioRoute.HEADSET
+        else -> AudioRoute.EARPIECE
     }
 
     private fun requestAudioFocus(am: AudioManager) {
@@ -308,27 +410,96 @@ class ClientWebRtc(
         }
     }
 
-    private fun registerAudioDeviceWatcher(am: AudioManager) {
-        if (deviceCallback != null) return
-        val cb = object : AudioDeviceCallback() {
-            override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
-                val addedHeadset = addedDevices?.any { isHeadsetType(it.type) } == true
-                if (pc != null && addedHeadset && findHeadsetDevice(am) != null && currentRoute != AudioRoute.HEADSET) {
-                    applyAudioRoute(AudioRoute.HEADSET)
+    private fun registerAudioDeviceWatcherLocked(am: AudioManager) {
+        if (deviceCallback == null) {
+            val cb = object : AudioDeviceCallback() {
+                private var initialSnapshotIgnored = false
+
+                override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+                    if (!initialSnapshotIgnored) {
+                        initialSnapshotIgnored = true
+                        return
+                    }
+                    val addedHeadset = addedDevices?.any { it.isSink && isHeadsetType(it.type) } == true
+                    if (!addedHeadset) return
+                    val next = synchronized(rtcLock) {
+                        if (pc != null && findHeadsetDevice(am) != null && currentRoute != AudioRoute.HEADSET) {
+                            applyAudioRouteLocked(AudioRoute.HEADSET)
+                        } else null
+                    }
+                    next?.let { onRouteChanged(it) }
+                }
+
+                override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+                    val removedHeadset = removedDevices?.any { it.isSink && isHeadsetType(it.type) } == true
+                    if (!removedHeadset) return
+                    val next = synchronized(rtcLock) {
+                        if (pc != null && currentRoute == AudioRoute.HEADSET && findHeadsetDevice(am) == null) {
+                            applyAudioRouteLocked(AudioRoute.EARPIECE)
+                        } else null
+                    }
+                    next?.let { onRouteChanged(it) }
                 }
             }
+            deviceCallback = cb
+            runCatching { am.registerAudioDeviceCallback(cb, handler) }
+                .onFailure { deviceCallback = null }
+        }
 
-            override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
-                if (pc != null && currentRoute == AudioRoute.HEADSET && findHeadsetDevice(am) == null) {
-                    applyAudioRoute(AudioRoute.EARPIECE)
+        if (Build.VERSION.SDK_INT >= 31 && commDeviceListener == null) {
+            val listener = AudioManager.OnCommunicationDeviceChangedListener { device ->
+                val changedRoute = synchronized(rtcLock) {
+                    if (pc == null) return@synchronized null
+                    val nextRoute = routeFromDevice(device)
+                    val nextBt = device != null && isBluetoothType(device.type)
+                    val nextName = if (nextRoute == AudioRoute.HEADSET) device?.let { cleanDeviceName(it) } else null
+                    if (nextRoute != currentRoute || nextBt != isBluetoothActive || nextName != currentDeviceName) {
+                        currentRoute = nextRoute
+                        isBluetoothActive = nextBt
+                        currentDeviceName = nextName
+                        updateProximityLockLocked(nextRoute == AudioRoute.EARPIECE)
+                        nextRoute
+                    } else null
                 }
+                changedRoute?.let { onRouteChanged(it) }
+            }
+            runCatching {
+                am.addOnCommunicationDeviceChangedListener(context.mainExecutor, listener)
+                commDeviceListener = listener
+            }
+        } else if (Build.VERSION.SDK_INT < 31 && scoReceiver == null) {
+            val rx = object : BroadcastReceiver() {
+                override fun onReceive(ctx: Context?, intent: Intent?) {
+                    if (intent?.action != AudioManager.ACTION_SCO_AUDIO_STATE_UPDATED) return
+                    val state = intent.getIntExtra(AudioManager.EXTRA_SCO_AUDIO_STATE, -1)
+                    val changedRoute = synchronized(rtcLock) {
+                        if (pc == null) return@synchronized null
+                        when {
+                            state == AudioManager.SCO_AUDIO_STATE_DISCONNECTED &&
+                                currentRoute == AudioRoute.HEADSET && isBluetoothActive -> {
+                                val fallback = if (findWiredOrUsbHeadset(am) != null) AudioRoute.HEADSET else AudioRoute.EARPIECE
+                                applyAudioRouteLocked(fallback)
+                            }
+                            state == AudioManager.SCO_AUDIO_STATE_CONNECTED &&
+                                currentRoute == AudioRoute.HEADSET && isBluetoothActive -> {
+                                @Suppress("DEPRECATION")
+                                runCatching { am.isBluetoothScoOn = true }
+                                null
+                            }
+                            else -> null
+                        }
+                    }
+                    changedRoute?.let { onRouteChanged(it) }
+                }
+            }
+            runCatching {
+                context.registerReceiver(rx, IntentFilter(AudioManager.ACTION_SCO_AUDIO_STATE_UPDATED))
+                scoReceiver = rx
             }
         }
-        deviceCallback = cb
-        am.registerAudioDeviceCallback(cb, handler)
     }
 
-    private fun updateProximityLock(enable: Boolean) {
+    private fun updateProximityLockLocked(enable: Boolean) {
         runCatching {
             if (enable) {
                 if (proximityLock == null) {
@@ -349,26 +520,47 @@ class ClientWebRtc(
     /** Best-effort headset name & BT flag even before MODE_IN_COMMUNICATION (e.g. while ringing). */
     fun previewHeadset(): Pair<Boolean, String>? {
         val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        val allowBt = hasBluetoothConnectPermission()
         val dev = findHeadsetDevice(am)
-            ?: am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).let { list ->
-                HEADSET_PRIORITY.firstNotNullOfOrNull { type -> list.firstOrNull { it.type == type } }
-            }
+            ?: runCatching { am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).toList() }
+                .getOrDefault(emptyList())
+                .filter { allowBt || !isBluetoothType(it.type) }
+                .let { list -> HEADSET_PRIORITY.firstNotNullOfOrNull { type -> list.firstOrNull { it.type == type } } }
             ?: return null
         val bt = isBluetoothType(dev.type)
         val name = cleanDeviceName(dev) ?: if (bt) "Bluetooth" else "Headset"
         return bt to name
     }
 
+    private fun hasBluetoothConnectPermission(): Boolean {
+        if (Build.VERSION.SDK_INT < 31) return true
+        return ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+    }
+
     private fun isBluetoothType(type: Int): Boolean =
-        type == AudioDeviceInfo.TYPE_BLE_HEADSET || type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+        type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+            type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+            type == AudioDeviceInfo.TYPE_HEARING_AID
 
     private fun isHeadsetType(type: Int): Boolean = type in HEADSET_PRIORITY
 
     private fun cleanDeviceName(dev: AudioDeviceInfo): String? =
         runCatching { dev.productName?.toString()?.trim()?.takeIf { it.isNotEmpty() } }.getOrNull()
 
+    private fun findWiredOrUsbHeadset(am: AudioManager): AudioDeviceInfo? {
+        val devices = runCatching { am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).toList() }.getOrDefault(emptyList())
+        return HEADSET_PRIORITY
+            .filter { !isBluetoothType(it) }
+            .firstNotNullOfOrNull { type -> devices.firstOrNull { it.type == type } }
+    }
+
     private fun findHeadsetDevice(am: AudioManager): AudioDeviceInfo? {
-        val devices = if (Build.VERSION.SDK_INT >= 31) am.availableCommunicationDevices else am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).toList()
+        val allowBt = hasBluetoothConnectPermission()
+        val devices = if (Build.VERSION.SDK_INT >= 31) {
+            runCatching { am.availableCommunicationDevices }.getOrDefault(emptyList())
+        } else {
+            runCatching { am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).toList() }.getOrDefault(emptyList())
+        }.filter { allowBt || !isBluetoothType(it.type) }
         return HEADSET_PRIORITY.firstNotNullOfOrNull { type -> devices.firstOrNull { it.type == type } }
     }
 
@@ -376,46 +568,52 @@ class ClientWebRtc(
         private val HEADSET_PRIORITY = listOf(
             AudioDeviceInfo.TYPE_BLE_HEADSET,
             AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
+            AudioDeviceInfo.TYPE_HEARING_AID,
             AudioDeviceInfo.TYPE_USB_HEADSET,
+            AudioDeviceInfo.TYPE_USB_DEVICE,
             AudioDeviceInfo.TYPE_WIRED_HEADSET,
             AudioDeviceInfo.TYPE_WIRED_HEADPHONES
         )
     }
 
     private fun startStatsLoop() {
-        stopStatsLoop()
-        val r = object : Runnable {
-            override fun run() {
-                synchronized(rtcLock) {
-                    val conn = pc ?: return
-                    conn.getStats { report ->
-                        var rtt = "—"
-                        var jitter = "—"
-                        var loss = "—"
-                        for (stat in report.statsMap.values) {
-                            if (stat.type == "candidate-pair" && stat.members["state"] == "succeeded") {
-                                val v = stat.members["currentRoundTripTime"] as? Double
-                                if (v != null) rtt = "${(v * 1000).toInt()}ms"
+        synchronized(rtcLock) {
+            stopStatsLoopLocked()
+            val r = object : Runnable {
+                override fun run() {
+                    val shouldReschedule = synchronized(rtcLock) {
+                        if (statsRunnable !== this) return@synchronized false
+                        val conn = pc ?: return@synchronized false
+                        conn.getStats { report ->
+                            var rtt = "—"
+                            var jitter = "—"
+                            var loss = "—"
+                            for (stat in report.statsMap.values) {
+                                if (stat.type == "candidate-pair" && stat.members["state"] == "succeeded") {
+                                    val v = stat.members["currentRoundTripTime"] as? Double
+                                    if (v != null) rtt = "${(v * 1000).toInt()}ms"
+                                }
+                                if (stat.type == "inbound-rtp" && stat.members["kind"] == "audio") {
+                                    val j = stat.members["jitter"] as? Double
+                                    if (j != null) jitter = "${(j * 1000).toInt()}ms"
+                                    val recv = (stat.members["packetsReceived"] as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
+                                    val lost = (stat.members["packetsLost"] as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
+                                    if (recv > 0L) loss = "${"%.1f".format(lost * 100.0 / (recv + lost))}%"
+                                }
                             }
-                            if (stat.type == "inbound-rtp" && stat.members["kind"] == "audio") {
-                                val j = stat.members["jitter"] as? Double
-                                if (j != null) jitter = "${(j * 1000).toInt()}ms"
-                                val recv = (stat.members["packetsReceived"] as? Number)?.toLong() ?: 0L
-                                val lost = (stat.members["packetsLost"] as? Number)?.toLong() ?: 0L
-                                if (recv > 0) loss = "${"%.1f".format(lost * 100.0 / (recv + lost))}%"
-                            }
+                            onStats("RTT: $rtt | Loss: $loss | Jitter: $jitter | ${currentRoute.label}")
                         }
-                        onStats("RTT: $rtt | Loss: $loss | Jitter: $jitter | ${currentRoute.label}")
+                        true
                     }
+                    if (shouldReschedule) handler.postDelayed(this, 2000)
                 }
-                handler.postDelayed(this, 2000)
             }
+            statsRunnable = r
+            handler.postDelayed(r, 2000)
         }
-        statsRunnable = r
-        handler.postDelayed(r, 2000)
     }
 
-    private fun stopStatsLoop() {
+    private fun stopStatsLoopLocked() {
         statsRunnable?.let { handler.removeCallbacks(it) }
         statsRunnable = null
     }
@@ -423,36 +621,55 @@ class ClientWebRtc(
     fun close() = closeInternal(resetMute = true)
 
     private fun closeInternal(resetMute: Boolean) {
-        stopStatsLoop()
-        if (resetMute) isMuted = false
-        synchronized(iceLock) {
-            remoteDescSet = false
-            pendingIce.clear()
-        }
-        updateProximityLock(false)
+        val oldPc: PeerConnection?
+        val oldTrack: AudioTrack?
+        val oldSource: AudioSource?
         synchronized(rtcLock) {
-            val oldPc = pc; pc = null
-            val oldTrack = localTrack; localTrack = null
-            val oldSource = audioSource; audioSource = null
-            runCatching { oldPc?.close(); oldPc?.dispose() }
-            runCatching { oldTrack?.dispose() }
-            runCatching { oldSource?.dispose() }
-        }
-        currentDeviceName = null
-        isBluetoothActive = false
-        runCatching {
-            val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-            deviceCallback?.let { am.unregisterAudioDeviceCallback(it) }
-            deviceCallback = null
-            focusRequest?.let { am.abandonAudioFocusRequest(it) }
-            focusRequest = null
-            if (Build.VERSION.SDK_INT >= 31) am.clearCommunicationDevice()
-            else {
-                @Suppress("DEPRECATION")
-                if (am.isBluetoothScoOn) { am.isBluetoothScoOn = false; am.stopBluetoothSco() }
+            stopStatsLoopLocked()
+            activeCallId = null
+            iceReadyNotifiedForCallId = null
+            iceFailedNotifiedForCallId = null
+            if (resetMute) isMuted = false
+            synchronized(iceLock) {
+                remoteDescSet = false
+                pendingIce.clear()
             }
-            am.mode = AudioManager.MODE_NORMAL
+            updateProximityLockLocked(false)
+            oldPc = pc; pc = null
+            oldTrack = localTrack; localTrack = null
+            oldSource = audioSource; audioSource = null
+            currentRoute = AudioRoute.EARPIECE
+            currentDeviceName = null
+            isBluetoothActive = false
+            runCatching {
+                val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                deviceCallback?.let { runCatching { am.unregisterAudioDeviceCallback(it) } }
+                deviceCallback = null
+                if (Build.VERSION.SDK_INT >= 31) {
+                    commDeviceListener?.let { runCatching { am.removeOnCommunicationDeviceChangedListener(it) } }
+                    commDeviceListener = null
+                } else {
+                    scoReceiver?.let { runCatching { context.unregisterReceiver(it) } }
+                    scoReceiver = null
+                }
+                focusRequest?.let { runCatching { am.abandonAudioFocusRequest(it) } }
+                focusRequest = null
+                if (Build.VERSION.SDK_INT >= 31) {
+                    runCatching { am.clearCommunicationDevice() }
+                } else {
+                    @Suppress("DEPRECATION")
+                    runCatching {
+                        am.isBluetoothScoOn = false
+                        am.stopBluetoothSco()
+                        am.isSpeakerphoneOn = false
+                    }
+                }
+                runCatching { am.mode = AudioManager.MODE_NORMAL }
+            }
         }
+        runCatching { oldPc?.close(); oldPc?.dispose() }
+        runCatching { oldTrack?.dispose() }
+        runCatching { oldSource?.dispose() }
     }
 
     fun release() {

@@ -13,12 +13,16 @@ import kotlin.math.abs
 object ClientLogic {
 
     private val otpKeywordRegex = Regex(
-        """(?i)(?:код|code|otp|парол[ья]|password|pin|подтвержд\w*|verification)[^0-9]{0,20}(\d{4,8})\b"""
+        """(?iu)(?<!\p{L})(?:код|code|otp|парол[ья]|password|pin(?:code|код)?|подтвержд\p{L}*|verification)(?!\p{L})[^0-9]{0,20}(\d{3,4}[-\s]\d{3,4}|\d{4,8})(?!\d)"""
     )
     private val otpAfterDigitRegex = Regex(
-        """(?i)\b(\d{4,8})\s*(?:—|-|:)?\s*(?:ваш\s+)?(?:код|code|otp|парол[ья]|для\s+входа|confirmation)"""
+        """(?iu)(?<!\d)(\d{3,4}[-\s]\d{3,4}|\d{4,8})(?!\d)\s*(?:—|-|:)?\s*(?:ваш\s+)?(?:код|code|otp|парол[ья]|для\s+входа|confirmation)(?!\p{L})"""
     )
     private val standaloneOtpRegex = Regex("""(?<!\d)(\d{4,6})(?!\d)""")
+    private val cardMaskPrefixRegex = Regex("""(?iu)(?:[*•·]\s*|(?:карт\p{L}*|card|сч[её]т\p{L}*)\s*[*•·#-]?\s*)$""")
+    private val currencyPrefixRegex = Regex("""(?iu)(?:[$€£₽¥₸₴]\s*|(?:^|[^\p{L}])(?:usd|eur|rub|rur|gbp|kzt|byn|uah)\s+)$""")
+    private val decimalSuffixRegex = Regex("""^[.,]\d{1,2}(?!\d)""")
+    private val currencySuffixRegex = Regex("""(?iu)^\s*(?:[$€£₽¥₸₴]|(?:р\.?|руб(?:\.|\p{L}*)?|rub|rur|usd|eur|gbp|kzt|byn|uah)(?!\p{L}))""")
 
     /** Returns non-blank value or null; guards against org.json returning literal "null" for JSONObject.NULL. */
     fun optCleanString(obj: JSONObject, key: String): String? {
@@ -27,11 +31,31 @@ object ClientLogic {
         return if (v.isEmpty() || v == "null") null else v
     }
 
+    /** Formats battery badge for header and service notification (♻️ when charge limit pauses/discharges, ⚡ when actively charging). */
+    fun formatBatteryBadge(
+        batteryPct: Int,
+        isCharging: Boolean,
+        chargeLimitActive: Boolean = false,
+        chargePaused: Boolean = false
+    ): String {
+        val icon = when {
+            chargeLimitActive && chargePaused -> " ♻️"
+            isCharging -> " ⚡"
+            else -> ""
+        }
+        return "$batteryPct%$icon"
+    }
+
     /** Formats persistent service notification text while connected. */
-    fun formatOnlineNotification(batteryPct: Int?, isCharging: Boolean, onlineLabel: String = "Онлайн"): String {
+    fun formatOnlineNotification(
+        batteryPct: Int?,
+        isCharging: Boolean,
+        onlineLabel: String = "Онлайн",
+        chargeLimitActive: Boolean = false,
+        chargePaused: Boolean = false
+    ): String {
         if (batteryPct == null || batteryPct < 0) return onlineLabel
-        val charge = if (isCharging) " ⚡" else ""
-        return "$onlineLabel | $batteryPct%$charge"
+        return "$onlineLabel | ${formatBatteryBadge(batteryPct, isCharging, chargeLimitActive, chargePaused)}"
     }
 
     /** True when an incoming call alert should not replace the currently active call. */
@@ -98,20 +122,43 @@ object ClientLogic {
         return abs(existingTs - newTs) <= 60_000L
     }
 
-    /** Extracts a 4-8 digit OTP/2FA code from SMS body while avoiding years/amounts/phone numbers. */
+    private fun isCardMaskOrMoney(body: String, start: Int, endExclusive: Int): Boolean {
+        val prefix = body.substring(0, start)
+        val suffix = body.substring(endExclusive)
+        if (prefix.endsWith("+")) return true
+        if (prefix.length >= 2 && (prefix.last() == '.' || prefix.last() == ',') && prefix[prefix.length - 2].isDigit()) return true
+        if (cardMaskPrefixRegex.containsMatchIn(prefix)) return true
+        if (currencyPrefixRegex.containsMatchIn(prefix)) return true
+        if (decimalSuffixRegex.containsMatchIn(suffix)) return true
+        if (currencySuffixRegex.containsMatchIn(suffix)) return true
+        return false
+    }
+
+    /** Extracts a 4-8 digit OTP/2FA code from SMS body while avoiding years/card masks/amounts/phone numbers. */
     fun extractOtpCode(body: String): String? {
         if (body.isBlank()) return null
-        otpKeywordRegex.find(body)?.groupValues?.getOrNull(1)?.let { return it }
-        otpAfterDigitRegex.find(body)?.groupValues?.getOrNull(1)?.let { return it }
+        for (regex in listOf(otpKeywordRegex, otpAfterDigitRegex)) {
+            for (m in regex.findAll(body)) {
+                val g = m.groups[1] ?: continue
+                if (!isCardMaskOrMoney(body, g.range.first, g.range.last + 1)) {
+                    val normalized = g.value.filter { it.isDigit() }
+                    if (normalized.length in 4..8) return normalized
+                }
+            }
+        }
         val candidates = standaloneOtpRegex.findAll(body)
-            .map { it.groupValues[1] }
-            .filter { c ->
+            .filter { m ->
+                val c = m.groupValues[1]
                 val n = c.toIntOrNull()
                 !(c.length == 4 && n != null && n in 1990..2099)
             }
             .toList()
         // Fallback only for unambiguous single short code inside a brief message
-        return if (body.length <= 80 && candidates.size == 1 && !body.contains("+7")) candidates[0] else null
+        if (body.length <= 80 && candidates.size == 1 && !body.contains("+7")) {
+            val g = candidates[0].groups[1] ?: return null
+            if (!isCardMaskOrMoney(body, g.range.first, g.range.last + 1)) return g.value
+        }
+        return null
     }
 
     /** Formats a day header label for Call History (localized labels & month names). */
@@ -125,12 +172,16 @@ object ClientLogic {
         val calNow = Calendar.getInstance().apply { timeInMillis = nowMs }
         val calTs = Calendar.getInstance().apply { timeInMillis = tsMs }
         val sameYear = calNow.get(Calendar.YEAR) == calTs.get(Calendar.YEAR)
-        val dayDiff = if (sameYear) calNow.get(Calendar.DAY_OF_YEAR) - calTs.get(Calendar.DAY_OF_YEAR) else -1
-        return when (dayDiff) {
-            0 -> todayLabel
-            1 -> yesterdayLabel
-            else -> SimpleDateFormat(if (sameYear) "d MMMM" else "d MMMM yyyy", locale).format(Date(tsMs))
+        if (sameYear && calNow.get(Calendar.DAY_OF_YEAR) == calTs.get(Calendar.DAY_OF_YEAR)) {
+            return todayLabel
         }
+        val calYesterday = (calNow.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, -1) }
+        if (calYesterday.get(Calendar.YEAR) == calTs.get(Calendar.YEAR) &&
+            calYesterday.get(Calendar.DAY_OF_YEAR) == calTs.get(Calendar.DAY_OF_YEAR)
+        ) {
+            return yesterdayLabel
+        }
+        return SimpleDateFormat(if (sameYear) "d MMMM" else "d MMMM yyyy", locale).format(Date(tsMs))
     }
 
     const val MAX_SIM_SLOTS = 4
@@ -175,7 +226,8 @@ object ClientLogic {
         return lastSentMs == 0L || (nowMs - lastSentMs) >= cooldownMs
     }
 
-    private val phoneNoiseRegex = Regex("""[\s\u00A0\u202F()\-–—.]""")
+    private val phoneNoiseRegex = Regex("""[\s\u00A0\u202F\p{Cf}()\-–—.]""")
+    private val bidiFormatRegex = Regex("""\p{Cf}""")
     private val githubRepoRegex = Regex("""^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$""")
     private val leadingSemverRegex = Regex("""^v?(\d+(?:\.\d+)*)""")
     private val expandedAssetHrefRegex = Regex("""href="(/[^"/]+/[^"/]+/releases/download/[^"]+)"""")
@@ -217,17 +269,105 @@ object ClientLogic {
         return if (digits.isEmpty()) "" else (if (plus) "+$digits" else digits)
     }
 
-    /** Normalizes dial/USSD input: strips formatting chars while keeping leading '+', digits, '*', and '#'. */
+    private val ussdCodeRegex = Regex("""^[#*][0-9*#+]+#$""")
+
+    /** Formats uptime in seconds concisely (e.g. "2д 4ч", "35м", "2d 4h", "35m"). */
+    fun formatUptime(totalSec: Long, isRussian: Boolean): String {
+        val sec = totalSec.coerceAtLeast(0L)
+        val days = sec / 86_400L
+        val hours = (sec % 86_400L) / 3_600L
+        val mins = (sec % 3_600L) / 60L
+        return if (isRussian) {
+            when {
+                days > 0L -> "${days}д ${hours}ч"
+                hours > 0L -> "${hours}ч ${mins}м"
+                else -> "${mins}м"
+            }
+        } else {
+            when {
+                days > 0L -> "${days}d ${hours}h"
+                hours > 0L -> "${hours}h ${mins}m"
+                else -> "${mins}m"
+            }
+        }
+    }
+
+    /** Shows "Restart Tailscale" button only when Tailscale P2P is active or configured (kept visible on Tone Relay backup). */
+    fun shouldShowTailscaleRestart(
+        activeMode: String,
+        redmiAddr: String,
+        profiles: List<ru.gsmbridge.shared.TransportProfile>
+    ): Boolean {
+        if (activeMode == "p2p") return true
+        if (profiles.any { it.enabled && it.type == "p2p" && it.isValidForClient() }) return true
+        return profiles.isEmpty() && redmiAddr.isNotBlank()
+    }
+
+    /** Pre-connect audio timeout: fast for local/Tailscale P2P, longer for public relay/MQTT + STUN/TURN. */
+    fun preConnectTimeoutMs(mode: String): Long =
+        if (mode == "p2p") 5_000L else 12_000L
+
+    /** Returns true when a server service restart has completed (observed disconnect or service_uptime_sec drop). */
+    fun isServiceRestartObserved(
+        prevServiceUptimeSec: Long,
+        newServiceUptimeSec: Long,
+        sawDisconnect: Boolean
+    ): Boolean {
+        if (sawDisconnect) return true
+        return prevServiceUptimeSec > 5L && newServiceUptimeSec in 0 until prevServiceUptimeSec
+    }
+
+    /** Returns the new mode to apply to Settings radio group when service failover changes transport, or null to preserve manual UI edits. */
+    fun resolveSyncedUiMode(
+        uiSelectedMode: String,
+        lastSyncedServiceMode: String,
+        currentServiceMode: String
+    ): String? {
+        if (currentServiceMode.isBlank() || currentServiceMode == lastSyncedServiceMode) return null
+        if (uiSelectedMode != lastSyncedServiceMode) return null
+        return currentServiceMode
+    }
+
+    /** True for standard GSM USSD / MMI codes like *100#, #100#, *#21#, *100*1#. */
+    fun isUssdCode(raw: String): Boolean {
+        val clean = normalizeDialNumber(raw)
+        return clean.length >= 3 && ussdCodeRegex.matches(clean)
+    }
+
+    /** True when [raw] represents a dialable phone number or USSD/MMI code (not an alphanumeric SMS sender). */
+    fun isDialablePhone(raw: String): Boolean {
+        if (raw.isBlank() || raw.any { it.isLetter() }) return false
+        return normalizeDialNumber(raw).any { it.isDigit() }
+    }
+
+    /** True when voice calls are blocked on Tone Relay because no valid TURN server is configured. */
+    fun isToneRelayCallBlocked(mode: String, turnUrl: String): Boolean =
+        mode == "mqtt" && SharedHelpers.sanitizeTurnUrl(turnUrl) == null
+
+    /** Normalizes dial/USSD input: strips formatting chars while keeping digits, '*', '#', and '+' at start or after '*'/'#'. */
     fun normalizeDialNumber(raw: String): String {
         val cleaned = raw.trim().replace(phoneNoiseRegex, "")
-        val plus = cleaned.startsWith("+")
-        val body = cleaned.filter { it.isDigit() || it == '*' || it == '#' }
-        return if (body.isEmpty()) "" else (if (plus && !body.startsWith("*") && !body.startsWith("#")) "+$body" else body)
+        val out = StringBuilder(cleaned.length)
+        for (ch in cleaned) {
+            when {
+                ch.isDigit() -> out.append(ch)
+                ch == '*' || ch == '#' -> {
+                    if (out.length == 1 && out[0] == '+') out.setLength(0)
+                    out.append(ch)
+                }
+                ch == '+' -> {
+                    val prev = out.lastOrNull()
+                    if (out.isEmpty() || prev == '*' || prev == '#') out.append(ch)
+                }
+            }
+        }
+        val res = out.toString()
+        return if (res == "+") "" else res
     }
 
     /** Keeps alphanumeric SMS sender IDs (e.g. "T-Bank", "MTS") untouched while normalizing numeric phone numbers. */
     fun normalizeSmsAddress(raw: String): String {
-        val trimmed = raw.trim()
+        val trimmed = raw.replace(bidiFormatRegex, "").trim()
         if (trimmed.isEmpty()) return ""
         return if (trimmed.any { it.isLetter() }) trimmed else normalizePhone(trimmed)
     }
@@ -334,13 +474,9 @@ object ClientLogic {
         return if (mode == "vps" || mode == "cf") {
             SharedHelpers.buildRelayWsUrl(trimmed, "/ws/bridge/web")
         } else {
-            val base = when {
-                trimmed.startsWith("ws://", ignoreCase = true) || trimmed.startsWith("wss://", ignoreCase = true) -> trimmed
-                trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true) ->
-                    "ws://${trimmed.replaceFirst(anySchemePrefixRegex, "")}"
-                else -> "ws://$trimmed"
-            }
-            "$base/"
+            val (host, port) = SharedHelpers.normalizeP2pHostPort(trimmed) ?: return ""
+            val scheme = if (trimmed.startsWith("wss://", ignoreCase = true)) "wss" else "ws"
+            "$scheme://$host:$port/"
         }
     }
 }

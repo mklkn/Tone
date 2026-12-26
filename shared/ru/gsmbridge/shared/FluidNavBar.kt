@@ -6,7 +6,9 @@ import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.text.TextUtils
 import android.util.AttributeSet
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.View
@@ -77,6 +79,7 @@ class FluidNavBar @JvmOverloads constructor(
     private var selectedIndex = 0
     private var currentAnimator: ValueAnimator? = null
     private var onTabSelected: ((Int) -> Unit)? = null
+    private var isInitialized = false
 
     val selectedTabId: Int
         get() = holders.getOrNull(selectedIndex)?.spec?.id ?: View.NO_ID
@@ -104,6 +107,51 @@ class FluidNavBar @JvmOverloads constructor(
             translationZ = 4 * d
         }
         addView(row, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+        isInitialized = true
+    }
+
+    private fun cancelRunningAnimations() {
+        currentAnimator?.cancel()
+        currentAnimator = null
+        holders.forEach { h ->
+            h.label.animate().cancel()
+            h.badge.animate().cancel()
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        cancelRunningAnimations()
+        super.onDetachedFromWindow()
+    }
+
+    override fun onRtlPropertiesChanged(layoutDirection: Int) {
+        super.onRtlPropertiesChanged(layoutDirection)
+        if (!isInitialized || holders.isEmpty()) return
+        cancelRunningAnimations()
+        applyLayoutSnapshot(computeSlotWidths(selectedIndex), selectedIndex)
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (!isInitialized || w <= 0 || w == oldw || holders.isEmpty()) return
+        val newInner = computeInnerTotalPx(w)
+        if (newInner != innerTotalPx) {
+            cancelRunningAnimations()
+            innerTotalPx = newInner
+            applyLayoutSnapshot(computeSlotWidths(selectedIndex), selectedIndex)
+            post {
+                if (isAttachedToWindow && holders.isNotEmpty()) {
+                    applyLayoutSnapshot(computeSlotWidths(selectedIndex), selectedIndex)
+                }
+            }
+        }
+    }
+
+    private fun computeInnerTotalPx(maxCapsuleWidthPx: Int): Int {
+        val maxNaturalActive = holders.maxOfOrNull { it.naturalActivePx } ?: minInactiveSlotPx
+        val desiredCapsule = 2 * padPx + maxNaturalActive + (holders.size - 1) * (minInactiveSlotPx + gapPx)
+        val capsuleTotal = desiredCapsule.coerceAtMost(maxCapsuleWidthPx)
+        return (capsuleTotal - 2 * padPx).coerceAtLeast(holders.size + (holders.size - 1) * gapPx)
     }
 
     fun setTabs(
@@ -112,6 +160,7 @@ class FluidNavBar @JvmOverloads constructor(
         initialId: Int = tabs.firstOrNull()?.id ?: View.NO_ID,
         listener: (Int) -> Unit
     ) {
+        cancelRunningAnimations()
         onTabSelected = listener
         holders.clear()
         row.removeAllViews()
@@ -130,12 +179,6 @@ class FluidNavBar @JvmOverloads constructor(
             val lblW = measureTv.paint.measureText(spec.label).toInt()
             (activeIconLeadPx + iconSizePx + iconTextGapPx + lblW + labelTrailPx).coerceAtLeast(minInactiveSlotPx)
         }
-
-        val maxNaturalActive = naturalWidths.maxOrNull() ?: minInactiveSlotPx
-        val desiredCapsule = 2 * padPx + maxNaturalActive + (tabs.size - 1) * (minInactiveSlotPx + gapPx)
-        val screenAvail = (resources.displayMetrics.widthPixels - (28 * d).toInt()).coerceAtLeast((220 * d).toInt())
-        val capsuleTotal = desiredCapsule.coerceAtMost(screenAvail)
-        innerTotalPx = (capsuleTotal - 2 * padPx).coerceAtLeast(tabs.size * minInactiveSlotPx)
 
         val initialIdx = tabs.indexOfFirst { it.id == initialId }.coerceAtLeast(0)
         selectedIndex = initialIdx
@@ -167,7 +210,7 @@ class FluidNavBar @JvmOverloads constructor(
                 typeface = Typeface.DEFAULT
                 maxLines = 1
                 isSingleLine = true
-                ellipsize = null
+                ellipsize = TextUtils.TruncateAt.END
                 isHorizontalFadingEdgeEnabled = false
                 setFadingEdgeLength((18 * d).toInt())
                 alpha = if (isSelected) 1f else 0f
@@ -187,18 +230,18 @@ class FluidNavBar @JvmOverloads constructor(
             val badgeTv = TextView(context).apply {
                 background = badgeBg
                 setTextColor(ContextCompat.getColor(context, style.badgeFgRes))
-                textSize = 9.5f
+                setTextSize(TypedValue.COMPLEX_UNIT_DIP, 9.5f)
                 typeface = Typeface.DEFAULT_BOLD
                 gravity = Gravity.CENTER
-                minWidth = (17 * d).toInt()
-                minHeight = (17 * d).toInt()
+                minWidth = (16 * d).toInt()
+                minHeight = (16 * d).toInt()
                 setPadding((4 * d).toInt(), 0, (4 * d).toInt(), 0)
                 visibility = View.GONE
             }
-            slot.addView(badgeTv, LayoutParams(LayoutParams.WRAP_CONTENT, (17 * d).toInt()).apply {
+            slot.addView(badgeTv, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
                 gravity = Gravity.START or Gravity.TOP
-                marginStart = activeIconLeadPx + iconSizePx - (6 * d).toInt()
-                topMargin = (6 * d).toInt()
+                marginStart = activeIconLeadPx + iconSizePx - (9 * d).toInt()
+                topMargin = (4 * d).toInt()
             })
 
             slot.setOnClickListener {
@@ -211,6 +254,10 @@ class FluidNavBar @JvmOverloads constructor(
             })
             holders.add(TabHolder(spec, slot, iv, tv, badgeTv, naturalWidths[idx]))
         }
+
+        val screenAvail = (resources.displayMetrics.widthPixels - (28 * d).toInt()).coerceAtLeast((220 * d).toInt())
+        val availWidth = if (width > 0) minOf(width, screenAvail) else screenAvail
+        innerTotalPx = computeInnerTotalPx(availWidth)
 
         val widths = computeSlotWidths(initialIdx)
         applyLayoutSnapshot(widths, initialIdx)
@@ -250,14 +297,19 @@ class FluidNavBar @JvmOverloads constructor(
         }
     }
 
+    private val rtlSign: Float
+        get() = if (layoutDirection == LAYOUT_DIRECTION_RTL) -1f else 1f
+
     /** Computes exact slot widths summing to innerTotalPx (minus gaps), snug to the active tab's label. */
     private fun computeSlotWidths(activeIdx: Int): IntArray {
         val n = holders.size
         val totalGaps = (n - 1) * gapPx
-        val avail = (innerTotalPx - totalGaps).coerceAtLeast(n * minInactiveSlotPx)
-        val maxActive = (avail - (n - 1) * minInactiveSlotPx).coerceAtLeast(minInactiveSlotPx)
-        val activeW = holders[activeIdx].naturalActivePx.coerceIn(minInactiveSlotPx, maxActive)
-        val inactiveCount = (n - 1).coerceAtLeast(1)
+        val avail = (innerTotalPx - totalGaps).coerceAtLeast(n)
+        val minSlot = minOf(minInactiveSlotPx, avail / n).coerceAtLeast(1)
+        val maxActive = (avail - (n - 1) * minSlot).coerceAtLeast(minSlot)
+        val activeW = holders[activeIdx].naturalActivePx.coerceIn(minSlot, maxActive)
+        if (n == 1) return intArrayOf(avail)
+        val inactiveCount = n - 1
         val rem = avail - activeW
         val baseInactive = rem / inactiveCount
         var extra = rem - baseInactive * inactiveCount
@@ -272,16 +324,22 @@ class FluidNavBar @JvmOverloads constructor(
 
     private fun iconOffsetFor(slotWidth: Int, isActive: Boolean): Float {
         if (isActive) return 0f
-        return ((slotWidth - iconSizePx) / 2f) - activeIconLeadPx
+        return rtlSign * (((slotWidth - iconSizePx) / 2f) - activeIconLeadPx)
     }
 
     private fun pillXFor(widths: IntArray, activeIdx: Int): Float {
         var x = padPx
         for (i in 0 until activeIdx) x += widths[i] + gapPx
-        return x.toFloat()
+        return rtlSign * x.toFloat()
     }
 
     private fun applyLayoutSnapshot(widths: IntArray, activeIdx: Int) {
+        val capsuleW = innerTotalPx + 2 * padPx
+        val rowLp = row.layoutParams
+        if (rowLp.width != capsuleW) {
+            rowLp.width = capsuleW
+            row.layoutParams = rowLp
+        }
         holders.forEachIndexed { idx, h ->
             val w = widths[idx]
             h.root.layoutParams = (h.root.layoutParams as LinearLayout.LayoutParams).apply { width = w }
@@ -345,6 +403,7 @@ class FluidNavBar @JvmOverloads constructor(
             }
         }
 
+        val targetSlotSum = targetWidths.sum()
         currentAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = MotionTokens.DUR_FLUID_NAV
             interpolator = MotionTokens.EASE_FLUID
@@ -356,9 +415,16 @@ class FluidNavBar @JvmOverloads constructor(
                     pillView.layoutParams.width = pw
                     pillView.requestLayout()
                 }
+                val frameWidths = IntArray(holders.size) { idx ->
+                    (startWidths[idx] + (targetWidths[idx] - startWidths[idx]) * f).toInt()
+                }
+                val remainder = targetSlotSum - frameWidths.sum()
+                if (remainder != 0 && toIdx in frameWidths.indices) {
+                    frameWidths[toIdx] = (frameWidths[toIdx] + remainder).coerceAtLeast(1)
+                }
                 var widthChanged = false
                 holders.forEachIndexed { idx, h ->
-                    val w = (startWidths[idx] + (targetWidths[idx] - startWidths[idx]) * f).toInt()
+                    val w = frameWidths[idx]
                     if (h.root.layoutParams.width != w) {
                         h.root.layoutParams.width = w
                         widthChanged = true

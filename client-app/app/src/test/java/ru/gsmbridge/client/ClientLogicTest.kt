@@ -334,27 +334,37 @@ class ClientLogicTest {
             val port = ss.localPort
             val t = Thread {
                 ss.use { server ->
-                    server.accept().use { sock ->
-                        val ins = sock.getInputStream()
-                        val hdr = StringBuilder()
-                        while (hdr.length < 8192 && !hdr.endsWith("\r\n\r\n")) {
-                            val b = ins.read()
-                            if (b < 0) break
-                            hdr.append(b.toChar())
-                        }
-                        val len = Regex("(?i)content-length:\\s*(\\d+)").find(hdr)?.groupValues?.get(1)?.toInt() ?: 0
-                        var rem = len
-                        val buf = ByteArray(8192)
-                        while (rem > 0) {
-                            val n = ins.read(buf, 0, minOf(buf.size, rem))
-                            if (n < 0) break
-                            rem -= n
-                        }
-                        val respBytes = body.toByteArray(Charsets.UTF_8)
-                        sock.getOutputStream().apply {
-                            write("HTTP/1.1 $statusLine\r\n$extraHeaders Content-Length: ${respBytes.size}\r\nConnection: close\r\n\r\n".replace("\r\n ", "\r\n").toByteArray(Charsets.US_ASCII))
-                            write(respBytes)
-                            flush()
+                    // Connection 1: GET /update/manifest (legacy server returns 404 -> fallback to raw POST)
+                    // Connection 2: POST /update -> returns requested statusLine/body
+                    repeat(2) {
+                        val sock = runCatching { server.accept() }.getOrNull() ?: return@repeat
+                        sock.use { s ->
+                            val ins = s.getInputStream()
+                            val hdr = StringBuilder()
+                            while (hdr.length < 8192 && !hdr.endsWith("\r\n\r\n")) {
+                                val b = ins.read()
+                                if (b < 0) break
+                                hdr.append(b.toChar())
+                            }
+                            val firstLine = hdr.toString().substringBefore("\r\n")
+                            val len = Regex("(?i)content-length:\\s*(\\d+)").find(hdr)?.groupValues?.get(1)?.toInt() ?: 0
+                            var rem = len
+                            val buf = ByteArray(8192)
+                            while (rem > 0) {
+                                val n = ins.read(buf, 0, minOf(buf.size, rem))
+                                if (n < 0) break
+                                rem -= n
+                            }
+                            val isManifest = firstLine.startsWith("GET /update/manifest")
+                            val respStatus = if (isManifest) "404 Not Found" else statusLine
+                            val respExtra = if (isManifest) "Content-Type: application/json\r\n" else extraHeaders
+                            val respBody = if (isManifest) """{"ok":false,"detail":"not_found"}""" else body
+                            val respBytes = respBody.toByteArray(Charsets.UTF_8)
+                            s.getOutputStream().apply {
+                                write("HTTP/1.1 $respStatus\r\n$respExtra Content-Length: ${respBytes.size}\r\nConnection: close\r\n\r\n".replace("\r\n ", "\r\n").toByteArray(Charsets.US_ASCII))
+                                write(respBytes)
+                                flush()
+                            }
                         }
                     }
                 }
@@ -365,9 +375,19 @@ class ClientLogicTest {
         try {
             val (okPort, okThread) = serveOnce("200 OK", "Content-Type: application/json\r\n", """{"ok":true}""")
             val seen = mutableListOf<Int>()
-            val out = AppUpdater.pushServerApk("127.0.0.1:${okPort - 1}", "tok", apk, sha) { seen.add(it) }
+            var infoMode = ""
+            val out = AppUpdater.pushServerApk(
+                p2pAddr = "127.0.0.1:${okPort - 1}",
+                token = "tok",
+                apkFile = apk,
+                sha256 = sha,
+                onTransferInfo = { mode, _, _ -> infoMode = mode },
+                onProgress = { seen.add(it) }
+            )
             okThread.join(3000)
-            assertEquals("""{"ok":true}""", out)
+            assertEquals("raw", out.mode)
+            assertEquals("raw", infoMode)
+            assertEquals("""{"ok":true}""", out.responseBody)
             assertEquals(100, seen.last())
 
             val (redPort, redThread) = serveOnce("302 Found", "Location: http://127.0.0.1:9/evil\r\n", "")
@@ -377,6 +397,108 @@ class ClientLogicTest {
         } finally {
             dir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun appUpdater_otaUiState_persistsAcrossLifecycleAndEmitsEvent() {
+        val events = mutableListOf<String>()
+        val listener: (String) -> Unit = { events.add(it) }
+        ClientService.addEventListener(listener)
+        try {
+            AppUpdater.updateOtaUiState(active = true, percent = 42, status = "Uploading 42%", target = OtaTarget.SERVER_LOCAL)
+            assertTrue(AppUpdater.otaUiState.active)
+            assertEquals(42, AppUpdater.otaUiState.percent)
+            assertEquals("Uploading 42%", AppUpdater.otaUiState.status)
+            assertEquals(OtaTarget.SERVER_LOCAL, AppUpdater.otaUiState.target)
+            assertTrue(events.contains("ota_progress"))
+
+            AppUpdater.updateOtaUiState(active = true, percent = 150, status = "Installing", target = OtaTarget.SERVER_LOCAL)
+            assertEquals(100, AppUpdater.otaUiState.percent)
+
+            AppUpdater.updateOtaUiState(active = false, percent = null, status = "Done", target = OtaTarget.NONE, toast = "Installed")
+            assertFalse(AppUpdater.otaUiState.active)
+            assertNull(AppUpdater.otaUiState.percent)
+            assertEquals("Done", AppUpdater.otaUiState.status)
+            assertEquals(OtaTarget.NONE, AppUpdater.otaUiState.target)
+            assertEquals("Installed", AppUpdater.consumePendingOtaToast())
+            assertNull(AppUpdater.consumePendingOtaToast())
+        } finally {
+            ClientService.removeEventListener(listener)
+            AppUpdater.otaUiState = OtaUiState()
+            AppUpdater.pendingOtaToast = ""
+        }
+    }
+
+    @Test
+    fun shouldShowTailscaleRestart_hidesWhenTailscaleNotConfiguredAndKeepsOnBackup() {
+        val p2p = ru.gsmbridge.shared.TransportProfile(id = "p2p", type = "p2p", priority = 0, addr = "100.64.0.1:8765", e2eKey = "tok")
+        val mqtt = ru.gsmbridge.shared.TransportProfile(id = "mqtt", type = "mqtt", priority = 1, e2eKey = "k")
+        val vps = ru.gsmbridge.shared.TransportProfile(id = "vps", type = "vps", priority = 0, addr = "https://vps.example", relayClientToken = "c", e2eKey = "e")
+
+        assertTrue(ClientLogic.shouldShowTailscaleRestart("p2p", "100.64.0.1:8765", listOf(p2p, mqtt)))
+        // Temporary failover to Tone Relay still shows Restart Tailscale so user can revive P2P
+        assertTrue(ClientLogic.shouldShowTailscaleRestart("mqtt", "100.64.0.1:8765", listOf(p2p, mqtt)))
+        // VPS + Tone Relay (no Tailscale configured) hides Restart Tailscale
+        assertFalse(ClientLogic.shouldShowTailscaleRestart("vps", "", listOf(vps, mqtt)))
+        assertFalse(ClientLogic.shouldShowTailscaleRestart("mqtt", "", listOf(mqtt)))
+    }
+
+    @Test
+    fun resolveSyncedUiMode_followsFailoverAndRespectsManualSelection() {
+        // Service switches from p2p to mqtt (failover) -> UI updates to mqtt
+        assertEquals("mqtt", ClientLogic.resolveSyncedUiMode("p2p", "p2p", "mqtt"))
+        // Telemetry tick with same service mode -> no-op
+        assertNull(ClientLogic.resolveSyncedUiMode("mqtt", "mqtt", "mqtt"))
+        // User manually selected p2p in UI (before saving) while service is on mqtt -> preserve manual selection
+        assertNull(ClientLogic.resolveSyncedUiMode("p2p", "mqtt", "mqtt"))
+        assertNull(ClientLogic.resolveSyncedUiMode("p2p", "mqtt", "vps"))
+        // Service fails back to p2p when UI is synced with mqtt -> UI follows back to p2p
+        assertEquals("p2p", ClientLogic.resolveSyncedUiMode("mqtt", "mqtt", "p2p"))
+    }
+
+    @Test
+    fun isServiceRestartObserved_detectsDisconnectOrServiceUptimeReset() {
+        assertTrue(ClientLogic.isServiceRestartObserved(prevServiceUptimeSec = 100L, newServiceUptimeSec = 105L, sawDisconnect = true))
+        assertTrue(ClientLogic.isServiceRestartObserved(prevServiceUptimeSec = 120L, newServiceUptimeSec = 3L, sawDisconnect = false))
+        assertFalse(ClientLogic.isServiceRestartObserved(prevServiceUptimeSec = 120L, newServiceUptimeSec = 125L, sawDisconnect = false))
+        assertFalse(ClientLogic.isServiceRestartObserved(prevServiceUptimeSec = 2L, newServiceUptimeSec = 1L, sawDisconnect = false))
+    }
+
+    @Test
+    fun failoverController_waitsFullFailbackIntervalAfterEnteringBackup() {
+        val p2p = ru.gsmbridge.shared.TransportProfile(id = "p2p", type = "p2p", priority = 0, addr = "100.64.0.1:8765", e2eKey = "tok")
+        val mqtt = ru.gsmbridge.shared.TransportProfile(id = "mqtt", type = "mqtt", priority = 1, e2eKey = "k")
+        val profiles = listOf(p2p, mqtt)
+        val fc = FailoverController(failbackIntervalMs = 300_000L)
+
+        // First tick on backup enters backup and MUST NOT immediately trigger failback (regression for lastCheck=0)
+        val d0 = fc.onOnlineTick(profiles, "mqtt", nowMs = 1_000_000L)
+        assertEquals(1, d0.size)
+        assertTrue(d0[0] is FailoverController.Decision.EnteredBackup)
+
+        // 3s and 299.9s later -> still no failback
+        assertTrue(fc.onOnlineTick(profiles, "mqtt", nowMs = 1_003_000L).isEmpty())
+        assertTrue(fc.onOnlineTick(profiles, "mqtt", nowMs = 1_299_999L).isEmpty())
+
+        // At 300s -> attempts failback to primary once, then resets timer
+        val d1 = fc.onOnlineTick(profiles, "mqtt", nowMs = 1_300_000L)
+        assertEquals(1, d1.size)
+        assertEquals("p2p", (d1[0] as FailoverController.Decision.AttemptFailback).primary.id)
+        assertTrue(fc.onOnlineTick(profiles, "mqtt", nowMs = 1_303_000L).isEmpty())
+
+        // Back on primary -> emits RestoredPrimary once
+        val d2 = fc.onOnlineTick(profiles, "p2p", nowMs = 1_310_000L)
+        assertEquals(1, d2.size)
+        assertTrue(d2[0] is FailoverController.Decision.RestoredPrimary)
+        assertTrue(fc.onOnlineTick(profiles, "p2p", nowMs = 1_313_000L).isEmpty())
+    }
+
+    @Test
+    fun preConnectTimeoutMs_givesRelayModesMoreTimeThanP2p() {
+        assertEquals(5_000L, ClientLogic.preConnectTimeoutMs("p2p"))
+        assertEquals(12_000L, ClientLogic.preConnectTimeoutMs("mqtt"))
+        assertEquals(12_000L, ClientLogic.preConnectTimeoutMs("cf"))
+        assertEquals(12_000L, ClientLogic.preConnectTimeoutMs("vps"))
     }
 
     @Test
@@ -417,6 +539,27 @@ class ClientLogicTest {
         assertEquals(6_000L, ClientLogic.callChronometerBaseMs(1_000L, 0L, 10_000L, 15_000L))
         // Resumed after 10s total hold: at t=25s elapsed talking time is 14s
         assertEquals(11_000L, ClientLogic.callChronometerBaseMs(1_000L, 10_000L, 0L, 25_000L))
+    }
+
+    @Test
+    fun isUssdCode_detectsStandardMmiAndRejectsPhoneNumbers() {
+        assertTrue(ClientLogic.isUssdCode("*100#"))
+        assertTrue(ClientLogic.isUssdCode("#100#"))
+        assertTrue(ClientLogic.isUssdCode("*#21#"))
+        assertTrue(ClientLogic.isUssdCode("*100*1#"))
+        assertFalse(ClientLogic.isUssdCode("+79991234567"))
+        assertFalse(ClientLogic.isUssdCode("*100"))
+        assertFalse(ClientLogic.isUssdCode("112"))
+        assertFalse(ClientLogic.isUssdCode("#"))
+    }
+
+    @Test
+    fun formatUptime_formatsDaysHoursAndMinutes() {
+        assertEquals("0м", ClientLogic.formatUptime(42, isRussian = true))
+        assertEquals("35м", ClientLogic.formatUptime(35 * 60, isRussian = true))
+        assertEquals("2ч 15м", ClientLogic.formatUptime(2 * 3600 + 15 * 60, isRussian = true))
+        assertEquals("3д 4ч", ClientLogic.formatUptime(3 * 86400 + 4 * 3600, isRussian = true))
+        assertEquals("3d 4h", ClientLogic.formatUptime(3 * 86400 + 4 * 3600, isRussian = false))
     }
 
     @Test
@@ -499,5 +642,129 @@ class ClientLogicTest {
         assertEquals(0L, resumed.holdStartedAtMs)
         assertEquals(10_000L, resumed.heldTotalMs)
         assertEquals(11_000L, resumed.effectiveConnectedBaseMs(nowMs = 25_000L))
+    }
+
+    @Test
+    fun formatBatteryBadge_showsRecycleEmojiWhenChargeLimitPaused() {
+        assertEquals("78% ♻️", ClientLogic.formatBatteryBadge(78, isCharging = false, chargeLimitActive = true, chargePaused = true))
+        assertEquals("78% ♻️", ClientLogic.formatBatteryBadge(78, isCharging = true, chargeLimitActive = true, chargePaused = true))
+        assertEquals("64% ⚡", ClientLogic.formatBatteryBadge(64, isCharging = true, chargeLimitActive = true, chargePaused = false))
+        assertEquals("74%", ClientLogic.formatBatteryBadge(74, isCharging = false, chargeLimitActive = false, chargePaused = false))
+        assertEquals("Онлайн | 76% ♻️", ClientLogic.formatOnlineNotification(76, false, "Онлайн", chargeLimitActive = true, chargePaused = true))
+    }
+
+    @Test
+    fun transportProfileAndFailoverScheduler_convergeDeterministically() {
+        val p0 = ru.gsmbridge.shared.TransportProfile(id = "p2p", type = "p2p", priority = 0, addr = "100.64.1.2:8765", e2eKey = "k1")
+        val p1 = ru.gsmbridge.shared.TransportProfile(id = "cf", type = "cf", priority = 1, addr = "https://w.dev", relayClientToken = "ct", e2eKey = "k1")
+        val p2 = ru.gsmbridge.shared.TransportProfile(id = "mqtt", type = "mqtt", priority = 2, e2eKey = "k1")
+        val encoded = ru.gsmbridge.shared.TransportProfile.encodeList(listOf(p2, p0, p1), includeServerSecrets = false)
+        val decoded = ru.gsmbridge.shared.TransportProfile.decodeList(encoded)
+        assertEquals(listOf("p2p", "cf", "mqtt"), decoded.map { it.id })
+        assertEquals(listOf(0, 1, 2), decoded.map { it.priority })
+
+        // Within grace period (25s), stays on current profile
+        assertEquals(
+            "p2p",
+            ru.gsmbridge.shared.FailoverScheduler.pickFailoverProfile(
+                decoded, currentProfileId = "p2p", disconnectedSinceMs = 100_000L, nowMs = 110_000L
+            )?.id
+        )
+        // After grace period, Server and Client compute identical UTC slot regardless of when each noticed outage
+        val slotT = 200_000L
+        val serverPick = ru.gsmbridge.shared.FailoverScheduler.pickFailoverProfile(
+            decoded, currentProfileId = "p2p", disconnectedSinceMs = 150_000L, nowMs = slotT
+        )?.id
+        val clientPick = ru.gsmbridge.shared.FailoverScheduler.pickFailoverProfile(
+            decoded, currentProfileId = "cf", disconnectedSinceMs = 165_000L, nowMs = slotT
+        )?.id
+        assertEquals(serverPick, clientPick)
+    }
+
+    @Test
+    fun extractOtpCode_ignoresCardMasksMoneyAndSupportsHyphensAndCyrillicCase() {
+        assertNull(ClientLogic.extractOtpCode("Оплата по карте *4512 на сумму 1500.00 руб"))
+        assertNull(ClientLogic.extractOtpCode("Покупка *9876 на $1200 USD"))
+        assertEquals("123456", ClientLogic.extractOtpCode("Код подтверждения: 123-456"))
+        assertEquals("9042", ClientLogic.extractOtpCode("КОД 9042 для входа"))
+        assertEquals("839201", ClientLogic.extractOtpCode("Карта *4512. Код подтверждения: 839201"))
+    }
+
+    @Test
+    fun isDialablePhone_andUssdPlus_blockAlphaSendersAndAllowMmi() {
+        assertFalse(ClientLogic.isDialablePhone("MCHS112"))
+        assertFalse(ClientLogic.isDialablePhone("T-Bank"))
+        assertFalse(ClientLogic.isDialablePhone("MTS"))
+        assertFalse(ClientLogic.isDialablePhone("   "))
+        assertTrue(ClientLogic.isDialablePhone("+7 (999) 123-45-67"))
+        assertTrue(ClientLogic.isDialablePhone("112"))
+        assertTrue(ClientLogic.isDialablePhone("**21*+79991234567#"))
+        assertEquals("**21*+79991234567#", ClientLogic.normalizeDialNumber("**21*+79991234567#"))
+        assertTrue(ClientLogic.isUssdCode("**21*+79991234567#"))
+        assertEquals("+79991234567", ClientLogic.normalizePhone("\u202A+7 (999) 123-45-67\u202C"))
+    }
+
+    @Test
+    fun formatDateHeader_handlesYearBoundaryYesterday() {
+        val jan1 = Calendar.getInstance().apply {
+            set(2027, Calendar.JANUARY, 1, 9, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val dec31 = Calendar.getInstance().apply {
+            set(2026, Calendar.DECEMBER, 31, 22, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        assertEquals("Вчера", ClientLogic.formatDateHeader(dec31, jan1))
+    }
+
+    @Test
+    fun buildWsUrl_p2pNormalizesIpv6DefaultPortAndBlank() {
+        assertEquals("ws://[fd7a:115c:a1e0::1]:8765/", ClientLogic.buildWsUrl("p2p", "fd7a:115c:a1e0::1"))
+        assertEquals("ws://100.64.1.2:8765/", ClientLogic.buildWsUrl("p2p", "100.64.1.2"))
+        assertEquals("", ClientLogic.buildWsUrl("p2p", "   "))
+    }
+
+    @Test
+    fun callSnapshot_holdBeforeConnectDoesNotAccumulateNegativeChronometer() {
+        val dialing = CallSnapshot(callId = "c-1", state = "dialing", connectedAtMs = 0L)
+        val held = dialing.withHold(true, nowMs = 5_000L)
+        val resumed = held.withHold(false, nowMs = 15_000L)
+        assertEquals(0L, resumed.heldTotalMs)
+        assertEquals(0L, resumed.effectiveConnectedBaseMs(20_000L))
+    }
+
+    @Test
+    fun evaluateOtaTelemetry_detectsRepeatedErrorWhenOtaSeqAdvances() {
+        val notice = ClientService.evaluateOtaTelemetry(
+            updatingUntilMs = 200_000L,
+            restartObserved = false,
+            prevOtaStatus = "sha256_mismatch",
+            nowMs = 150_000L,
+            appVersion = "1.0.4",
+            otaStatus = "sha256_mismatch",
+            otaSeq = 2L,
+            prevOtaSeq = 1L
+        )
+        assertTrue(notice != null && notice.contains("sha256_mismatch"))
+    }
+
+    @Test
+    fun isToneRelayCallBlocked_enforcesTurnRequirementStrictlyOnMqttOnly() {
+        assertTrue(ClientLogic.isToneRelayCallBlocked("mqtt", ""))
+        assertTrue(ClientLogic.isToneRelayCallBlocked("mqtt", "   "))
+        assertTrue(ClientLogic.isToneRelayCallBlocked("mqtt", "invalid-host:3478"))
+        assertFalse(ClientLogic.isToneRelayCallBlocked("mqtt", "turn:turn.example.com:3478"))
+        assertFalse(ClientLogic.isToneRelayCallBlocked("mqtt", "turns:turn.example.com:5349?transport=tcp"))
+        assertFalse(ClientLogic.isToneRelayCallBlocked("p2p", ""))
+        assertFalse(ClientLogic.isToneRelayCallBlocked("cf", ""))
+        assertFalse(ClientLogic.isToneRelayCallBlocked("vps", ""))
+    }
+
+    @Test
+    fun transportProfile_shortTitlesAreConciseAndUnified() {
+        assertEquals("Tailscale", ru.gsmbridge.shared.TransportProfile.shortTitle("p2p"))
+        assertEquals("Tone Relay", ru.gsmbridge.shared.TransportProfile.shortTitle("mqtt"))
+        assertEquals("Cloudflare", ru.gsmbridge.shared.TransportProfile.shortTitle("cf"))
+        assertEquals("VPS", ru.gsmbridge.shared.TransportProfile.shortTitle("vps"))
     }
 }

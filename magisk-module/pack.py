@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import sys
 import zipfile
@@ -69,6 +70,33 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def warn_if_debug_signed(root: Path, apks: list[tuple[str, Path]]) -> None:
+    has_keystore_cfg = (root / "keystore.properties").is_file() or bool(os.getenv("TONE_KEYSTORE_PATH", "").strip())
+    if not has_keystore_cfg:
+        print(
+            "WARNING: keystore.properties (and TONE_KEYSTORE_PATH) not found; "
+            "release APKs may be signed with the Android debug key.",
+            file=sys.stderr,
+        )
+    for label, apk_path in apks:
+        try:
+            with zipfile.ZipFile(apk_path, "r") as zf:
+                cert_entries = [
+                    n for n in zf.namelist()
+                    if n.upper().startswith("META-INF/") and n.upper().endswith((".RSA", ".DSA", ".EC"))
+                ]
+                for entry in cert_entries:
+                    if b"Android Debug" in zf.read(entry):
+                        print(
+                            f"WARNING: {label} ({apk_path.name}) is signed with the Android DEBUG certificate "
+                            f"({entry})! Configure keystore.properties before distributing.",
+                            file=sys.stderr,
+                        )
+                        break
+        except Exception as exc:
+            print(f"WARNING: Could not inspect signing certificate for {label}: {exc}", file=sys.stderr)
+
+
 def main() -> int:
     root = Path(__file__).resolve().parent.parent
     magisk = root / "magisk-module"
@@ -82,8 +110,11 @@ def main() -> int:
     version, version_code = read_module_prop(magisk / "module.prop")
     expected_version_name = version.lstrip("v")
     verify_apk_metadata(server_apk, expected_version_name, version_code, "android-app")
+    apks_to_check = [("android-app", server_apk)]
     if client_apk.is_file():
         verify_apk_metadata(client_apk, expected_version_name, version_code, "client-app")
+        apks_to_check.append(("client-app", client_apk))
+    warn_if_debug_signed(root, apks_to_check)
     dist = root / "dist"
     dist.mkdir(exist_ok=True)
 
@@ -97,6 +128,7 @@ def main() -> int:
     out_zip = dist / f"tone-server-privapp-{version}.zip"
     entries = [
         ("module.prop", to_lf_bytes(magisk / "module.prop"), 0o644),
+        ("service.sh", to_lf_bytes(magisk / "service.sh"), 0o755),
         ("META-INF/com/google/android/update-binary", to_lf_bytes(magisk / "META-INF/com/google/android/update-binary"), 0o755),
         ("META-INF/com/google/android/updater-script", to_lf_bytes(magisk / "META-INF/com/google/android/updater-script"), 0o644),
         ("system/etc/permissions/privapp-permissions-gsmbridge.xml", to_lf_bytes(magisk / "system/etc/permissions/privapp-permissions-gsmbridge.xml"), 0o644),
@@ -116,14 +148,28 @@ def main() -> int:
         bad = zf.testzip()
         if bad is not None:
             raise SystemExit(f"Corrupt ZIP entry: {bad}")
-        if len(zf.infolist()) != 6:
-            raise SystemExit(f"Expected 6 ZIP entries, got {len(zf.infolist())}")
+        if len(zf.infolist()) != 7:
+            raise SystemExit(f"Expected 7 ZIP entries, got {len(zf.infolist())}")
 
     outputs = [out_zip]
+    out_client = dist / "tone-client.apk"
     if client_apk.is_file():
-        out_client = dist / "tone-client.apk"
         shutil.copy2(client_apk, out_client)
         outputs.append(out_client)
+    else:
+        print(f"WARNING: Client release APK is missing: {client_apk}", file=sys.stderr)
+        if out_client.is_file():
+            print(
+                f"WARNING: Existing {out_client.relative_to(root).as_posix()} is STALE and was NOT updated! "
+                "Rebuild client-app or delete the stale file before distributing.",
+                file=sys.stderr,
+            )
+        else:
+            print(
+                "WARNING: dist/tone-client.apk was NOT created. "
+                "Build client-app first: gradle -p client-app testDebugUnitTest assembleRelease --no-daemon",
+                file=sys.stderr,
+            )
 
     for path in outputs:
         size = path.stat().st_size

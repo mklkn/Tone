@@ -23,18 +23,21 @@ class P2pWsServer(
     private val onClientMessage: (type: String, payload: JSONObject) -> Unit,
     private val onClientCountChange: (count: Int) -> Unit,
     private val onLog: (String) -> Unit,
-    private val onPairRedeem: ((candidatePairKey: String) -> JSONObject?)? = null
-) : WebSocketServer(InetSocketAddress("0.0.0.0", port)) {
+    private val onPairRedeem: ((candidatePairKey: String) -> JSONObject?)? = null,
+    private val onStarted: (() -> Unit)? = null,
+    private val onFatalError: ((Exception) -> Unit)? = null
+) : WebSocketServer(InetSocketAddress(port)) {
 
     private val authedClients = CopyOnWriteArraySet<WebSocket>()
 
     init {
         isReuseAddr = true
-        connectionLostTimeout = 25
+        connectionLostTimeout = 10
     }
 
     override fun onStart() {
         onLog("P2P WS listening on port $port")
+        onStarted?.invoke()
     }
 
     override fun onOpen(conn: WebSocket, handshake: ClientHandshake) {
@@ -89,6 +92,7 @@ class P2pWsServer(
 
     override fun onError(conn: WebSocket?, ex: Exception) {
         onLog("P2P WS err: ${ex.message}")
+        if (conn == null) onFatalError?.invoke(ex)
     }
 
     fun sendToClients(type: String, payload: JSONObject): Boolean {

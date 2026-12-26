@@ -96,6 +96,12 @@ object LicensesDialog {
             summaryRu = "Автономный скрипт установки модуля Magisk (topjohnwu/Magisk), входящий в Tone Server Magisk ZIP. Лицензия GNU GPL v3.0 или выше как отдельный установочный скрипт."
         ),
         LicenseEntry(
+            name = "Ethereum Logo (logo_eth.png)",
+            license = "CC BY 4.0",
+            summaryEn = "Ethereum diamond logo (logo_eth.png) by the Ethereum Foundation, licensed under Creative Commons Attribution 4.0 International (https://creativecommons.org/licenses/by/4.0/).",
+            summaryRu = "Логотип Ethereum (logo_eth.png) от Ethereum Foundation используется по лицензии Creative Commons Attribution 4.0 International (https://creativecommons.org/licenses/by/4.0/)."
+        ),
+        LicenseEntry(
             name = "Cryptocurrency & Network Logos",
             license = "Trademark Notice",
             summaryEn = "Cryptocurrency and blockchain network logos shown in the support dialog (USDT, USDC, BTC, ETH, SOL, TRON, TON, BSC, Aptos, Polygon, Base, Arbitrum) are trademarks of their respective owners, used strictly for nominative identification with no affiliation or endorsement.",
@@ -107,7 +113,7 @@ object LicensesDialog {
         context: Context,
         colors: ThemeColors,
         isRussian: Boolean = Locale.getDefault().language.equals("ru", ignoreCase = true)
-    ) {
+    ): AlertDialog {
         val d = context.resources.displayMetrics.density
         val pad = (16 * d).toInt()
         val scroll = ScrollView(context)
@@ -138,7 +144,7 @@ object LicensesDialog {
             container.addView(buildAccordionCard(context, entry, colors, isRussian, d))
         }
 
-        AlertDialog.Builder(context)
+        return AlertDialog.Builder(context)
             .setTitle(if (isRussian) "Лицензии и правила" else "Licenses & Rules")
             .setView(scroll)
             .setPositiveButton(if (isRussian) "Закрыть" else "Close", null)
@@ -212,10 +218,12 @@ object LicensesDialog {
             ).apply { topMargin = (4 * d).toInt() }
             text = if (isRussian) {
                 "• Проект полностью self-hosted: автор (mklkn) не собирает телеметрию, аналитику и персональные данные.\n" +
-                    "• Публичные MQTT-брокеры (EMQX / HiveMQ) предназначены только для нечувствительных тестов: оператор брокера видит IP-адреса и метаданные соединений. Для постоянного использования разворачивайте собственный брокер или relay."
+                    "• Публичные MQTT-брокеры (EMQX / HiveMQ) предназначены только для нечувствительных тестов: оператор брокера видит IP-адреса и метаданные соединений. Для постоянного использования разворачивайте собственный брокер или relay.\n" +
+                    "• Для обхода NAT в WebRTC используются публичные STUN-серверы (Google, Cloudflare, Sipnet), которые видят внешний IP-адрес устройства; приложение также может выполнять фоновую проверку обновлений на GitHub (github.com)."
             } else {
                 "• Fully self-hosted: the author (mklkn) collects no telemetry, analytics, or personal data.\n" +
-                    "• Public MQTT brokers (EMQX / HiveMQ) are intended only for non-sensitive testing: broker operators can observe IP addresses and connection metadata. Deploy your own broker or relay for regular use."
+                    "• Public MQTT brokers (EMQX / HiveMQ) are intended only for non-sensitive testing: broker operators can observe IP addresses and connection metadata. Deploy your own broker or relay for regular use.\n" +
+                    "• WebRTC NAT traversal uses public STUN servers (Google, Cloudflare, Sipnet), which observe the device's public IP address; the app may also perform background update checks against GitHub (github.com)."
             }
             textSize = 12.5f
             setLineSpacing(2f * d, 1.05f)

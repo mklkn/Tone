@@ -94,6 +94,7 @@ export async function generateIceServers(env, fetchImpl = fetch) {
           "Content-Type": "application/json",
         },
         body: JSON.stringify({ ttl: TURN_TTL_SEC }),
+        signal: typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function" ? AbortSignal.timeout(4000) : undefined,
       }
     );
     if (!resp.ok) {
@@ -115,6 +116,10 @@ export class ToneRelayDO extends DurableObject {
     super(ctx, env);
   }
 
+  openSockets(tag) {
+    return this.ctx.getWebSockets(tag).filter((s) => s.readyState === undefined || s.readyState === 1);
+  }
+
   /** Uses env.CLIENT_TOKEN if configured; otherwise auto-generates and persists a 256-bit token in SQLite DO storage. */
   async getOrCreateClientToken() {
     const envTok = (this.env.CLIENT_TOKEN || "").trim();
@@ -128,8 +133,16 @@ export class ToneRelayDO extends DurableObject {
 
   async getCachedIceServers() {
     const now = Date.now();
+    const keyId = (this.env.TURN_KEY_ID || "").trim();
+    const apiToken = (this.env.TURN_KEY_API_TOKEN || "").trim();
     const cached = await this.ctx.storage.get("ice_cache");
-    if (cached && cached.expMs > now && Array.isArray(cached.iceServers) && cached.iceServers.length > 0) {
+    if (
+      cached &&
+      cached.keyId === keyId &&
+      cached.expMs > now &&
+      Array.isArray(cached.iceServers) &&
+      cached.iceServers.length > 0
+    ) {
       return cached.iceServers;
     }
     const iceServers = await generateIceServers(this.env);
@@ -137,10 +150,12 @@ export class ToneRelayDO extends DurableObject {
       (Array.isArray(s?.urls) ? s.urls : [s?.urls]).some((u) => typeof u === "string" && (u.startsWith("turn:") || u.startsWith("turns:")))
     );
     if (hasTurn) {
-      await this.ctx.storage.put("ice_cache", { iceServers, expMs: now + ICE_CACHE_MS });
-    } else if ((this.env.TURN_KEY_ID || "").trim() && (this.env.TURN_KEY_API_TOKEN || "").trim()) {
+      await this.ctx.storage.put("ice_cache", { keyId, iceServers, expMs: now + ICE_CACHE_MS });
+    } else if (keyId && apiToken) {
       // Short negative cache so transient TURN API failures don't hammer Cloudflare on every call.
-      await this.ctx.storage.put("ice_cache", { iceServers, expMs: now + ICE_ERROR_CACHE_MS });
+      await this.ctx.storage.put("ice_cache", { keyId, iceServers, expMs: now + ICE_ERROR_CACHE_MS });
+    } else if (cached && typeof this.ctx.storage.delete === "function") {
+      await this.ctx.storage.delete("ice_cache");
     }
     return iceServers;
   }
@@ -180,7 +195,8 @@ export class ToneRelayDO extends DurableObject {
           try { old.close(4000, "replaced"); } catch {}
         }
       }
-      const clientCount = this.ctx.getWebSockets("client").length;
+      const clients = this.openSockets("client");
+      const clientCount = clients.length;
       safeSend(server, ctrlMsg("relay.welcome", {
         phone_online: true,
         pc_online: clientCount > 0,
@@ -188,13 +204,13 @@ export class ToneRelayDO extends DurableObject {
         client_token: clientToken,
         ice_servers: iceServers,
       }));
-      for (const c of this.ctx.getWebSockets("client")) {
+      for (const c of clients) {
         safeSend(c, ctrlMsg("relay.presence", { online: true }));
       }
     } else {
       this.ctx.acceptWebSocket(server, ["client"]);
-      const phones = this.ctx.getWebSockets("phone");
-      const allClients = this.ctx.getWebSockets("client");
+      const phones = this.openSockets("phone");
+      const allClients = this.openSockets("client");
       safeSend(server, ctrlMsg("relay.welcome", {
         phone_online: phones.length > 0,
         ice_servers: iceServers,
@@ -233,8 +249,8 @@ export class ToneRelayDO extends DurableObject {
       const savedRoom = (await this.ctx.storage.get("room")) || "";
       const expiresAt = (await this.ctx.storage.get("expiresAt")) || 0;
       const used = (await this.ctx.storage.get("used")) || false;
-      const servers = this.ctx.getWebSockets("pair-server");
-      const clients = this.ctx.getWebSockets("pair-client");
+      const servers = this.openSockets("pair-server");
+      const clients = this.openSockets("pair-client");
       if (!room || savedRoom !== room || used || expiresAt <= now || servers.length === 0 || clients.length > 0) {
         return jsonResp({ ok: false, error: "pair_unavailable" }, 410);
       }
@@ -257,7 +273,7 @@ export class ToneRelayDO extends DurableObject {
 
     if (isPair) {
       const targetTag = tags.includes("pair-server") ? "pair-client" : "pair-server";
-      for (const target of this.ctx.getWebSockets(targetTag)) {
+      for (const target of this.openSockets(targetTag)) {
         safeSend(target, message);
       }
       return;
@@ -274,14 +290,21 @@ export class ToneRelayDO extends DurableObject {
       } catch {}
     }
 
+    // Drop any other JSON frame so peers cannot spoof relay.* control messages (E2E frames are opaque Base64).
+    if (typeof message === "string" && message.trimStart().startsWith("{")) {
+      return;
+    }
+
     // Blind forward: E2E ciphertext is never inspected, logged, or stored.
     const targetTag = tags.includes("phone") ? "client" : "phone";
-    for (const target of this.ctx.getWebSockets(targetTag)) {
+    for (const target of this.openSockets(targetTag)) {
       safeSend(target, message);
     }
   }
 
-  async webSocketClose(ws) {
+  async webSocketClose(ws, code, reason) {
+    const c = (code === 1000 || (code >= 3000 && code <= 4999)) ? code : 1000;
+    try { ws.close(c, reason || ""); } catch {}
     await this.handleSocketGone(ws);
   }
 
@@ -292,9 +315,9 @@ export class ToneRelayDO extends DurableObject {
   async handleSocketGone(ws) {
     const tags = this.ctx.getTags(ws);
     if (tags.includes("pair-server")) {
-      const remainingServers = this.ctx.getWebSockets("pair-server").filter((s) => s !== ws);
+      const remainingServers = this.openSockets("pair-server").filter((s) => s !== ws);
       if (remainingServers.length === 0) {
-        for (const c of this.ctx.getWebSockets("pair-client")) {
+        for (const c of this.openSockets("pair-client")) {
           try { c.close(1000, "pair_closed"); } catch {}
         }
         await this.ctx.storage.deleteAll();
@@ -302,15 +325,15 @@ export class ToneRelayDO extends DurableObject {
       return;
     }
     if (tags.includes("phone")) {
-      const remainingPhones = this.ctx.getWebSockets("phone").filter((s) => s !== ws);
+      const remainingPhones = this.openSockets("phone").filter((s) => s !== ws);
       if (remainingPhones.length === 0) {
-        for (const c of this.ctx.getWebSockets("client")) {
+        for (const c of this.openSockets("client")) {
           safeSend(c, ctrlMsg("relay.presence", { online: false }));
         }
       }
     } else if (tags.includes("client")) {
-      const remainingClients = this.ctx.getWebSockets("client").filter((s) => s !== ws);
-      for (const p of this.ctx.getWebSockets("phone")) {
+      const remainingClients = this.openSockets("client").filter((s) => s !== ws);
+      for (const p of this.openSockets("phone")) {
         safeSend(p, ctrlMsg("relay.presence", { online: remainingClients.length > 0, count: remainingClients.length }));
       }
     }

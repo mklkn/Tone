@@ -23,26 +23,28 @@
     <string name="btn_stop">Stop server</string>
     <string name="btn_show_qr">Show QR code (5 min)</string>
     <string name="card_pair_data">Connection details</string>
-    <string name="btn_copy_mqtt">Copy MQTT + TURN key</string>
+    <string name="btn_copy_mqtt">Copy Tone Relay key</string>
     <string name="btn_copy_cf">Copy Worker URL</string>
     <string name="btn_copy_vps">Copy VPS URL</string>
     <string name="btn_copy_p2p">Copy IP and token</string>
 
     <!-- Settings: Connection mode -->
     <string name="card_conn_mode">Connection mode</string>
-    <string name="mode_p2p">Tailscale P2P (recommended)</string>
-    <string name="mode_cf">Cloudflare Workers (E2E + TURN)</string>
-    <string name="mode_mqtt">No Tailscale (MQTT + E2E)</string>
-    <string name="mode_vps">Self-hosted VPS</string>
+    <string name="mode_p2p">Tailscale</string>
+    <string name="mode_cf">Cloudflare</string>
+    <string name="mode_mqtt">Tone Relay</string>
+    <string name="mode_vps">VPS</string>
     <string name="mode_hint_p2p">Most reliable direct WireGuard link with local port 8766 OTA.</string>
     <string name="mode_hint_cf">Free personal E2E relay deployed from your phone browser (no PC needed).</string>
-    <string name="mode_hint_mqtt">Quickest start via encrypted WSS brokers. Public EMQX/HiveMQ brokers are test sandboxes with no SLA and observe connection IP/metadata.</string>
+    <string name="mode_hint_mqtt">SMS &amp; server control work immediately via encrypted WSS. 4G/LTE voice calls require a TURN server (Advanced below). Public EMQX/HiveMQ brokers have no SLA and observe connection IP/metadata.</string>
     <string name="mode_hint_vps">Connect through your own headless FastAPI WSS+E2E relay.</string>
     <string name="hint_vps_url">VPS URL (https://example.com)</string>
     <string name="hint_vps_phone_token">VPS phone token (PHONE_TOKEN)</string>
     <string name="hint_cf_worker_url">Cloudflare Worker URL (https://…)</string>
     <string name="hint_cf_phone_token">Worker secret (PHONE_TOKEN)</string>
-    <string name="btn_cf_gen_token">Generate secret</string>
+    <string name="btn_cf_gen_token">1. Generate secret</string>
+    <string name="btn_cf_deploy">2. Open Deploy to Cloudflare</string>
+    <string name="cf_step3_hint">3. Paste Worker URL and tap \"Save &amp; apply\"</string>
     <string name="btn_cf_help">Guide ?</string>
     <string name="hint_mqtt_broker">WSS broker (empty = EMQX + HiveMQ fallback)</string>
     <string name="hint_turn_url">TURN (opt., for strict 4G): turn:host:3478</string>
@@ -56,7 +58,7 @@
     <!-- Settings: Maintenance & 24/7 -->
     <string name="card_setup_power">Setup &amp; 24/7 power</string>
     <string name="btn_open_setup">Setup &amp; permissions wizard</string>
-    <string name="sw_charge_limit">Charge limit 60–80% (if kernel supports it)</string>
+    <string name="sw_charge_limit" formatted="false">Charge to 80%</string>
     <string name="btn_sync_now">Sync calls / SMS / contacts</string>
 
     <!-- Settings: Theme & Language -->
@@ -77,7 +79,7 @@
     <string name="btn_test_tx">Test TX (2/3)</string>
     <string name="sw_hw_dl_mute">Hardware speaker &amp; mic mute (MediaTek HAL DL/UL_Mute)</string>
     <string name="btn_test_silent">Silence test (DL_Mute)</string>
-    <string name="card_log">Log</string>
+    <string name="card_log">Logs</string>
     <string name="btn_copy_short">Copy</string>
     <string name="btn_clear_short">Clear</string>
 
@@ -90,8 +92,9 @@
     <string name="btn_refresh_qr">Refresh QR</string>
     <string name="btn_rotate_key">Rotate key</string>
     <string name="cf_help_title">Cloudflare setup (no PC)</string>
-    <string name="cf_help_msg">1. Tap \"Generate secret\" — PHONE_TOKEN is copied to clipboard.\n\n2. On your phone browser, open \"Deploy to Cloudflare\" from the repo README and sign in to a free Cloudflare account.\n\n3. Under Worker → Settings → Variables and Secrets, add Secret:\n• PHONE_TOKEN = paste the copied secret.\n• (Opt., for 4G) Realtime → TURN Server → Create TURN key → add TURN_KEY_ID and TURN_KEY_API_TOKEN.\n• CLIENT_TOKEN is not needed — the Worker generates it.\n\n4. Test a direct connection in browser: https://&lt;your-worker&gt;/healthz\n\n5. Paste the Worker URL here → Save &amp; apply → Start server → Show QR → scan in Tone Client.</string>
+    <string name="cf_help_msg">1. Tap \"1. Generate secret\" — PHONE_TOKEN is filled in and copied to clipboard.\n\n2. Tap \"2. Open Deploy to Cloudflare\", sign in to a free Cloudflare account, and connect GitHub.\n\n3. On the \"Set up your application\" screen:\n• Git account — your GitHub account (selected automatically).\n• Repository name — keep default.\n• Project / Worker name — keep tone-cf-relay (or pick your own).\n• Leave build/deploy commands as default → click \"Create and Deploy\" (or \"Deploy\") and wait ~30–60s.\n\n4. In Worker → Settings → Variables and Secrets → Add, create a Secret:\n• PHONE_TOKEN = paste the copied secret → Deploy / Save.\n• (Opt., for 4G) Realtime → TURN Server → Create TURN key → add TURN_KEY_ID and TURN_KEY_API_TOKEN.\n• CLIENT_TOKEN is not needed — the Worker generates it automatically.\n\n5. Paste your Worker URL (https://tone-cf-relay.….workers.dev) in step 3 → tap \"Save &amp; apply\" → \"Start server\" → \"Show QR code\" → scan in Tone Client.</string>
     <string name="toast_cf_token_copied">PHONE_TOKEN created and copied — paste it into Cloudflare</string>
+    <string name="toast_browser_unavailable">Could not open browser</string>
     <string name="toast_tailscale_missing">Tailscale IP not found — enable Tailscale</string>
     <string name="toast_copied">Copied!</string>
     <string name="active_call_title">Active call in progress</string>
@@ -107,7 +110,7 @@
     <string name="pair_err_vps_offline">Wait until connected to VPS relay first</string>
     <string name="pair_err_key_changed">Key changed — tap \"Save &amp; apply\" before showing QR</string>
     <string name="pair_dialog_title">Pair Tone Client</string>
-    <string name="pair_note_mqtt">One-time QR (MQTT + E2E).\nPermanent key is not in the QR — it expires after 1 scan.</string>
+    <string name="pair_note_mqtt">One-time QR (Tone Relay E2E).\nPermanent key is not in the QR — it expires after 1 scan.</string>
     <string name="pair_note_cf">One-time QR (Cloudflare E2E + TURN).\nPermanent key is not in the QR — it expires after 1 scan.</string>
     <string name="pair_note_vps">One-time QR (VPS E2E).\nPermanent key is not in the QR — it expires after 1 scan.</string>
     <string name="pair_note_p2p">One-time QR (P2P Tailscale, %1$s).\nPermanent key is not in the QR — it expires after 1 scan.</string>
@@ -143,4 +146,20 @@
     <!-- About & Licenses -->
     <string name="author_credit">Developer: mklkn</string>
     <string name="btn_licenses">Licenses &amp; terms</string>
+    <string name="btn_manage_profiles">Connection profiles &amp; failover</string>
+    <string name="sw_oem_killer_named">Disable %1$s</string>
+    <string name="profiles_title">Connection profiles</string>
+    <string name="profiles_primary_badge">Primary</string>
+    <string name="profiles_set_primary">Make primary</string>
+    <string name="profiles_enable">Enable for failover</string>
+    <string name="profiles_disable">Disable for failover</string>
+    <string name="profiles_delete">Delete profile</string>
+    <string name="mqtt_advanced_collapsed">Advanced (custom broker / TURN) ▾</string>
+    <string name="mqtt_advanced_expanded">Advanced (custom broker / TURN) ▴</string>
+    <string name="server_backup_fmt">Backup: %1$s ✓</string>
+    <string name="server_backup_wait">pinging…</string>
+    <string name="server_backup_err">unreachable</string>
+    <string name="charge_status_discharge" formatted="false">mode: discharge to 60%</string>
+    <string name="charge_status_charging" formatted="false">mode: charging to 80%</string>
+    <string name="charge_status_idle">mode: USB bypass</string>
 </resources>

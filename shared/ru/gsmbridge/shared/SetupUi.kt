@@ -82,18 +82,25 @@ object SetupUi {
         primaryColor: Int,
         onPrimaryColor: Int,
         onSurfaceColor: Int,
-        outlineColor: Int
+        outlineColor: Int,
+        doneStrokeColor: Int = primaryColor
     ) {
         button.text = if (done) "✓ $doneLabel" else todoLabel
+        val strokePx = (1 * button.context.resources.displayMetrics.density).toInt().coerceAtLeast(1)
         if (done) {
             button.backgroundTintList = ColorStateList.valueOf(primaryColor)
             button.setTextColor(onPrimaryColor)
-            button.strokeWidth = 0
+            if (doneStrokeColor != primaryColor) {
+                button.strokeColor = ColorStateList.valueOf(doneStrokeColor)
+                button.strokeWidth = strokePx
+            } else {
+                button.strokeWidth = 0
+            }
         } else {
             button.backgroundTintList = ColorStateList.valueOf(Color.TRANSPARENT)
             button.setTextColor(onSurfaceColor)
             button.strokeColor = ColorStateList.valueOf(outlineColor)
-            button.strokeWidth = (1 * button.context.resources.displayMetrics.density).toInt().coerceAtLeast(1)
+            button.strokeWidth = strokePx
         }
     }
 

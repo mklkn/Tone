@@ -23,26 +23,28 @@
     <string name="btn_stop">Остановить сервер</string>
     <string name="btn_show_qr">Показать QR-код (5 мин)</string>
     <string name="card_pair_data">Данные подключения</string>
-    <string name="btn_copy_mqtt">Скопировать ключ MQTT + TURN</string>
+    <string name="btn_copy_mqtt">Скопировать ключ Tone Relay</string>
     <string name="btn_copy_cf">Скопировать URL Worker</string>
     <string name="btn_copy_vps">Скопировать URL VPS</string>
     <string name="btn_copy_p2p">Скопировать IP и токен</string>
 
     <!-- Settings: Connection mode -->
     <string name="card_conn_mode">Режим подключения</string>
-    <string name="mode_p2p">Tailscale P2P (рекомендуется)</string>
-    <string name="mode_cf">Cloudflare Workers (E2E + TURN)</string>
-    <string name="mode_mqtt">Без Tailscale (MQTT + E2E)</string>
-    <string name="mode_vps">Свой VPS</string>
+    <string name="mode_p2p">Tailscale</string>
+    <string name="mode_cf">Cloudflare</string>
+    <string name="mode_mqtt">Tone Relay</string>
+    <string name="mode_vps">VPS</string>
     <string name="mode_hint_p2p">Самый стабильный прямой канал WireGuard и локальный OTA (порт 8766).</string>
     <string name="mode_hint_cf">Личный бесплатный E2E-релей из браузера телефона (без ПК).</string>
-    <string name="mode_hint_mqtt">Быстрый старт через WSS-брокеры. Публичные EMQX/HiveMQ — тестовые песочницы без SLA; они видят IP и метаданные подключения.</string>
+    <string name="mode_hint_mqtt">SMS и управление сервером работают сразу через зашифрованный WSS. Для голосовых звонков по 4G/LTE нужен TURN-сервер (в разделе «Дополнительно»). Публичные брокеры EMQX/HiveMQ работают без SLA и видят IP/метаданные.</string>
     <string name="mode_hint_vps">Подключение через ваш собственный headless FastAPI WSS+E2E-релей.</string>
     <string name="hint_vps_url">VPS URL (https://example.com)</string>
     <string name="hint_vps_phone_token">Токен телефона VPS (PHONE_TOKEN)</string>
     <string name="hint_cf_worker_url">Cloudflare Worker URL (https://…)</string>
     <string name="hint_cf_phone_token">Секрет Worker (PHONE_TOKEN)</string>
-    <string name="btn_cf_gen_token">Сгенерировать секрет</string>
+    <string name="btn_cf_gen_token">1. Сгенерировать секрет</string>
+    <string name="btn_cf_deploy">2. Открыть Deploy to Cloudflare</string>
+    <string name="cf_step3_hint">3. Вставьте URL Worker и нажмите «Сохранить и применить»</string>
     <string name="btn_cf_help">Инструкция ?</string>
     <string name="hint_mqtt_broker">Брокер WSS (пусто = EMQX + резерв HiveMQ)</string>
     <string name="hint_turn_url">TURN (опц., для строгого 4G): turn:host:3478</string>
@@ -56,7 +58,7 @@
     <!-- Settings: Maintenance & 24/7 -->
     <string name="card_setup_power">Настройка и питание 24/7</string>
     <string name="btn_open_setup">Мастер настройки и разрешений</string>
-    <string name="sw_charge_limit">Лимит заряда 60–80% (если поддерживается ядром)</string>
+    <string name="sw_charge_limit" formatted="false">Зарядка до 80%</string>
     <string name="btn_sync_now">Синхронизировать звонки / SMS / контакты</string>
 
     <!-- Settings: Theme & Language -->
@@ -77,7 +79,7 @@
     <string name="btn_test_tx">Тест TX (2/3)</string>
     <string name="sw_hw_dl_mute">Аппаратное глушение динамика и микрофона (MediaTek HAL DL/UL_Mute)</string>
     <string name="btn_test_silent">Тест тишины (DL_Mute)</string>
-    <string name="card_log">Журнал</string>
+    <string name="card_log">Логи</string>
     <string name="btn_copy_short">Копировать</string>
     <string name="btn_clear_short">Очистить</string>
 
@@ -90,8 +92,9 @@
     <string name="btn_refresh_qr">Обновить QR</string>
     <string name="btn_rotate_key">Сменить ключ</string>
     <string name="cf_help_title">Настройка Cloudflare (без ПК)</string>
-    <string name="cf_help_msg">1. Нажмите «Сгенерировать секрет» — PHONE_TOKEN скопируется в буфер.\n\n2. В браузере телефона откройте кнопку «Deploy to Cloudflare» из README репозитория и войдите в бесплатный аккаунт Cloudflare.\n\n3. В Worker → Settings → Variables and Secrets добавьте Secret:\n• PHONE_TOKEN = вставить скопированный секрет.\n• (Опц., для 4G) Realtime → TURN Server → Create TURN key → добавьте TURN_KEY_ID и TURN_KEY_API_TOKEN.\n• CLIENT_TOKEN не нужен — Worker создаст его сам.\n\n4. Проверьте прямое подключение в браузере: https://&lt;ваш-worker&gt;/healthz\n\n5. Вставьте URL Worker сюда → «Сохранить и применить» → «Запустить сервер» → «Показать QR-код» → отсканируйте в Tone Client.</string>
+    <string name="cf_help_msg">1. Нажмите «1. Сгенерировать секрет» — PHONE_TOKEN заполнится и скопируется в буфер.\n\n2. Нажмите «2. Открыть Deploy to Cloudflare», войдите в бесплатный аккаунт Cloudflare и подключите GitHub (Connect GitHub).\n\n3. На экране «Set up your application»:\n• Git account — ваш аккаунт GitHub (выбран автоматически).\n• Repository name — оставьте по умолчанию.\n• Project / Worker name — оставьте tone-cf-relay (или укажите своё имя).\n• Команды сборки/деплоя не меняйте → нажмите «Create and Deploy» (или «Deploy») и дождитесь окончания (~30–60 сек).\n\n4. В Worker → Settings → Variables and Secrets → Add добавьте Secret:\n• PHONE_TOKEN = вставьте скопированный секрет → Deploy / Save.\n• (Опц., для 4G) Realtime → TURN Server → Create TURN key → добавьте Secret-переменные TURN_KEY_ID и TURN_KEY_API_TOKEN.\n• CLIENT_TOKEN не нужен — Worker создаст его сам.\n\n5. Вставьте URL Worker (https://tone-cf-relay.….workers.dev) в шаг 3 → «Сохранить и применить» → «Запустить сервер» → «Показать QR-код» → отсканируйте в Tone Client.</string>
     <string name="toast_cf_token_copied">PHONE_TOKEN создан и скопирован — вставьте его в Cloudflare</string>
+    <string name="toast_browser_unavailable">Не удалось открыть браузер</string>
     <string name="toast_tailscale_missing">Tailscale IP не найден — включите Tailscale</string>
     <string name="toast_copied">Скопировано!</string>
     <string name="active_call_title">Идёт активный звонок</string>
@@ -107,7 +110,7 @@
     <string name="pair_err_vps_offline">Сначала дождитесь подключения к VPS-релею</string>
     <string name="pair_err_key_changed">Ключ изменён — нажмите «Сохранить и применить» перед показом QR</string>
     <string name="pair_dialog_title">Привязка Tone Client</string>
-    <string name="pair_note_mqtt">Одноразовый QR (MQTT + E2E).\nПостоянного ключа в QR нет — после 1-го скана код сгорает.</string>
+    <string name="pair_note_mqtt">Одноразовый QR (Tone Relay E2E).\nПостоянного ключа в QR нет — после 1-го скана код сгорает.</string>
     <string name="pair_note_cf">Одноразовый QR (Cloudflare E2E + TURN).\nПостоянного ключа в QR нет — после 1-го скана код сгорает.</string>
     <string name="pair_note_vps">Одноразовый QR (VPS E2E).\nПостоянного ключа в QR нет — после 1-го скана код сгорает.</string>
     <string name="pair_note_p2p">Одноразовый QR (P2P Tailscale, %1$s).\nПостоянного ключа в QR нет — после 1-го скана код сгорает.</string>
@@ -143,4 +146,20 @@
     <!-- About & Licenses -->
     <string name="author_credit">Разработчик: mklkn</string>
     <string name="btn_licenses">Лицензии и правила</string>
+    <string name="btn_manage_profiles">Профили подключения и резерв</string>
+    <string name="sw_oem_killer_named">Отключить %1$s</string>
+    <string name="profiles_title">Профили подключения</string>
+    <string name="profiles_primary_badge">Основной</string>
+    <string name="profiles_set_primary">Сделать основным</string>
+    <string name="profiles_enable">Включить в резерв</string>
+    <string name="profiles_disable">Убрать из резерва</string>
+    <string name="profiles_delete">Удалить профиль</string>
+    <string name="mqtt_advanced_collapsed">Дополнительно (свой брокер / TURN) ▾</string>
+    <string name="mqtt_advanced_expanded">Дополнительно (свой брокер / TURN) ▴</string>
+    <string name="server_backup_fmt">Резерв: %1$s ✓</string>
+    <string name="server_backup_wait">проверка…</string>
+    <string name="server_backup_err">нет доступа</string>
+    <string name="charge_status_discharge" formatted="false">режим: разряд до 60%</string>
+    <string name="charge_status_charging" formatted="false">режим: заряд до 80%</string>
+    <string name="charge_status_idle">режим: обход USB</string>
 </resources>

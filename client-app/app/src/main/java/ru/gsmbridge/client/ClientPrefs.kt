@@ -1,7 +1,10 @@
 package ru.gsmbridge.client
 
 import android.content.Context
+import org.json.JSONArray
 import org.json.JSONObject
+import ru.gsmbridge.shared.SharedHelpers
+import ru.gsmbridge.shared.TransportProfile
 
 class ClientPrefs(context: Context) {
     // MODE_PRIVATE is used intentionally over deprecated EncryptedSharedPreferences for reliable unattended BOOT_COMPLETED recovery after power loss.
@@ -87,6 +90,259 @@ class ClientPrefs(context: Context) {
         get() = prefs.getBoolean("server_charge_limit_enabled", true)
         set(v) = prefs.edit().putBoolean("server_charge_limit_enabled", v).apply()
 
+    var serverOemKillerDisabled: Boolean
+        get() = prefs.getBoolean("server_oem_killer_disabled", false)
+        set(v) = prefs.edit().putBoolean("server_oem_killer_disabled", v).apply()
+
+    var activeProfileId: String
+        get() = prefs.getString("active_profile_id", "")?.trim().orEmpty()
+        set(v) = prefs.edit().putString("active_profile_id", v.trim()).apply()
+
+    fun getTransportProfiles(): List<TransportProfile> {
+        val decoded = TransportProfile.decodeList(prefs.getString("transport_profiles_json", null))
+        if (decoded.isNotEmpty()) return decoded
+        return buildProfilesFromLegacyFields()
+    }
+
+    fun saveTransportProfiles(profiles: List<TransportProfile>) {
+        val norm = TransportProfile.normalizeOrder(profiles)
+        prefs.edit().putString("transport_profiles_json", TransportProfile.encodeList(norm, includeServerSecrets = false)).apply()
+    }
+
+    fun upsertProfile(profile: TransportProfile) {
+        val list = getTransportProfiles().toMutableList()
+        val idx = list.indexOfFirst { it.id == profile.id }
+        if (idx >= 0) list[idx] = profile else list.add(profile)
+        saveTransportProfiles(list)
+    }
+
+    fun activeE2eKey(): String = when (connectionMode) {
+        "p2p" -> token
+        "cf" -> cfE2eKey
+        "vps" -> vpsE2eKey
+        "mqtt" -> mqttToken
+        else -> token.ifBlank { mqttToken }
+    }
+
+    fun syncLegacyFieldsIntoProfiles(makeCurrentPrimary: Boolean = true) {
+        val list = getTransportProfiles().toMutableList()
+        val m = connectionMode
+        val existing = list.firstOrNull { it.id == activeProfileId && it.type == m }
+            ?: list.firstOrNull { it.type == m }
+        val parsedP2pPort = if (m == "p2p") {
+            SharedHelpers.normalizeP2pHostPort(redmiAddr, existing?.p2pPort ?: 8765)
+                ?.second?.coerceIn(1024, 65534)
+                ?: (existing?.p2pPort ?: 8765)
+        } else {
+            existing?.p2pPort ?: 8765
+        }
+        val updated = TransportProfile(
+            id = existing?.id ?: m,
+            type = m,
+            label = existing?.label.orEmpty(),
+            enabled = true,
+            priority = if (makeCurrentPrimary) 0 else (existing?.priority ?: 0),
+            addr = when (m) {
+                "p2p" -> redmiAddr
+                "cf" -> cfWorkerUrl
+                "vps" -> vpsUrl
+                else -> ""
+            },
+            p2pPort = parsedP2pPort,
+            relayClientToken = when (m) {
+                "cf" -> cfClientToken
+                "vps" -> vpsToken
+                else -> ""
+            },
+            e2eKey = when (m) {
+                "p2p" -> token
+                "cf" -> cfE2eKey
+                "vps" -> vpsE2eKey
+                "mqtt" -> mqttToken
+                else -> ""
+            },
+            mqttBrokerUrl = if (m == "mqtt") mqttBrokerUrl else existing?.mqttBrokerUrl.orEmpty(),
+            turnUrl = if (m == "mqtt") turnUrl else existing?.turnUrl.orEmpty(),
+            turnUser = if (m == "mqtt") turnUser else existing?.turnUser.orEmpty(),
+            turnPass = if (m == "mqtt") turnPass else existing?.turnPass.orEmpty()
+        )
+        val merged = if (makeCurrentPrimary) {
+            TransportProfile.promotePrimary(list, updated)
+        } else {
+            val idx = list.indexOfFirst { it.id == updated.id }
+            if (idx >= 0) list[idx] = updated else list.add(0, updated)
+            TransportProfile.normalizeOrder(list)
+        }
+        val backupKey = mqttToken.ifBlank { updated.e2eKey }
+        if (mqttToken.isBlank() && backupKey.isNotBlank()) mqttToken = backupKey
+        val withBackup = TransportProfile.ensureAutoMqttBackup(
+            profiles = merged,
+            fallbackE2eKey = backupKey,
+            mqttBrokerUrl = mqttBrokerUrl,
+            turnUrl = turnUrl,
+            turnUser = turnUser,
+            turnPass = turnPass
+        )
+        saveTransportProfiles(withBackup)
+        activeProfileId = updated.id
+    }
+
+    /**
+     * Merges backup profiles pushed by Tone Server in `phone.welcome` (especially the auto-provisioned
+     * Tone Relay (E2E) profile) without altering the client's current primary transport.
+     */
+    fun mergeRemoteBackupProfiles(profilesArr: JSONArray?, mqttBackupKey: String) {
+        val current = getTransportProfiles().toMutableList()
+        val remoteList = mutableListOf<TransportProfile>()
+        if (profilesArr != null) {
+            for (i in 0 until profilesArr.length()) {
+                val obj = profilesArr.optJSONObject(i) ?: continue
+                TransportProfile.fromJson(obj)?.takeIf { it.isValidForClient() }?.let { remoteList.add(it) }
+            }
+        }
+        for (rp in remoteList) {
+            val idx = current.indexOfFirst { it.type == rp.type }
+            val mergedProfile = if (idx < 0) {
+                val added = rp.copy(priority = current.size)
+                current.add(added)
+                added
+            } else {
+                val ex = current[idx]
+                val mergedAddr = rp.addr.ifBlank { ex.addr }
+                val mergedPort = if (rp.type == "p2p") {
+                    if (rp.p2pPort != 8765) rp.p2pPort
+                    else SharedHelpers.normalizeP2pHostPort(mergedAddr, ex.p2pPort)
+                        ?.second?.coerceIn(1024, 65534) ?: ex.p2pPort
+                } else {
+                    ex.p2pPort
+                }
+                val updated = ex.copy(
+                    enabled = ex.enabled,
+                    addr = mergedAddr,
+                    p2pPort = mergedPort,
+                    relayClientToken = rp.relayClientToken.ifBlank { ex.relayClientToken },
+                    e2eKey = rp.e2eKey.ifBlank { ex.e2eKey },
+                    mqttBrokerUrl = rp.mqttBrokerUrl.ifBlank { ex.mqttBrokerUrl },
+                    turnUrl = rp.turnUrl.ifBlank { ex.turnUrl },
+                    turnUser = rp.turnUser.ifBlank { ex.turnUser },
+                    turnPass = rp.turnPass.ifBlank { ex.turnPass }
+                )
+                current[idx] = updated
+                updated
+            }
+            when (rp.type) {
+                "p2p" -> {
+                    if (rp.addr.isNotBlank()) redmiAddr = formatP2pAddr(rp.addr, mergedProfile.p2pPort)
+                    if (rp.e2eKey.isNotBlank()) token = rp.e2eKey
+                }
+                "cf" -> {
+                    if (rp.addr.isNotBlank()) cfWorkerUrl = rp.addr
+                    if (rp.relayClientToken.isNotBlank()) cfClientToken = rp.relayClientToken
+                    if (rp.e2eKey.isNotBlank()) cfE2eKey = rp.e2eKey
+                }
+                "vps" -> {
+                    if (rp.addr.isNotBlank()) vpsUrl = rp.addr
+                    if (rp.relayClientToken.isNotBlank()) vpsToken = rp.relayClientToken
+                    if (rp.e2eKey.isNotBlank()) vpsE2eKey = rp.e2eKey
+                }
+                "mqtt" -> {
+                    if (rp.e2eKey.isNotBlank()) mqttToken = rp.e2eKey
+                    if (rp.mqttBrokerUrl.isNotBlank()) mqttBrokerUrl = rp.mqttBrokerUrl
+                    if (rp.turnUrl.isNotBlank()) turnUrl = rp.turnUrl
+                    if (rp.turnUser.isNotBlank()) turnUser = rp.turnUser
+                    if (rp.turnPass.isNotBlank()) turnPass = rp.turnPass
+                }
+            }
+        }
+        val cleanMqttKey = mqttBackupKey.trim().ifBlank { mqttToken }.ifBlank { activeE2eKey() }
+        if (cleanMqttKey.isNotBlank() && mqttToken.isBlank()) mqttToken = cleanMqttKey
+        val withBackup = TransportProfile.ensureAutoMqttBackup(
+            profiles = current,
+            fallbackE2eKey = cleanMqttKey,
+            mqttBrokerUrl = mqttBrokerUrl,
+            turnUrl = turnUrl,
+            turnUser = turnUser,
+            turnPass = turnPass
+        )
+        saveTransportProfiles(withBackup)
+    }
+
+    fun applyProfile(profile: TransportProfile) {
+        connectionMode = profile.type
+        activeProfileId = profile.id
+        when (profile.type) {
+            "p2p" -> {
+                if (profile.addr.isNotBlank()) redmiAddr = formatP2pAddr(profile.addr, profile.p2pPort)
+                if (profile.e2eKey.isNotBlank()) token = profile.e2eKey
+            }
+            "cf" -> {
+                if (profile.addr.isNotBlank()) cfWorkerUrl = profile.addr
+                if (profile.relayClientToken.isNotBlank()) cfClientToken = profile.relayClientToken
+                if (profile.e2eKey.isNotBlank()) cfE2eKey = profile.e2eKey
+            }
+            "vps" -> {
+                if (profile.addr.isNotBlank()) vpsUrl = profile.addr
+                if (profile.relayClientToken.isNotBlank()) vpsToken = profile.relayClientToken
+                if (profile.e2eKey.isNotBlank()) vpsE2eKey = profile.e2eKey
+            }
+            "mqtt" -> {
+                if (profile.e2eKey.isNotBlank()) mqttToken = profile.e2eKey
+                mqttBrokerUrl = profile.mqttBrokerUrl
+                turnUrl = profile.turnUrl
+                turnUser = profile.turnUser
+                turnPass = profile.turnPass
+            }
+        }
+    }
+
+    private fun formatP2pAddr(addr: String, p2pPort: Int): String {
+        val trimmed = addr.trim()
+        if (trimmed.isEmpty()) return ""
+        val hasExplicitPort = when {
+            trimmed.startsWith("[") -> trimmed.substringAfter("]", "").startsWith(":")
+            trimmed.count { it == ':' } == 1 -> trimmed.substringAfter(':').substringBefore('/').toIntOrNull() != null
+            else -> false
+        }
+        if (hasExplicitPort || p2pPort == 8765) return trimmed
+        val (host, port) = SharedHelpers.normalizeP2pHostPort(trimmed, p2pPort) ?: return trimmed
+        return "$host:$port"
+    }
+
+    private fun buildProfilesFromLegacyFields(): List<TransportProfile> {
+        val out = mutableListOf<TransportProfile>()
+        val active = connectionMode
+        var prio = 0
+        fun addIfConfigured(type: String) {
+            val p = when (type) {
+                "p2p" -> if (redmiAddr.isNotBlank() && token.isNotBlank()) {
+                    val port = SharedHelpers.normalizeP2pHostPort(redmiAddr)?.second?.coerceIn(1024, 65534) ?: 8765
+                    TransportProfile(
+                        id = "p2p", type = "p2p", priority = prio++, addr = redmiAddr, p2pPort = port, e2eKey = token
+                    )
+                } else null
+                "cf" -> if (cfWorkerUrl.isNotBlank() && cfClientToken.isNotBlank() && cfE2eKey.isNotBlank()) TransportProfile(
+                    id = "cf", type = "cf", priority = prio++, addr = cfWorkerUrl,
+                    relayClientToken = cfClientToken, e2eKey = cfE2eKey
+                ) else null
+                "vps" -> if (vpsUrl.isNotBlank() && vpsToken.isNotBlank() && vpsE2eKey.isNotBlank()) TransportProfile(
+                    id = "vps", type = "vps", priority = prio++, addr = vpsUrl,
+                    relayClientToken = vpsToken, e2eKey = vpsE2eKey
+                ) else null
+                "mqtt" -> if (mqttToken.isNotBlank()) TransportProfile(
+                    id = "mqtt", type = "mqtt", priority = prio++, e2eKey = mqttToken,
+                    mqttBrokerUrl = mqttBrokerUrl, turnUrl = turnUrl, turnUser = turnUser, turnPass = turnPass
+                ) else null
+                else -> null
+            }
+            if (p != null) out.add(p)
+        }
+        addIfConfigured(active)
+        for (t in listOf("p2p", "cf", "vps", "mqtt")) {
+            if (t != active) addIfConfigured(t)
+        }
+        return TransportProfile.normalizeOrder(out)
+    }
+
     var clientEnabled: Boolean
         get() = prefs.getBoolean("client_enabled", true)
         set(v) = prefs.edit().putBoolean("client_enabled", v).apply()
@@ -110,7 +366,7 @@ class ClientPrefs(context: Context) {
         set(v) = prefs.edit().putBoolean("autostart_opened", v).apply()
 
     var autoUpdateEnabled: Boolean
-        get() = prefs.getBoolean("auto_update_enabled", false)
+        get() = prefs.getBoolean("auto_update_enabled", true)
         set(v) = prefs.edit().putBoolean("auto_update_enabled", v).apply()
 
     var lastUpdateCheckMs: Long

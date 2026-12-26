@@ -8,11 +8,12 @@ import android.content.pm.Signature
 import androidx.core.app.NotificationCompat
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import ru.gsmbridge.shared.ApkDeltaCodec
 import ru.gsmbridge.shared.SharedHelpers
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.io.FileOutputStream
+import java.io.InputStream
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -23,6 +24,7 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.zip.GZIPInputStream
 
 /**
  * Tailscale-only HTTP server (p2pPort + 1) accepting signed self-updates for ru.gsmbridge.app.
@@ -32,11 +34,26 @@ class BridgeUpdateServer(
     private val context: Context?,
     private val port: Int,
     private val expectedToken: String,
+    private val baseApkProvider: () -> File? = {
+        context?.let { runCatching { File(it.applicationInfo.sourceDir) }.getOrNull() }
+    },
+    private val otaDirProvider: () -> File? = {
+        context?.let { File(it.cacheDir, "ota") }
+    },
+    private val verifyApk: (File) -> String? = { apkFile ->
+        if (context != null) verifyPackageAndSignature(context, apkFile) else "server_error"
+    },
+    private val installApk: ((apkFile: File, onFinished: () -> Unit) -> Unit)? = null,
+    private val notifyProgress: (text: String, progress: Int?, ongoing: Boolean) -> Unit = { text, progress, ongoing ->
+        context?.let { showOtaNotification(it, text, progress, ongoing) }
+    },
     private val onLog: (String) -> Unit
 ) {
     @Volatile private var running = false
-    private var serverSocket: ServerSocket? = null
+    @Volatile private var serverSocket: ServerSocket? = null
     private var clientPool: ExecutorService? = null
+    @Volatile private var cachedManifest: Pair<String, ApkDeltaCodec.Manifest>? = null
+    @Volatile private var cachedManifestJson: Pair<String, String>? = null
 
     fun start() {
         if (running) return
@@ -44,23 +61,39 @@ class BridgeUpdateServer(
         val pool = Executors.newFixedThreadPool(2)
         clientPool = pool
         Thread {
-            runCatching {
-                val ss = ServerSocket().apply {
-                    reuseAddress = true
-                    bind(InetSocketAddress("0.0.0.0", port), 4)
-                }
-                serverSocket = ss
-                onLog("OTA HTTP listening on port $port (Tailscale only)")
-                while (running) {
-                    val sock = runCatching { ss.accept() }.getOrNull() ?: break
-                    val remoteIp = sock.inetAddress?.hostAddress ?: ""
-                    if (!P2pWsServer.isTailscaleOrLoopback(remoteIp) || !P2pWsServer.isAllowedLocalAddress(sock.localAddress)) {
-                        runCatching { sock.close() }
-                        continue
+            var ss: ServerSocket? = null
+            try {
+                runCatching {
+                    ss = ServerSocket().apply {
+                        reuseAddress = true
+                        bind(InetSocketAddress("0.0.0.0", port), 4)
                     }
-                    runCatching { pool.execute { handleClient(sock) } }.onFailure { runCatching { sock.close() } }
-                }
-            }.onFailure { if (running) onLog("OTA server err: ${it.message}") }
+                    if (!running) return@runCatching
+                    serverSocket = ss
+                    onLog("OTA HTTP listening on port $port (Tailscale only)")
+                    // Pre-warm FastCDC manifest cache in background so GET /update/manifest responds in <10 ms.
+                    if (context != null) {
+                        runCatching {
+                            pool.execute {
+                                runCatching { Thread.sleep(5_000L) }
+                                if (running) loadInstalledManifest()
+                            }
+                        }
+                    }
+                    while (running) {
+                        val sock = runCatching { ss!!.accept() }.getOrNull() ?: break
+                        val remoteIp = sock.inetAddress?.hostAddress ?: ""
+                        if (!P2pWsServer.isTailscaleOrLoopback(remoteIp) || !P2pWsServer.isAllowedLocalAddress(sock.localAddress)) {
+                            runCatching { sock.close() }
+                            continue
+                        }
+                        runCatching { pool.execute { handleClient(sock) } }.onFailure { runCatching { sock.close() } }
+                    }
+                }.onFailure { if (running) onLog("OTA server err: ${it.message}") }
+            } finally {
+                runCatching { ss?.close() }
+                if (serverSocket === ss) serverSocket = null
+            }
         }.start()
     }
 
@@ -87,7 +120,11 @@ class BridgeUpdateServer(
             }
             val lines = headerBlock.split("\r\n")
             val reqParts = lines.firstOrNull()?.split(" ") ?: emptyList()
-            if (reqParts.size < 2 || reqParts[0] != "POST" || reqParts[1].substringBefore("?") != "/update") {
+            val method = reqParts.getOrNull(0).orEmpty()
+            val path = reqParts.getOrNull(1)?.substringBefore("?").orEmpty()
+            val isManifest = method == "GET" && path == "/update/manifest"
+            val isUpload = method == "POST" && path == "/update"
+            if (!isManifest && !isUpload) {
                 writeJson(s, 404, """{"ok":false,"detail":"not_found"}""")
                 return
             }
@@ -102,63 +139,111 @@ class BridgeUpdateServer(
                 writeJson(s, 401, """{"ok":false,"detail":"unauthorized"}""")
                 return
             }
+            if (isManifest) {
+                if (context == null && baseApkProvider() == null) {
+                    writeJson(s, 500, """{"ok":false,"detail":"server_error"}""")
+                    return
+                }
+                handleManifest(s)
+                return
+            }
+            val otaDir = otaDirProvider() ?: run {
+                writeJson(s, 500, """{"ok":false,"detail":"server_error"}""")
+                return
+            }
+
             val expectedSha = headers["x-apk-sha256"].orEmpty().lowercase()
             val len = headers["content-length"]?.toLongOrNull() ?: -1L
             if (!SHA256_REGEX.matches(expectedSha) || len <= 0L || len > MAX_APK_BYTES) {
                 writeJson(s, 400, """{"ok":false,"detail":"invalid_sha256_or_size"}""")
                 return
             }
-
-            val ctx = context ?: run {
-                writeJson(s, 500, """{"ok":false,"detail":"server_error"}""")
+            val deltaMode = headers["x-tone-delta"].orEmpty().trim().lowercase()
+            val contentEncoding = headers["content-encoding"].orEmpty().trim().lowercase()
+            if (deltaMode.isNotEmpty() && deltaMode != ApkDeltaCodec.PROTOCOL_HEADER) {
+                writeJson(s, 400, """{"ok":false,"detail":"unsupported_delta"}""")
                 return
             }
+            if (contentEncoding.isNotEmpty() && contentEncoding != "gzip") {
+                writeJson(s, 400, """{"ok":false,"detail":"unsupported_encoding"}""")
+                return
+            }
+            val baseApk = if (deltaMode == ApkDeltaCodec.PROTOCOL_HEADER) {
+                val src = baseApkProvider()
+                if (src == null || !src.isFile || !src.canRead()) {
+                    writeJson(s, 409, """{"ok":false,"detail":"base_unavailable"}""")
+                    return
+                }
+                val reqBaseSha = headers["x-base-sha256"].orEmpty().trim().lowercase()
+                if (reqBaseSha.isNotEmpty()) {
+                    val curManifest = loadInstalledManifest()?.first
+                    if (curManifest == null || curManifest.baseSha256 != reqBaseSha) {
+                        writeJson(s, 409, """{"ok":false,"detail":"base_changed"}""")
+                        return
+                    }
+                }
+                src
+            } else {
+                null
+            }
+
             if (!installing.compareAndSet(false, true)) {
                 writeJson(s, 409, """{"ok":false,"detail":"update_in_progress"}""")
                 return
             }
+            updateOtaStatus("")
             var handedOffToInstaller = false
-            val apkFile = File(File(ctx.cacheDir, "ota").apply { mkdirs() }, "bridge_update.apk")
+            val apkFile = File(otaDir.apply { mkdirs() }, "bridge_update.apk")
             try {
                 runCatching {
                     if (apkFile.exists()) apkFile.delete()
                     val startMs = System.currentTimeMillis()
-                    onLog("OTA receiving ${len / 1024} KB from $remoteIp...")
-                    showOtaNotification(ctx, "Receiving update: 0%", progress = 0)
+                    val modeTag = when {
+                        baseApk != null -> "delta+gzip"
+                        contentEncoding == "gzip" -> "gzip"
+                        else -> "raw"
+                    }
+                    onLog("OTA receiving ${len / 1024} KB ($modeTag) from $remoteIp...")
+                    notifyProgress("Receiving update: 0%", 0, true)
                     val md = MessageDigest.getInstance("SHA-256")
-                    var remaining = len
-                    var received = 0L
                     var lastPct = 0
-                    val buf = ByteArray(64 * 1024)
-                    java.io.BufferedOutputStream(FileOutputStream(apkFile), 64 * 1024).use { fos ->
-                        while (remaining > 0L) {
-                            val n = bis.read(buf, 0, minOf(buf.size.toLong(), remaining).toInt())
-                            if (n < 0) error("truncated_upload")
-                            md.update(buf, 0, n)
-                            fos.write(buf, 0, n)
-                            remaining -= n
-                            received += n
-                            val pct = ((received * 100L) / len).toInt().coerceIn(0, 100)
-                            if (pct == 100 || pct - lastPct >= 5) {
-                                lastPct = pct
-                                showOtaNotification(ctx, "Receiving update: $pct%", progress = pct)
-                            }
+                    val bounded = BoundedProgressInputStream(bis, len) { pct ->
+                        if (pct == 100 || pct - lastPct >= 5) {
+                            lastPct = pct
+                            notifyProgress("Receiving update: $pct%", pct, true)
                         }
                     }
-                    onLog("OTA received in ${System.currentTimeMillis() - startMs}ms, verifying...")
-                    showOtaNotification(ctx, "Verifying update…", progress = -1)
+                    val outBytes = when {
+                        baseApk != null -> ApkDeltaCodec.applyDelta(
+                            baseFile = baseApk,
+                            deltaInput = bounded,
+                            gzipCompressed = (contentEncoding == "gzip"),
+                            outFile = apkFile,
+                            maxBytes = MAX_APK_BYTES,
+                            digest = md
+                        )
+                        contentEncoding == "gzip" -> GZIPInputStream(bounded, 64 * 1024).use { gz ->
+                            SharedHelpers.copyBounded(gz, apkFile, MAX_APK_BYTES, digest = md)
+                        }
+                        else -> SharedHelpers.copyBounded(bounded, apkFile, MAX_APK_BYTES, digest = md)
+                    }
+                    bounded.drainRemaining()
+                    onLog("OTA received ${len / 1024} KB -> ${outBytes / 1024} KB ($modeTag) in ${System.currentTimeMillis() - startMs}ms, verifying...")
+                    notifyProgress("Verifying update…", -1, true)
                     val actualSha = md.digest().joinToString("") { "%02x".format(it) }
                     if (actualSha != expectedSha) {
                         apkFile.delete()
-                        showOtaNotification(ctx, "OTA failed: sha256_mismatch", progress = null, ongoing = false)
+                        updateOtaStatus("exit=1: sha256_mismatch")
+                        notifyProgress("OTA failed: sha256_mismatch", null, false)
                         writeJson(s, 400, """{"ok":false,"detail":"sha256_mismatch"}""")
                         return
                     }
-                    val checkErr = verifyPackageAndSignature(ctx, apkFile)
+                    val checkErr = verifyApk(apkFile)
                     if (checkErr != null) {
                         apkFile.delete()
+                        updateOtaStatus("exit=1: ${checkErr.take(120)}")
                         onLog("OTA rejected: $checkErr")
-                        showOtaNotification(ctx, "OTA rejected: $checkErr", progress = null, ongoing = false)
+                        notifyProgress("OTA rejected: $checkErr", null, false)
                         writeJson(s, 403, """{"ok":false,"detail":"$checkErr"}""")
                         return
                     }
@@ -166,16 +251,96 @@ class BridgeUpdateServer(
                     writeJson(s, 200, """{"ok":true,"detail":"installing"}""")
                     // Delay so HTTP 200 flushes cleanly before pm install restarts this process.
                     handedOffToInstaller = true
-                    runPmInstallAsync(ctx, apkFile, delayMs = 400L, onLog = onLog)
+                    val customInstaller = installApk
+                    if (customInstaller != null) {
+                        customInstaller(apkFile) { installing.set(false) }
+                    } else {
+                        val ctx = context ?: run {
+                            installing.set(false)
+                            return
+                        }
+                        runPmInstallAsync(ctx, apkFile, delayMs = 400L, onLog = onLog)
+                    }
                 }.onFailure {
                     runCatching { apkFile.delete() }
+                    updateOtaStatus("exit=1: ${(it.message ?: "server_error").take(120)}")
                     onLog("OTA err: ${it.message}")
-                    showOtaNotification(ctx, "OTA failed: ${it.message ?: "server_error"}", progress = null, ongoing = false)
+                    notifyProgress("OTA failed: ${it.message ?: "server_error"}", null, false)
                     runCatching { writeJson(s, 500, """{"ok":false,"detail":"server_error"}""") }
                 }
             } finally {
                 if (!handedOffToInstaller) installing.set(false)
             }
+        }
+    }
+
+    private fun handleManifest(sock: Socket) {
+        val loaded = loadInstalledManifest()
+        val json = loaded?.second
+            ?: """{"version":1,"gzip":true,"base_sha256":"","base_size":0,"chunks":[]}"""
+        writeJson(sock, 200, json)
+    }
+
+    private fun loadInstalledManifest(): Pair<ApkDeltaCodec.Manifest, String>? {
+        val file = baseApkProvider() ?: return null
+        if (!file.isFile || !file.canRead()) return null
+        val key = "${file.absolutePath}:${file.lastModified()}:${file.length()}"
+        val cManifest = cachedManifest
+        val cJson = cachedManifestJson
+        if (cManifest != null && cJson != null && cManifest.first == key && cJson.first == key) {
+            return cManifest.second to cJson.second
+        }
+        return runCatching {
+            val manifest = ApkDeltaCodec.indexFile(file)
+            val json = ApkDeltaCodec.serializeManifest(manifest)
+            cachedManifest = key to manifest
+            cachedManifestJson = key to json
+            manifest to json
+        }.getOrNull()
+    }
+
+    private class BoundedProgressInputStream(
+        private val upstream: InputStream,
+        private val totalLen: Long,
+        private val onPercent: (Int) -> Unit
+    ) : InputStream() {
+        private var remaining = totalLen
+        private var received = 0L
+
+        override fun read(): Int {
+            if (remaining <= 0L) return -1
+            val b = upstream.read()
+            if (b < 0) error("truncated_upload")
+            remaining--
+            received++
+            emit()
+            return b
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (remaining <= 0L) return -1
+            val toRead = minOf(len.toLong(), remaining).toInt()
+            val n = upstream.read(b, off, toRead)
+            if (n < 0) error("truncated_upload")
+            remaining -= n
+            received += n
+            emit()
+            return n
+        }
+
+        fun drainRemaining() {
+            if (remaining <= 0L) return
+            val buf = ByteArray(8192)
+            while (remaining > 0L) {
+                val n = upstream.read(buf, 0, minOf(buf.size.toLong(), remaining).toInt())
+                if (n < 0) error("truncated_upload")
+                remaining -= n
+            }
+        }
+
+        private fun emit() {
+            val pct = ((received * 100L) / totalLen.coerceAtLeast(1L)).toInt().coerceIn(0, 100)
+            onPercent(pct)
         }
     }
 
@@ -216,10 +381,19 @@ class BridgeUpdateServer(
 
     companion object {
         @Volatile var lastOtaStatus: String = ""
+        @Volatile var lastOtaSeq: Long = 0L
+        private val otaStatusLock = Any()
         private const val NOTIF_OTA = 1002
         private val installing = AtomicBoolean(false)
         private const val MAX_APK_BYTES = SharedHelpers.MAX_SERVER_APK_BYTES
         private const val ALLOWED_GH_PATH_PREFIX = "/mklkn/tone/releases/download/"
+
+        private fun updateOtaStatus(status: String) {
+            synchronized(otaStatusLock) {
+                lastOtaStatus = status
+                lastOtaSeq++
+            }
+        }
 
         private fun showOtaNotification(context: Context, text: String, progress: Int? = null, ongoing: Boolean = true) {
             val b = NotificationCompat.Builder(context, BridgeService.CHANNEL_ID)
@@ -252,9 +426,16 @@ class BridgeUpdateServer(
             val uri = runCatching { URI(raw.trim()) }.getOrNull() ?: return false
             if (!"https".equals(uri.scheme, ignoreCase = true)) return false
             if (!"github.com".equals(uri.host, ignoreCase = true)) return false
+            if (uri.port != -1 && uri.port != 443) return false
             if (uri.rawUserInfo != null) return false
-            val path = uri.rawPath.orEmpty()
-            return path.startsWith(ALLOWED_GH_PATH_PREFIX, ignoreCase = true) && !path.contains("..")
+            val rawPath = uri.rawPath.orEmpty()
+            val decodedPath = uri.path.orEmpty()
+            if (!rawPath.startsWith(ALLOWED_GH_PATH_PREFIX, ignoreCase = true)) return false
+            if (!decodedPath.startsWith(ALLOWED_GH_PATH_PREFIX, ignoreCase = true)) return false
+            if (rawPath.contains("..") || decodedPath.contains("..")) return false
+            if (rawPath.contains('\\') || decodedPath.contains('\\')) return false
+            if (rawPath.contains("%2e", ignoreCase = true) || rawPath.contains("%5c", ignoreCase = true)) return false
+            return true
         }
 
         /** Downloads an official mklkn/tone release asset directly over HTTPS and installs it via pm install. */
@@ -266,7 +447,7 @@ class BridgeUpdateServer(
             onDone: () -> Unit
         ) {
             val fail: (String) -> Unit = { reason ->
-                lastOtaStatus = "exit=1: ${reason.take(120)}"
+                updateOtaStatus("exit=1: ${reason.take(120)}")
                 onLog("GitHub OTA failed: $reason")
                 onDone()
             }
@@ -283,6 +464,7 @@ class BridgeUpdateServer(
                 onLog("GitHub OTA skipped: update_in_progress")
                 return
             }
+            updateOtaStatus("")
             Thread {
                 var handedOff = false
                 val dir = File(context.cacheDir, "ota").apply { mkdirs() }
@@ -300,9 +482,17 @@ class BridgeUpdateServer(
                             if (!resp.isSuccessful) error("http_${resp.code}")
                             if (!resp.request.url.isHttps) error("non_https_redirect")
                             val body = resp.body ?: error("empty_body")
+                            var lastPct = Int.MIN_VALUE
+                            var lastNotifMs = 0L
                             SharedHelpers.copyBounded(body.byteStream(), rawFile, MAX_APK_BYTES, md, body.contentLength()) { pct ->
-                                val t = if (pct < 0) "Downloading update…" else "Downloading: $pct%"
-                                showOtaNotification(context, t, progress = pct)
+                                val now = System.currentTimeMillis()
+                                val isBoundary = pct <= 0 || pct >= 100
+                                if (isBoundary || kotlin.math.abs(pct - lastPct) >= 5 || now - lastNotifMs >= 300L) {
+                                    lastPct = pct
+                                    lastNotifMs = now
+                                    val t = if (pct < 0) "Downloading update…" else "Downloading: $pct%"
+                                    showOtaNotification(context, t, progress = pct)
+                                }
                             }
                         }
                         showOtaNotification(context, "Verifying update…", progress = -1)
@@ -328,15 +518,29 @@ class BridgeUpdateServer(
             }.start()
         }
 
+        internal fun buildPmInstallCommand(safePath: String, size: Long, pkg: String = "ru.gsmbridge.app"): String {
+            val watchdog = "i=0; while kill -0 \"\$1\" 2>/dev/null && [ \"\$i\" -lt 95 ]; do sleep 1; i=\$((i+1)); done; " +
+                "sleep 2; rm -f \"\$2\"; " +
+                "if ! pidof \"\$3\" >/dev/null 2>&1; then " +
+                "am start-foreground-service --user 0 -n \"\$3/.BridgeService\" >/dev/null 2>&1 || " +
+                "am startservice --user 0 -n \"\$3/.BridgeService\" >/dev/null 2>&1 || true; " +
+                "sleep 3; pidof \"\$3\" >/dev/null 2>&1 || " +
+                "am start-foreground-service --user 0 -n \"\$3/.BridgeService\" >/dev/null 2>&1 || true; " +
+                "fi"
+            return "P=\$\$; nohup sh -c '$watchdog' _ \"\$P\" '$safePath' '$pkg' </dev/null >/dev/null 2>&1 & " +
+                "cat '$safePath' | pm install -r -S $size"
+        }
+
         private fun runPmInstallAsync(context: Context, apkFile: File, delayMs: Long, onLog: (String) -> Unit, onDone: (() -> Unit)? = null) {
             showOtaNotification(context, "Installing update…", progress = -1)
             val safePath = apkFile.absolutePath.replace("'", "")
             val size = apkFile.length()
+            val pkg = context.packageName.replace("'", "")
             Thread {
                 try {
                     if (delayMs > 0L) runCatching { Thread.sleep(delayMs) }
-                    val (code, out) = RootHelper.exec("cat '$safePath' | pm install -r -d -S $size", 90)
-                    lastOtaStatus = "exit=$code: ${out.take(120)}"
+                    val (code, out) = RootHelper.exec(buildPmInstallCommand(safePath, size, pkg), 90)
+                    updateOtaStatus("exit=$code: ${out.take(120)}")
                     onLog("OTA pm install $lastOtaStatus")
                     showOtaNotification(context, if (code == 0) "Update installed" else "Install failed ($code)", progress = null, ongoing = false)
                     onDone?.invoke()
@@ -354,6 +558,7 @@ class BridgeUpdateServer(
             val installed = pm.getPackageInfo(context.packageName, flags)
             val archive = pm.getPackageArchiveInfo(apkFile.absolutePath, flags) ?: return "invalid_apk"
             if (archive.packageName != context.packageName) return "package_mismatch"
+            if (archive.longVersionCode < installed.longVersionCode) return "downgrade_rejected"
             val instSigs = extractCertHashes(installed)
             val archSigs = extractCertHashes(archive)
             if (certsMatch(instSigs, archSigs)) return null

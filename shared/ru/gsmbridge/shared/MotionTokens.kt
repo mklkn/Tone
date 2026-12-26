@@ -4,8 +4,13 @@ import android.animation.ObjectAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.provider.Settings
+import android.transition.ChangeBounds
+import android.transition.Fade
+import android.transition.TransitionManager
+import android.transition.TransitionSet
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.animation.PathInterpolator
 
 /** Shared UX & motion tokens (ux-motion-principles + fluid-ui-controls). */
@@ -31,14 +36,16 @@ object MotionTokens {
     @SuppressLint("ClickableViewAccessibility")
     fun attachPressSquash(view: View, pressedScale: Float = 0.95f) {
         view.setOnTouchListener { v, ev ->
-            if (!isReducedMotion(v.context)) {
-                when (ev.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> {
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    if (!isReducedMotion(v.context)) {
                         v.animate().cancel()
                         v.animate().scaleX(pressedScale).scaleY(pressedScale)
                             .setDuration(DUR_INSTANT).setInterpolator(EASE_OUT).start()
                     }
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (!isReducedMotion(v.context)) {
                         v.animate().cancel()
                         v.animate().scaleX(1f).scaleY(1f)
                             .setDuration(DUR_FAST).setInterpolator(EASE_OUT).start()
@@ -60,6 +67,47 @@ object MotionTokens {
             duration = 340L
             interpolator = EASE_IN_OUT
             start()
+        }
+    }
+
+    /**
+     * Smooth contextual expand/collapse reflow (ChangeBounds + two-phase Fade, ease-out)
+     * per product-ui-ux-craft. Skips animation cleanly when Reduced Motion is enabled.
+     */
+    fun beginExpandTransition(sceneRoot: ViewGroup?, durationMs: Long = DUR_BASE) {
+        if (sceneRoot == null || isReducedMotion(sceneRoot.context)) return
+        TransitionManager.endTransitions(sceneRoot)
+        val set = TransitionSet().apply {
+            ordering = TransitionSet.ORDERING_TOGETHER
+            addTransition(ChangeBounds().apply {
+                duration = durationMs
+                interpolator = EASE_OUT
+            })
+            addTransition(Fade(Fade.IN).apply {
+                duration = DUR_FAST
+                startDelay = 40L
+                interpolator = EASE_OUT
+            })
+            addTransition(Fade(Fade.OUT).apply {
+                duration = DUR_INSTANT
+                interpolator = EASE_IN
+            })
+        }
+        TransitionManager.beginDelayedTransition(sceneRoot, set)
+    }
+
+    /** Smoothly rotates an expand/collapse chevron (0° <-> 180°), honoring Reduced Motion. */
+    fun animateChevron(chevron: View, expanded: Boolean, durationMs: Long = DUR_BASE) {
+        val target = if (expanded) 180f else 0f
+        chevron.animate().cancel()
+        if (isReducedMotion(chevron.context)) {
+            chevron.rotation = target
+        } else {
+            chevron.animate()
+                .rotation(target)
+                .setDuration(durationMs)
+                .setInterpolator(EASE_OUT)
+                .start()
         }
     }
 }

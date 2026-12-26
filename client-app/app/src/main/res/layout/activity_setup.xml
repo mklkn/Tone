@@ -104,9 +104,9 @@
             android:layout_height="52dp"
             android:layout_marginTop="18dp"
             android:text="@string/setup_done"
-            android:textColor="@color/on_primary"
+            android:textColor="@color/setup_cta_text"
             android:textStyle="bold"
-            app:backgroundTint="@color/primary"
+            app:backgroundTint="@color/setup_cta_bg"
             app:cornerRadius="26dp" />
     </LinearLayout>
 </ScrollView>

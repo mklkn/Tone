@@ -1,9 +1,16 @@
 package ru.gsmbridge.shared
 
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
+import android.content.Context
 import android.os.Build
+import android.os.PersistableBundle
 import org.json.JSONArray
 import org.json.JSONObject
 import org.webrtc.PeerConnection
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
@@ -11,12 +18,17 @@ import java.net.URI
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.zip.ZipFile
+import java.util.zip.ZipInputStream
 
 /** Small shared WebRTC and network helpers used by both Tone Server and Tone Client. */
 object SharedHelpers {
     const val MAX_SERVER_APK_BYTES = 60L * 1024L * 1024L
     const val MAGISK_APK_ENTRY = "system/priv-app/GsmBridge/GsmBridge.apk"
-    private val opusFmtpRegex = Regex("a=fmtp:(\\d+) minptime=10;useinbandfec=1")
+    private const val IO_BUF_BYTES = 256 * 1024
+    private val opusRtpmapRegex = Regex("^a=rtpmap:(\\d+)\\s+opus/48000(?:/\\d+)?[ \\t]*\\r?$", setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE))
+    private val fmtpLineRegex = Regex("^a=fmtp:(\\d+)\\s+([^\\r\\n]+)", setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE))
+    private val anySchemePrefixRegex = Regex("^[a-z][a-z0-9+.-]*://", RegexOption.IGNORE_CASE)
+    private val turnUrlRegex = Regex("^(?:turns?|stuns?):[^\\s,]+$", RegexOption.IGNORE_CASE)
 
     fun copyBounded(
         input: InputStream,
@@ -29,8 +41,8 @@ object SharedHelpers {
         var total = 0L
         var lastPct = Int.MIN_VALUE
         if (onProgress != null && totalBytes <= 0L) onProgress(-1)
-        FileOutputStream(outFile).use { out ->
-            val buf = ByteArray(16 * 1024)
+        BufferedOutputStream(FileOutputStream(outFile), IO_BUF_BYTES).use { out ->
+            val buf = ByteArray(IO_BUF_BYTES)
             var n = input.read(buf)
             while (n >= 0) {
                 if (n > 0) {
@@ -52,28 +64,28 @@ object SharedHelpers {
         return total
     }
 
-    /** Accepts either a Tone Server APK or a Magisk ZIP; returns (apkFileToInstall, sha256Hex). */
+    /** Accepts either a Tone Server APK or a Magisk ZIP; extracts and hashes in a single pass. */
     fun extractServerApkAndSha256(
         pickedFile: File,
         extractedApkOut: File,
         maxBytes: Long = MAX_SERVER_APK_BYTES
     ): Pair<File, String> {
+        val md = MessageDigest.getInstance("SHA-256")
         val target = ZipFile(pickedFile).use { zf ->
             val magiskEntry = zf.getEntry(MAGISK_APK_ENTRY)
             if (magiskEntry != null) {
                 zf.getInputStream(magiskEntry).use { input ->
-                    copyBounded(input, extractedApkOut, maxBytes)
+                    copyBounded(input, extractedApkOut, maxBytes, digest = md)
                 }
-                extractedApkOut
+                return extractedApkOut to md.digest().joinToString("") { "%02x".format(it) }
             } else if (zf.getEntry("AndroidManifest.xml") != null) {
                 pickedFile
             } else {
                 error("File does not look like a Tone Server APK or Magisk ZIP")
             }
         }
-        val md = MessageDigest.getInstance("SHA-256")
-        target.inputStream().use { input ->
-            val buf = ByteArray(16 * 1024)
+        BufferedInputStream(target.inputStream(), IO_BUF_BYTES).use { input ->
+            val buf = ByteArray(IO_BUF_BYTES)
             var n = input.read(buf)
             while (n >= 0) {
                 if (n > 0) md.update(buf, 0, n)
@@ -81,6 +93,43 @@ object SharedHelpers {
             }
         }
         return target to md.digest().joinToString("") { "%02x".format(it) }
+    }
+
+    /**
+     * Streams a Magisk ZIP or raw APK directly from a content URI without copying the whole ZIP first.
+     * Computes SHA-256 on the fly in one pass.
+     */
+    fun extractServerApkFromStream(
+        openStream: () -> InputStream?,
+        extractedApkOut: File,
+        maxBytes: Long = MAX_SERVER_APK_BYTES
+    ): Pair<File, String> {
+        val md = MessageDigest.getInstance("SHA-256")
+        var sawManifest = false
+        val first = openStream() ?: error("Failed to read file")
+        first.use { raw ->
+            ZipInputStream(BufferedInputStream(raw, IO_BUF_BYTES)).use { zis ->
+                var entry = zis.nextEntry
+                while (entry != null) {
+                    val name = entry.name
+                    if (name == MAGISK_APK_ENTRY) {
+                        copyBounded(zis, extractedApkOut, maxBytes, digest = md)
+                        return extractedApkOut to md.digest().joinToString("") { "%02x".format(it) }
+                    }
+                    if (name == "AndroidManifest.xml") {
+                        sawManifest = true
+                        break
+                    }
+                    entry = zis.nextEntry
+                }
+            }
+        }
+        if (!sawManifest) error("File does not look like a Tone Server APK or Magisk ZIP")
+        val second = openStream() ?: error("Failed to read file")
+        second.use { raw ->
+            copyBounded(raw, extractedApkOut, maxBytes, digest = md)
+        }
+        return extractedApkOut to md.digest().joinToString("") { "%02x".format(it) }
     }
 
     private val KNOWN_RELAY_WS_SUFFIXES = listOf(
@@ -98,11 +147,11 @@ object SharedHelpers {
         val rest = if (schemeEnd > 0) trimmed.substring(schemeEnd + 3) else trimmed
         val candidate = "wss://$rest"
         val host = runCatching { URI(candidate).host?.lowercase(Locale.ROOT)?.trim('[', ']') }.getOrNull()
-        val isLocal = host == "127.0.0.1" || host == "localhost" || host == "::1"
+        val isLocal = host == "127.0.0.1" || host == "localhost" || host == "::1" || host == "0:0:0:0:0:0:0:1"
         return when (scheme) {
             "wss", "https", "mqtts" -> "wss://$rest"
             "ws", "http", "mqtt" -> if (isLocal) "ws://$rest" else "wss://$rest"
-            "" -> "wss://$trimmed"
+            "" -> if (isLocal) "ws://$trimmed" else "wss://$trimmed"
             else -> trimmed
         }
     }
@@ -112,7 +161,12 @@ object SharedHelpers {
 
     /** Builds a TLS WSS URL for a relay endpoint, allowing ws:// only on exact loopback hosts. */
     fun buildRelayWsUrl(rawBaseUrl: String, path: String): String {
-        var base = normalizeWsScheme(rawBaseUrl).trimEnd('/')
+        if (rawBaseUrl.isBlank()) return ""
+        var base = normalizeWsScheme(rawBaseUrl)
+            .substringBefore('#')
+            .substringBefore('?')
+            .trimEnd('/')
+        if (base.isEmpty()) return ""
         val baseLower = base.lowercase(Locale.ROOT)
         for (suffix in KNOWN_RELAY_WS_SUFFIXES) {
             if (baseLower.endsWith(suffix)) {
@@ -121,11 +175,85 @@ object SharedHelpers {
             }
         }
         val cleanPath = if (path.startsWith("/")) path else "/$path"
-        return if (base.contains("/ws/", ignoreCase = true)) base else "$base$cleanPath"
+        if (!cleanPath.contains('?') && (base.endsWith(cleanPath, ignoreCase = true) || base.contains("/ws/", ignoreCase = true))) {
+            return base
+        }
+        return "$base$cleanPath"
     }
 
-    fun preferOpusFec(sdp: String): String =
-        sdp.replace(opusFmtpRegex, "a=fmtp:$1 minptime=10;useinbandfec=1;usedtx=1;maxaveragebitrate=32000")
+    /**
+     * Parses a P2P host/port string (IPv4, hostname, bare or bracketed IPv6, optional scheme/path/:port).
+     * Returns (bracketedOrIpv4Host, clampedPort) or null if blank or malformed.
+     */
+    fun normalizeP2pHostPort(raw: String, defaultPort: Int = 8765): Pair<String, Int>? {
+        val clean = raw.trim()
+            .replaceFirst(anySchemePrefixRegex, "")
+            .substringBefore('/')
+            .substringBefore('?')
+            .substringBefore('#')
+            .trim()
+        if (clean.isBlank()) return null
+        val fallbackPort = defaultPort.coerceIn(1, 65535)
+        val (host, port) = when {
+            clean.startsWith("[") -> {
+                val close = clean.indexOf(']')
+                if (close <= 1) return null
+                val h = clean.substring(0, close + 1)
+                val rest = clean.substring(close + 1)
+                val p = when {
+                    rest.isEmpty() -> fallbackPort
+                    rest.startsWith(":") -> rest.substring(1).toIntOrNull()?.coerceIn(1, 65535) ?: return null
+                    else -> return null
+                }
+                h to p
+            }
+            clean.count { it == ':' } > 1 -> "[$clean]" to fallbackPort
+            else -> {
+                val colon = clean.lastIndexOf(':')
+                if (colon == 0) return null
+                val h = if (colon > 0) clean.substring(0, colon) else clean
+                val p = if (colon > 0) {
+                    clean.substring(colon + 1).toIntOrNull()?.coerceIn(1, 65535) ?: return null
+                } else {
+                    fallbackPort
+                }
+                h to p
+            }
+        }
+        if (host.isBlank() || host.any { it.isWhitespace() }) return null
+        return host to port
+    }
+
+    fun preferOpusFec(sdp: String): String {
+        val opusPts = opusRtpmapRegex.findAll(sdp).map { it.groupValues[1] }.toSet()
+        return fmtpLineRegex.replace(sdp) { match ->
+            val pt = match.groupValues[1]
+            val rawParams = match.groupValues[2]
+            val isTarget = if (opusPts.isNotEmpty()) {
+                pt in opusPts
+            } else {
+                rawParams.contains("useinbandfec", ignoreCase = true) ||
+                    rawParams.contains("minptime=10", ignoreCase = true)
+            }
+            if (!isTarget) return@replace match.value
+            val parts = rawParams.split(';')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .toMutableList()
+            val keys = parts.map { it.substringBefore('=').trim().lowercase(Locale.ROOT) }.toSet()
+            if ("useinbandfec" !in keys) parts.add("useinbandfec=1")
+            if ("usedtx" !in keys) parts.add("usedtx=1")
+            if ("maxaveragebitrate" !in keys) parts.add("maxaveragebitrate=32000")
+            "a=fmtp:$pt ${parts.joinToString(";")}"
+        }
+    }
+
+    /** Validates and trims a STUN/TURN URI, rejecting blank strings, whitespace, commas, or unknown schemes. */
+    fun sanitizeTurnUrl(raw: String): String? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || trimmed.contains(',') || trimmed.any { it.isWhitespace() }) return null
+        return if (turnUrlRegex.matches(trimmed)) trimmed else null
+    }
 
     /** Parses a plaintext Cloudflare relay.* control frame; returns null for E2E ciphertext or other JSON. */
     fun parseRelayControl(text: String): Pair<String, JSONObject>? {
@@ -202,13 +330,60 @@ object SharedHelpers {
     }
 
     fun isTailscaleOrLoopback(rawIp: String): Boolean {
-        val ip = rawIp.substringBefore("%").trim().lowercase().removePrefix("::ffff:")
-        if (ip == "127.0.0.1" || ip == "::1") return true
+        val ip = rawIp.substringBefore("%").trim().lowercase(Locale.ROOT).removePrefix("::ffff:")
+        if (ip == "127.0.0.1" || ip == "::1" || ip == "0:0:0:0:0:0:0:1") return true
         if (ip.startsWith("fd7a:115c:a1e0:")) return true
         val parts = ip.split(".")
         if (parts.size != 4) return false
         val o1 = parts[0].toIntOrNull() ?: return false
         val o2 = parts[1].toIntOrNull() ?: return false
         return o1 == 100 && o2 in 64..127
+    }
+
+    /**
+     * Normalizes BatteryManager CURRENT_NOW sign across HALs (MediaTek/Redmi invert charging/discharging):
+     * positive while charging (e.g. 1600 mA), negative while discharging (e.g. -70 mA).
+     */
+    fun normalizeBatteryCurrentMa(rawMa: Int, isCharging: Boolean, isDischarging: Boolean): Int {
+        val mag = kotlin.math.abs(rawMa.toLong()).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        return when {
+            isCharging -> mag
+            isDischarging -> -mag
+            else -> rawMa
+        }
+    }
+
+    /**
+     * Normalizes BatteryManager CURRENT_NOW sign across HALs using learned [chargingCurrentSign]
+     * (+1 when charging is positive, -1 when inverted as on MediaTek/Redmi), including idle/bypass readings.
+     */
+    fun normalizeBatteryCurrentWithPolarity(
+        rawMa: Int,
+        chargingCurrentSign: Int,
+        isCharging: Boolean,
+        isDischarging: Boolean
+    ): Int {
+        val mag = kotlin.math.abs(rawMa.toLong()).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        return when {
+            isCharging -> mag
+            isDischarging -> -mag
+            chargingCurrentSign < 0 -> if (rawMa == Int.MIN_VALUE) Int.MAX_VALUE else -rawMa
+            else -> rawMa
+        }
+    }
+
+    /** Copies sensitive text (keys, tokens, OTPs) to the system clipboard with EXTRA_IS_SENSITIVE set. */
+    fun copySensitiveToClipboard(context: Context, label: String, text: String) {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+        val clip = ClipData.newPlainText(label, text)
+        val extraKey = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ClipDescription.EXTRA_IS_SENSITIVE
+        } else {
+            "android.content.extra.IS_SENSITIVE"
+        }
+        clip.description.extras = PersistableBundle().apply {
+            putBoolean(extraKey, true)
+        }
+        cm.setPrimaryClip(clip)
     }
 }

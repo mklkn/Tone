@@ -1,7 +1,9 @@
 package ru.gsmbridge.app
 
 import android.content.Context
+import org.json.JSONArray
 import ru.gsmbridge.shared.SharedHelpers
+import ru.gsmbridge.shared.TransportProfile
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.security.SecureRandom
@@ -73,6 +75,192 @@ class BridgeConfig(context: Context) {
     var chargeLimitEnabled: Boolean
         get() = prefs.getBoolean("charge_limit_enabled", true)
         set(value) = prefs.edit().putBoolean("charge_limit_enabled", value).apply()
+
+    // Persisted runtime state of the 80% -> 60% discharge cycle so restarts/OTAs keep ♻️ and mode text intact.
+    var chargeLimitPausedState: Boolean?
+        get() = when (prefs.getInt("charge_limit_paused_state", -1)) {
+            1 -> true
+            0 -> false
+            else -> null
+        }
+        set(value) = prefs.edit().putInt("charge_limit_paused_state", when (value) {
+            true -> 1
+            false -> 0
+            null -> -1
+        }).apply()
+
+    var chargeLimitModeState: String
+        get() = prefs.getString("charge_limit_mode_state", "")?.trim().orEmpty()
+        set(value) = prefs.edit().putString("charge_limit_mode_state", value.trim()).apply()
+
+    var lastChargeTargetState: String?
+        get() = prefs.getString("last_charge_target_state", null)?.takeIf { it.isNotBlank() }
+        set(value) = prefs.edit().putString("last_charge_target_state", value.orEmpty()).apply()
+
+    // Opt-in OEM background killer toggle (e.g. MIUI PowerKeeper / Huawei PowerGenie)
+    var oemKillerDisabled: Boolean
+        get() = prefs.getBoolean("oem_killer_disabled", false)
+        set(value) = prefs.edit().putBoolean("oem_killer_disabled", value).apply()
+
+    // Active transport profile ID for single-active multi-profile failover
+    var activeProfileId: String
+        get() = prefs.getString("active_profile_id", "")?.trim().orEmpty()
+        set(value) = prefs.edit().putString("active_profile_id", value.trim()).apply()
+
+    /** Returns ordered list of saved transport profiles, seeding from legacy fields if needed. */
+    fun getTransportProfiles(): List<TransportProfile> {
+        val raw = prefs.getString("transport_profiles_json", null)
+        val decoded = TransportProfile.decodeList(raw)
+        if (decoded.isNotEmpty()) return decoded
+        return buildProfilesFromLegacyFields()
+    }
+
+    fun saveTransportProfiles(profiles: List<TransportProfile>) {
+        val norm = TransportProfile.normalizeOrder(profiles)
+        prefs.edit().putString("transport_profiles_json", TransportProfile.encodeList(norm, includeServerSecrets = true)).apply()
+    }
+
+    fun upsertProfile(profile: TransportProfile) {
+        val list = getTransportProfiles().toMutableList()
+        val idx = list.indexOfFirst { it.id == profile.id }
+        if (idx >= 0) list[idx] = profile else list.add(profile)
+        saveTransportProfiles(list)
+    }
+
+    fun rotateBearerToken(newToken: String) {
+        val clean = newToken.trim()
+        if (clean.isEmpty()) return
+        bearerToken = clean
+        saveTransportProfiles(getTransportProfiles().map { it.copy(e2eKey = clean) })
+    }
+
+    fun syncLegacyFieldsIntoProfiles(makeCurrentPrimary: Boolean = true) {
+        val list = getTransportProfiles().toMutableList()
+        val currentType = mode
+        val currentId = activeProfileId.ifBlank { currentType }
+        val existing = list.firstOrNull { it.id == currentId && it.type == currentType }
+            ?: list.firstOrNull { it.type == currentType }
+        val updated = TransportProfile(
+            id = existing?.id ?: currentType,
+            type = currentType,
+            label = existing?.label.orEmpty(),
+            enabled = true,
+            priority = if (makeCurrentPrimary) 0 else (existing?.priority ?: 0),
+            addr = when (currentType) {
+                "cf" -> cfWorkerUrl
+                "vps" -> serverBaseUrl
+                "p2p" -> detectTailscaleIp()?.let { "$it:$p2pPort" } ?: existing?.addr.orEmpty()
+                else -> ""
+            },
+            p2pPort = p2pPort,
+            relayPhoneToken = when (currentType) {
+                "cf" -> cfPhoneToken
+                "vps" -> vpsPhoneToken
+                else -> ""
+            },
+            relayClientToken = existing?.relayClientToken.orEmpty(),
+            e2eKey = bearerToken,
+            mqttBrokerUrl = if (currentType == "mqtt") mqttBrokerUrl else existing?.mqttBrokerUrl.orEmpty(),
+            turnUrl = if (currentType == "mqtt") turnUrl else existing?.turnUrl.orEmpty(),
+            turnUser = if (currentType == "mqtt") turnUser else existing?.turnUser.orEmpty(),
+            turnPass = if (currentType == "mqtt") turnPass else existing?.turnPass.orEmpty()
+        )
+        val merged = if (makeCurrentPrimary) {
+            TransportProfile.promotePrimary(list, updated)
+        } else {
+            val idx = list.indexOfFirst { it.id == updated.id }
+            if (idx >= 0) list[idx] = updated else list.add(0, updated)
+            TransportProfile.normalizeOrder(list)
+        }
+        val withBackup = TransportProfile.ensureAutoMqttBackup(
+            profiles = merged,
+            fallbackE2eKey = bearerToken,
+            mqttBrokerUrl = mqttBrokerUrl,
+            turnUrl = turnUrl,
+            turnUser = turnUser,
+            turnPass = turnPass
+        )
+        saveTransportProfiles(withBackup)
+        activeProfileId = updated.id
+    }
+
+    fun applyProfile(profile: TransportProfile) {
+        mode = profile.type
+        activeProfileId = profile.id
+        if (profile.e2eKey.isNotBlank()) bearerToken = profile.e2eKey
+        when (profile.type) {
+            "p2p" -> p2pPort = profile.p2pPort
+            "cf" -> {
+                if (profile.addr.isNotBlank()) cfWorkerUrl = profile.addr
+                if (profile.relayPhoneToken.isNotBlank()) cfPhoneToken = profile.relayPhoneToken
+            }
+            "vps" -> {
+                if (profile.addr.isNotBlank()) serverBaseUrl = profile.addr
+                if (profile.relayPhoneToken.isNotBlank()) vpsPhoneToken = profile.relayPhoneToken
+            }
+            "mqtt" -> {
+                mqttBrokerUrl = profile.mqttBrokerUrl
+                turnUrl = profile.turnUrl
+                turnUser = profile.turnUser
+                turnPass = profile.turnPass
+            }
+        }
+    }
+
+    fun profilesJsonForClient(activeRelayClientToken: String = ""): JSONArray {
+        val ip = detectTailscaleIp()
+        val arr = JSONArray()
+        for (p in getTransportProfiles().filter { it.enabled && it.isValidForServer() }) {
+            val resolvedAddr = if (p.type == "p2p" && ip != null) "$ip:${p.p2pPort}" else p.addr
+            val resolvedClientTok = if ((p.type == "cf" || p.type == "vps") && p.id == activeProfileId && activeRelayClientToken.isNotBlank()) {
+                activeRelayClientToken
+            } else {
+                p.relayClientToken
+            }
+            arr.put(
+                p.copy(addr = resolvedAddr, relayClientToken = resolvedClientTok)
+                    .toJson(includeServerSecrets = false)
+            )
+        }
+        return arr
+    }
+
+    private fun buildProfilesFromLegacyFields(): List<TransportProfile> {
+        val out = mutableListOf<TransportProfile>()
+        val tok = bearerToken
+        val ip = detectTailscaleIp()
+        val activeType = mode
+        var prio = 0
+        fun addIfConfigured(type: String) {
+            val p = when (type) {
+                "p2p" -> if (activeType == "p2p" || ip != null) TransportProfile(
+                    id = "p2p", type = "p2p", priority = prio++,
+                    addr = if (ip != null) "$ip:$p2pPort" else "",
+                    p2pPort = p2pPort, e2eKey = tok
+                ) else null
+                "cf" -> if (cfWorkerUrl.isNotBlank() && cfPhoneToken.isNotBlank()) TransportProfile(
+                    id = "cf", type = "cf", priority = prio++,
+                    addr = cfWorkerUrl, relayPhoneToken = cfPhoneToken, e2eKey = tok
+                ) else null
+                "vps" -> if (serverBaseUrl.isNotBlank() && vpsPhoneToken.isNotBlank()) TransportProfile(
+                    id = "vps", type = "vps", priority = prio++,
+                    addr = serverBaseUrl, relayPhoneToken = vpsPhoneToken, e2eKey = tok
+                ) else null
+                "mqtt" -> if (activeType == "mqtt" || mqttBrokerUrl.isNotBlank()) TransportProfile(
+                    id = "mqtt", type = "mqtt", priority = prio++,
+                    e2eKey = tok, mqttBrokerUrl = mqttBrokerUrl,
+                    turnUrl = turnUrl, turnUser = turnUser, turnPass = turnPass
+                ) else null
+                else -> null
+            }
+            if (p != null) out.add(p)
+        }
+        addIfConfigured(activeType)
+        for (t in listOf("p2p", "cf", "vps", "mqtt")) {
+            if (t != activeType) addIfConfigured(t)
+        }
+        return TransportProfile.normalizeOrder(out)
+    }
 
     // MediaTek HAL mute (Set_SpeechCall_DL_Mute / UL_Mute); auto-enabled on MTK, optional elsewhere.
     var hwDlMuteEnabled: Boolean

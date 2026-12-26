@@ -12,14 +12,14 @@ val releasePropsFile = File(repoRootDir, "keystore.properties")
 val releaseKeyProps = Properties().apply {
     if (releasePropsFile.isFile) releasePropsFile.inputStream().use { load(it) }
 }
-val relStorePath = releaseKeyProps.getProperty("storeFile")?.trim()
-    ?: System.getenv("TONE_KEYSTORE_PATH")?.trim()
-val relStorePass = releaseKeyProps.getProperty("storePassword")?.trim()
-    ?: System.getenv("TONE_KEYSTORE_PASSWORD")?.trim()
-val relKeyAlias = releaseKeyProps.getProperty("keyAlias")?.trim()
-    ?: System.getenv("TONE_KEY_ALIAS")?.trim()
-val relKeyPass = releaseKeyProps.getProperty("keyPassword")?.trim()
-    ?: System.getenv("TONE_KEY_PASSWORD")?.trim()
+val relStorePath = releaseKeyProps.getProperty("storeFile")?.trim()?.takeIf { it.isNotEmpty() }
+    ?: System.getenv("TONE_KEYSTORE_PATH")?.trim()?.takeIf { it.isNotEmpty() }
+val relStorePass = releaseKeyProps.getProperty("storePassword")?.trim()?.takeIf { it.isNotEmpty() }
+    ?: System.getenv("TONE_KEYSTORE_PASSWORD")?.trim()?.takeIf { it.isNotEmpty() }
+val relKeyAlias = releaseKeyProps.getProperty("keyAlias")?.trim()?.takeIf { it.isNotEmpty() }
+    ?: System.getenv("TONE_KEY_ALIAS")?.trim()?.takeIf { it.isNotEmpty() }
+val relKeyPass = releaseKeyProps.getProperty("keyPassword")?.trim()?.takeIf { it.isNotEmpty() }
+    ?: System.getenv("TONE_KEY_PASSWORD")?.trim()?.takeIf { it.isNotEmpty() }
 val resolvedStoreFile: File? = relStorePath?.takeIf { it.isNotBlank() }?.let { p ->
     val f = File(p)
     if (f.isAbsolute) f else File(repoRootDir, p)
@@ -36,6 +36,12 @@ if (releaseKeyConfigured && !hasReleaseKey) {
         "Release keystore is configured (keystore.properties or TONE_KEYSTORE_*), " +
             "but keystore file (${resolvedStoreFile?.path ?: "missing storeFile"}) or credentials are missing/incomplete."
     )
+}
+
+val syncMagiskServiceResource = tasks.register<Copy>("syncMagiskServiceResource") {
+    from(rootProject.file("../magisk-module/service.sh"))
+    into(layout.buildDirectory.dir("generated/magiskResources"))
+    rename { "tone_service.sh" }
 }
 
 android {
@@ -72,7 +78,12 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
             signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
     }
@@ -94,12 +105,19 @@ android {
 
     sourceSets {
         getByName("main").java.srcDir(rootProject.file("../shared"))
+        getByName("main").resources.srcDir(syncMagiskServiceResource.map { it.destinationDir })
     }
 
     lint {
         // Distributed via Magisk priv-app / sideload, not Google Play; targetSdk=29 is intentional.
         disable += "ExpiredTargetSdkVersion"
     }
+}
+
+tasks.matching {
+    it.name.startsWith("process") && it.name.endsWith("JavaRes")
+}.configureEach {
+    dependsOn(syncMagiskServiceResource)
 }
 
 dependencies {

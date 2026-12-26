@@ -14,6 +14,7 @@ import android.provider.Settings
 import android.telecom.TelecomManager
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.google.android.material.button.MaterialButton
 import ru.gsmbridge.shared.SetupUi
@@ -27,12 +28,14 @@ class SetupActivity : AppCompatActivity() {
     private lateinit var btnBattery: MaterialButton
     private lateinit var btnDialer: MaterialButton
     private lateinit var btnPrivApp: MaterialButton
+    private var requestedPermsOnce = false
 
     @SuppressLint("BatteryLife")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_setup)
 
+        requestedPermsOnce = savedInstanceState?.getBoolean(KEY_REQUESTED_PERMS, false) ?: false
         config = BridgeConfig(this)
         btnPerms = findViewById(R.id.btnSetupPerms)
         btnAutostart = findViewById(R.id.btnSetupAutostart)
@@ -44,10 +47,20 @@ class SetupActivity : AppCompatActivity() {
             val missing = requiredPermissions().filter {
                 ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
             }
-            if (missing.isNotEmpty()) {
-                ActivityCompat.requestPermissions(this, missing.toTypedArray(), 301)
-            } else {
-                SetupUi.openAppDetails(this)
+            when {
+                missing.isNotEmpty() -> {
+                    val permanentlyDenied = requestedPermsOnce && missing.none {
+                        ActivityCompat.shouldShowRequestPermissionRationale(this, it)
+                    }
+                    if (permanentlyDenied) {
+                        SetupUi.openAppDetails(this)
+                    } else {
+                        requestedPermsOnce = true
+                        ActivityCompat.requestPermissions(this, missing.toTypedArray(), 301)
+                    }
+                }
+                !areNotificationsAllowed(this) -> openNotificationSettings()
+                else -> SetupUi.openAppDetails(this)
             }
         }
 
@@ -66,9 +79,18 @@ class SetupActivity : AppCompatActivity() {
 
         btnDialer.setOnClickListener {
             val rm = getSystemService(RoleManager::class.java)
-            if (rm != null && rm.isRoleAvailable(RoleManager.ROLE_DIALER)) {
-                @Suppress("DEPRECATION")
-                startActivityForResult(rm.createRequestRoleIntent(RoleManager.ROLE_DIALER), 302)
+            val launched = if (rm != null && rm.isRoleAvailable(RoleManager.ROLE_DIALER)) {
+                runCatching {
+                    @Suppress("DEPRECATION")
+                    startActivityForResult(rm.createRequestRoleIntent(RoleManager.ROLE_DIALER), 302)
+                }.isSuccess
+            } else {
+                false
+            }
+            if (!launched) {
+                runCatching {
+                    startActivity(Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS))
+                }.onFailure { SetupUi.openAppDetails(this) }
             }
         }
 
@@ -78,6 +100,19 @@ class SetupActivity : AppCompatActivity() {
         }
 
         refreshChecklist()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putBoolean(KEY_REQUESTED_PERMS, requestedPermsOnce)
+        super.onSaveInstanceState(outState)
+    }
+
+    private fun openNotificationSettings() {
+        runCatching {
+            startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+            })
+        }.onFailure { SetupUi.openAppDetails(this) }
     }
 
     override fun onResume() {
@@ -130,6 +165,8 @@ class SetupActivity : AppCompatActivity() {
     }
 
     companion object {
+        private const val KEY_REQUESTED_PERMS = "requested_perms_once"
+
         fun requiredPermissions(): Array<String> = buildList {
             add(Manifest.permission.READ_PHONE_STATE)
             if (Build.VERSION.SDK_INT >= 30) add(Manifest.permission.READ_PHONE_NUMBERS)
@@ -142,13 +179,15 @@ class SetupActivity : AppCompatActivity() {
             add(Manifest.permission.SEND_SMS)
             add(Manifest.permission.READ_SMS)
             add(Manifest.permission.RECORD_AUDIO)
-            if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
         }.toTypedArray()
+
+        fun areNotificationsAllowed(context: Context): Boolean =
+            NotificationManagerCompat.from(context).areNotificationsEnabled()
 
         fun hasAllRuntimePermissions(context: Context): Boolean =
             requiredPermissions().all {
                 ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
-            }
+            } && areNotificationsAllowed(context)
 
         fun isBatteryUnrestricted(context: Context): Boolean =
             context.getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(context.packageName) == true
@@ -181,10 +220,11 @@ class SetupActivity : AppCompatActivity() {
                 done = done,
                 doneLabel = doneLabel,
                 todoLabel = todoLabel,
-                primaryColor = ContextCompat.getColor(ctx, R.color.primary),
-                onPrimaryColor = ContextCompat.getColor(ctx, R.color.on_primary),
+                primaryColor = ContextCompat.getColor(ctx, R.color.setup_done_bg),
+                onPrimaryColor = ContextCompat.getColor(ctx, R.color.setup_done_text),
                 onSurfaceColor = ContextCompat.getColor(ctx, R.color.on_surface),
-                outlineColor = ContextCompat.getColor(ctx, R.color.outline)
+                outlineColor = ContextCompat.getColor(ctx, R.color.outline),
+                doneStrokeColor = ContextCompat.getColor(ctx, R.color.setup_done_stroke)
             )
         }
     }

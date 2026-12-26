@@ -81,6 +81,31 @@ def main() -> None:
                     w1.send_text(opaque_c2s)
                     assert pw.receive_text() == opaque_c2s
 
+                    # Phone keepalive ping updates heartbeat without leaking to E2E clients
+                    old_seen = relay.hub.phone_last_seen
+                    pw.send_text(json.dumps({"type": "relay.ping"}))
+                    # Follow with a normal opaque message so we confirm relay.ping was NOT forwarded
+                    pw.send_text("v1:AFTER_PING==")
+                    assert w1.receive_text() == "v1:AFTER_PING=="
+                    assert w2.receive_text() == "v1:AFTER_PING=="
+                    assert relay.hub.phone_last_seen >= old_seen
+
+                    # Spoofed relay.* JSON control frames are dropped and never forwarded
+                    for spoof in (
+                        json.dumps({"type": "relay.ice", "payload": {"ice_servers": [{"urls": ["turn:evil:3478"]}]}}),
+                        json.dumps({"type": "relay.welcome", "payload": {"phone_online": False}}),
+                        json.dumps({"type": "relay.presence", "payload": {"online": False}}),
+                        "  " + json.dumps({"type": "relay.ice", "payload": {"ice_servers": []}}),
+                    ):
+                        pw.send_text(spoof)
+                        w1.send_text(spoof)
+                    # Sentinel opaque Base64 frames confirm all spoofed JSON frames were dropped
+                    pw.send_text("v1:SENTINEL_S2C==")
+                    assert w1.receive_text() == "v1:SENTINEL_S2C=="
+                    assert w2.receive_text() == "v1:SENTINEL_S2C=="
+                    w1.send_text("v1:SENTINEL_C2S==")
+                    assert pw.receive_text() == "v1:SENTINEL_C2S=="
+
                     # On-demand ICE refresh
                     w1.send_text(json.dumps({"type": "relay.ice_request"}))
                     ice_resp = w1.receive_json()
@@ -155,38 +180,63 @@ def main() -> None:
 
         # 5. enforce_non_loopback_secrets rejects default, empty, placeholder, and non-64-hex hashes
         prev_allow = os.environ.pop("TONE_ALLOW_DEV_TOKENS", None)
+        orig_hash = relay.PHONE_TOKEN_SHA256
+        orig_web = relay.WEB_TOKEN
+        valid_hash = hashlib.sha256(b"prod-phone-secret-token").hexdigest()
+        valid_web = "prod-client-secret-token-0123456789"
         try:
             for host in ("0.0.0.0", "127.0.0.1"):
+                # Valid WEB_TOKEN + bad PHONE_TOKEN_SHA256 -> must fail
+                relay.WEB_TOKEN = valid_web
                 for bad_hash in (
-                    relay.PHONE_TOKEN_SHA256,
+                    orig_hash,
                     "",
                     hashlib.sha256(b"").hexdigest(),
                     "replace_with_64_char_sha256_hex",
                     "not-a-sha256-raw-token",
                     "g" * 64,
                 ):
-                    orig_hash = relay.PHONE_TOKEN_SHA256
+                    relay.PHONE_TOKEN_SHA256 = bad_hash
                     try:
-                        relay.PHONE_TOKEN_SHA256 = bad_hash
                         relay.enforce_non_loopback_secrets(host)
                         raise AssertionError(f"Should refuse {host} with hash={bad_hash!r}")
                     except SystemExit:
                         pass
-                    finally:
-                        relay.PHONE_TOKEN_SHA256 = orig_hash
+
+                # Valid PHONE_TOKEN_SHA256 + bad WEB_TOKEN -> must fail
+                relay.PHONE_TOKEN_SHA256 = valid_hash
+                for bad_web in (
+                    "",
+                    "   ",
+                    "dev-web-token",
+                    "replace_with_random_client_token",
+                ):
+                    relay.WEB_TOKEN = bad_web
+                    try:
+                        relay.enforce_non_loopback_secrets(host)
+                        raise AssertionError(f"Should refuse {host} with web_token={bad_web!r}")
+                    except SystemExit:
+                        pass
+
+                # Valid pair -> must succeed without raising SystemExit
+                relay.PHONE_TOKEN_SHA256 = valid_hash
+                relay.WEB_TOKEN = valid_web
+                relay.enforce_non_loopback_secrets(host)
         finally:
+            relay.PHONE_TOKEN_SHA256 = orig_hash
+            relay.WEB_TOKEN = orig_web
             if prev_allow is not None:
                 os.environ["TONE_ALLOW_DEV_TOKENS"] = prev_allow
 
-        # 6. generate_ice_servers HMAC format
+        # 6. generate_ice_servers HMAC format, case-insensitive STUN/STUNS, and empty fallback
         orig_urls = relay.COTURN_URLS
         orig_secret = relay.COTURN_SECRET
         try:
-            relay.COTURN_URLS = ["stun:stun.example.com:3478", "turns:turn.example.com:5349"]
+            relay.COTURN_URLS = ["STUN:stun.example.com:3478", "stuns:stuns.example.com:5349", "turns:turn.example.com:5349"]
             relay.COTURN_SECRET = "test-coturn-secret"
             ice = relay.generate_ice_servers("client")
             assert len(ice) == 2, ice
-            assert ice[0] == {"urls": ["stun:stun.example.com:3478"]}
+            assert ice[0] == {"urls": ["STUN:stun.example.com:3478", "stuns:stuns.example.com:5349"]}
             turn = ice[1]
             assert turn["urls"] == ["turns:turn.example.com:5349"]
             assert turn["username"].endswith(":client")
@@ -194,6 +244,12 @@ def main() -> None:
                 hmac.new(b"test-coturn-secret", turn["username"].encode(), hashlib.sha1).digest()
             ).decode()
             assert turn["credential"] == expected_cred
+
+            # Empty COTURN_URLS falls back to default Google STUN
+            relay.COTURN_URLS = []
+            relay.COTURN_SECRET = ""
+            fallback_ice = relay.generate_ice_servers("client")
+            assert fallback_ice == [{"urls": ["stun:stun.l.google.com:19302"]}], fallback_ice
         finally:
             relay.COTURN_URLS = orig_urls
             relay.COTURN_SECRET = orig_secret

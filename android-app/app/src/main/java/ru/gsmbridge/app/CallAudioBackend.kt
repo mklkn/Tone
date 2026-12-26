@@ -367,47 +367,85 @@ object RootHelper {
         return false to "supported charge control node not found"
     }
 
+    internal fun buildRestoreAllChargingScript(): String {
+        val seenPaths = LinkedHashSet<String>()
+        val steps = mutableListOf("RESTORED=\"\"")
+        val allTargets = dischargeTargets + idleTargets
+        for (t in allTargets) {
+            val path = t.path
+            if (path != null) {
+                if (!seenPaths.add(path)) continue
+                steps.add("if [ -e '$path' ] && echo '${t.enableValue}' > '$path' 2>/dev/null; then RESTORED=\"\$RESTORED ${t.key}\"; fi")
+            }
+        }
+        val findAcc = "ACC=\$(command -v acc || ([ -x /sbin/acc ] && echo /sbin/acc) || ([ -x /dev/.vr25/acc/acca ] && echo /dev/.vr25/acc/acca))"
+        steps.add("$findAcc; if [ -n \"\$ACC\" ] && \"\$ACC\" -e >/dev/null 2>&1; then RESTORED=\"\$RESTORED acc\"; fi")
+        steps.add("if [ -n \"\$RESTORED\" ]; then echo \"OK:\$RESTORED\"; exit 0; else echo 'FAIL'; exit 1; fi")
+        return steps.joinToString("; ")
+    }
+
+    /**
+     * Resets EVERY known charging-gate sysfs/proc node in a single su call so a latched node
+     * (e.g. MediaTek en_power_path=0 alongside current_cmd) can never leave the phone discharging.
+     */
+    fun restoreAllChargingNodes(): Pair<Boolean, String> {
+        val (code, out) = exec(buildRestoreAllChargingScript(), 10)
+        val okLine = out.lineSequence().map { it.trim() }.firstOrNull { it.startsWith("OK:") }
+        if (code == 0 && okLine != null) {
+            return true to okLine.removePrefix("OK:").trim()
+        }
+        return false to "supported charge control node not found"
+    }
+
     fun chargingCurrentSign(): Int = when {
         observedChargingSign != 0 -> observedChargingSign
         SharedHelpers.isMediaTekHal() -> -1
         else -> 1
     }
 
+    /**
+     * Determines whether the battery is genuinely discharging.
+     * Prioritizes real current_now magnitude/polarity over BATTERY_STATUS_CHARGING because MediaTek
+     * kernels (e.g. begonia/mt6785) keep reporting status=Charging even when en_power_path=0 is
+     * actively discharging the battery at +300 mA.
+     */
     internal fun isCurrentDischarging(status: Int, currentNowUa: Int, chargingCurrentSign: Int): Boolean {
-        if (status == BatteryManager.BATTERY_STATUS_DISCHARGING) return true
-        if (status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL) return false
-        if (currentNowUa == Int.MIN_VALUE) return false
-        return if (chargingCurrentSign < 0) currentNowUa > 50_000 else currentNowUa < -50_000
+        if (currentNowUa != Int.MIN_VALUE && abs(currentNowUa) > 50_000) {
+            return if (chargingCurrentSign < 0) currentNowUa > 50_000 else currentNowUa < -50_000
+        }
+        return status == BatteryManager.BATTERY_STATUS_DISCHARGING
     }
 
-    private fun observeChargingSign(status: Int, currentNowUa: Int) {
-        if (status == BatteryManager.BATTERY_STATUS_CHARGING &&
-            currentNowUa != Int.MIN_VALUE &&
-            abs(currentNowUa) >= 100_000
-        ) {
+    internal fun observeChargingSign(status: Int, currentNowUa: Int, chargeLimitPaused: Boolean = false) {
+        if (currentNowUa == Int.MIN_VALUE) return
+        if (status == BatteryManager.BATTERY_STATUS_DISCHARGING && abs(currentNowUa) >= 50_000) {
+            // Unplugged discharge gives unambiguous polarity: charging sign is the opposite of discharge sign.
+            observedChargingSign = if (currentNowUa > 0) -1 else 1
+        } else if (!chargeLimitPaused && status == BatteryManager.BATTERY_STATUS_CHARGING && abs(currentNowUa) >= 500_000) {
+            // Only learn from high-current active charging (>= 500 mA) while charge limit is NOT paused.
             observedChargingSign = if (currentNowUa < 0) -1 else 1
         }
     }
 
-    fun readBatteryCurrentMa(context: Context): Int? {
+    fun readBatteryCurrentMa(context: Context, chargeLimitPaused: Boolean = false): Int? {
         val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager ?: return null
         val raw = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW)
         val intent = runCatching {
             context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         }.getOrNull()
         val status = intent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
-        observeChargingSign(status, raw)
+        observeChargingSign(status, raw, chargeLimitPaused)
         return if (raw != Int.MIN_VALUE && raw != 0) raw / 1000 else null
     }
 
-    fun isDischargingNow(context: Context): Boolean {
+    fun isDischargingNow(context: Context, chargeLimitPaused: Boolean = false): Boolean {
         val intent = runCatching {
             context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         }.getOrNull()
         val status = intent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
         val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
         val currentNow = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW) ?: Int.MIN_VALUE
-        observeChargingSign(status, currentNow)
+        observeChargingSign(status, currentNow, chargeLimitPaused)
         return isCurrentDischarging(status, currentNow, chargingCurrentSign())
     }
 }

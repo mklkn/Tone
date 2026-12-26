@@ -250,7 +250,8 @@ class BridgeService : Service() {
             setCharging = { enabled, skip, pref, mode ->
                 RootHelper.setChargingEnabled(enabled, skip, pref, mode)
             },
-            isDischargingNow = { RootHelper.isDischargingNow(this) },
+            isDischargingNow = { RootHelper.isDischargingNow(this, chargeLimitPaused = chargeLimit.paused == true) },
+            restoreAllCharging = { RootHelper.restoreAllChargingNodes() },
             onLog = { emitLog(it) }
         )
         lastChargeLimitPaused = chargeLimit.paused
@@ -2389,8 +2390,12 @@ class BridgeService : Service() {
             put("device_model", formatDeviceModel(Build.MODEL, Build.DEVICE, Build.MANUFACTURER))
             put("priv_audio_ready", SetupActivity.hasPrivAppAudioPerms(this@BridgeService))
             put("audio_backend", if (SharedHelpers.isMediaTekHal()) "mtk_webrtc_incall" else "aosp_webrtc_incall")
+            val isPaused = chargeLimit.paused == true
+            val rawCurrentMa = RootHelper.readBatteryCurrentMa(this@BridgeService, chargeLimitPaused = isPaused)
+            val actuallyDischarging = RootHelper.isDischargingNow(this@BridgeService, chargeLimitPaused = isPaused)
+            val effectiveCharging = !actuallyDischarging && (bat.activelyCharging || (bat.plugged && !isPaused))
             put("battery_pct", bat.pct)
-            put("is_charging", bat.activelyCharging || (bat.plugged && chargeLimit.paused != true))
+            put("is_charging", effectiveCharging)
             put("battery_plugged", bat.plugged)
             put("battery_temp_c", bat.tempC)
             put("wifi_connected", wifiOk)
@@ -2398,20 +2403,17 @@ class BridgeService : Service() {
             put("wifi_rssi", rssi ?: JSONObject.NULL)
             put("routing_mode", config.routingMode)
             put("charge_limit_enabled", config.chargeLimitEnabled)
-            put("charge_limit_paused", chargeLimit.paused == true)
+            put("charge_limit_paused", isPaused)
             if (chargeLimit.mode.isNotBlank()) put("charge_limit_mode", chargeLimit.mode)
             chargeLimit.lastTarget?.let { put("charge_limit_target", it) }
-            RootHelper.readBatteryCurrentMa(this@BridgeService)?.let { rawMa ->
-                val isDischarging = !bat.activelyCharging && (
-                    !bat.plugged || (chargeLimit.paused == true && chargeLimit.mode == "discharge")
-                )
+            rawCurrentMa?.let { rawMa ->
                 put(
                     "battery_current_ma",
                     SharedHelpers.normalizeBatteryCurrentWithPolarity(
                         rawMa,
                         RootHelper.chargingCurrentSign(),
-                        bat.activelyCharging,
-                        isDischarging
+                        effectiveCharging,
+                        actuallyDischarging
                     )
                 )
             }

@@ -202,16 +202,21 @@ class DiagEchoAndChargeTest {
         val DISCHARGING = android.os.BatteryManager.BATTERY_STATUS_DISCHARGING
         val FULL = android.os.BatteryManager.BATTERY_STATUS_FULL
 
-        // MediaTek inverted HAL (chargingCurrentSign = -1): positive current = discharging (+183 mA)
+        // MediaTek inverted HAL (chargingCurrentSign = -1): positive current = discharging (+183/+317 mA),
+        // EVEN when MediaTek keeps reporting status=CHARGING with en_power_path=0!
         assertTrue(RootHelper.isCurrentDischarging(NOT_CHARGING, +183_000, chargingCurrentSign = -1))
+        assertTrue(RootHelper.isCurrentDischarging(CHARGING, +317_300, chargingCurrentSign = -1))
         assertFalse(RootHelper.isCurrentDischarging(NOT_CHARGING, -183_000, chargingCurrentSign = -1))
-        assertFalse(RootHelper.isCurrentDischarging(CHARGING, +183_000, chargingCurrentSign = -1))
-        assertFalse(RootHelper.isCurrentDischarging(FULL, +183_000, chargingCurrentSign = -1))
+        assertFalse(RootHelper.isCurrentDischarging(CHARGING, -1_500_000, chargingCurrentSign = -1))
+        assertFalse(RootHelper.isCurrentDischarging(CHARGING, 0, chargingCurrentSign = -1))
+        assertFalse(RootHelper.isCurrentDischarging(FULL, 0, chargingCurrentSign = -1))
         assertTrue(RootHelper.isCurrentDischarging(DISCHARGING, 0, chargingCurrentSign = -1))
 
         // Standard Qualcomm/Pixel HAL (chargingCurrentSign = +1): negative current = discharging
         assertTrue(RootHelper.isCurrentDischarging(NOT_CHARGING, -183_000, chargingCurrentSign = 1))
+        assertTrue(RootHelper.isCurrentDischarging(CHARGING, -250_000, chargingCurrentSign = 1))
         assertFalse(RootHelper.isCurrentDischarging(NOT_CHARGING, +183_000, chargingCurrentSign = 1))
+        assertFalse(RootHelper.isCurrentDischarging(CHARGING, +1_200_000, chargingCurrentSign = 1))
     }
 
     @Test
@@ -361,5 +366,33 @@ class DiagEchoAndChargeTest {
             "https://deploy.workers.cloudflare.com/?url=https://github.com/mklkn/tone",
             ru.gsmbridge.shared.TransportProfile.CF_DEPLOY_URL
         )
+    }
+
+    @Test
+    fun chargeLimitController_emergencyMultiNodeRecoveryBelow58AndRestoreAllScript() = runBlocking {
+        // Emergency safeguard: even if paused == false, plugged + <=58% + discharging must call restoreAllCharging
+        var restoreAllCalls = 0
+        val ctrl = ChargeLimitController(
+            isEnabled = { true },
+            setEnabledConfig = {},
+            initialPaused = false,
+            setCharging = { _, _, _, _ -> true to "single" },
+            isDischargingNow = { true },
+            restoreAllCharging = {
+                restoreAllCalls++
+                true to "en_power_path current_cmd"
+            },
+            delayFn = {}
+        )
+        ctrl.check(batteryPct = 58, plugged = true, activelyCharging = true)
+        assertEquals(1, restoreAllCalls)
+        assertEquals(false, ctrl.paused)
+
+        // Script must reset both en_power_path and current_cmd and input_suspend without early exit
+        val script = RootHelper.buildRestoreAllChargingScript()
+        assertTrue(script.contains("/proc/mtk_battery_cmd/en_power_path"))
+        assertTrue(script.contains("/proc/mtk_battery_cmd/current_cmd"))
+        assertTrue(script.contains("/sys/class/power_supply/battery/input_suspend"))
+        assertFalse("Restore-all script must not exit after first node", script.contains("exit 0; fi; if"))
     }
 }

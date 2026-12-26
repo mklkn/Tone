@@ -502,6 +502,12 @@ class ClientLogicTest {
     }
 
     @Test
+    fun sanitizeToken_stripsNewlinesTabsAndSpaces() {
+        assertEquals("abc123_-XYZ", ClientLogic.sanitizeToken("  abc123\n_-XYZ\r\n\t "))
+        assertEquals("100.81.85.11:8765", ClientLogic.sanitizeToken(" 100.81.85.11:8765\n"))
+    }
+
+    @Test
     fun donationGroups_matchStructureAddressesAndMasking() {
         val groups = DonationDialog.GROUPS
         assertEquals(listOf("USDT", "USDC", "BTC", "ETH", "SOL"), groups.map { it.title })

@@ -403,4 +403,5 @@
     <string name="toast_oem_killer_enabled_ok">%1$s снова включён</string>
     <string name="toast_oem_killer_err">Ошибка (%1$s): %2$s</string>
     <string name="toast_server_setting_timeout">Сервер не подтвердил изменение настройки</string>
+    <string name="toast_enable_tailscale_client">Проверьте, что Tailscale VPN включён на этом телефоне</string>
 </resources>

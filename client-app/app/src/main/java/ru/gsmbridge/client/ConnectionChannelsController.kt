@@ -98,7 +98,7 @@ internal class ConnectionChannelsController(
                     }
                     rv.parent?.requestDisallowInterceptTouchEvent(true)
                     viewHolder.itemView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                    viewHolder.itemView.animate().scaleX(1.02f).scaleY(1.02f).translationZ(8 * d).setDuration(110L).start()
+                    viewHolder.itemView.animate().scaleX(1.015f).scaleY(1.015f).translationZ(6 * d).setDuration(110L).start()
                 }
             }
 
@@ -306,13 +306,16 @@ internal class ConnectionChannelsController(
             Toast.makeText(activity, activity.getString(R.string.toast_finish_call_before_switch), Toast.LENGTH_SHORT).show()
             return
         }
-        val cleanAddr = addr.trim().trimEnd('/')
-        val cleanKey = tokenOrKey.trim()
+        val cleanAddr = ClientLogic.sanitizeToken(addr).trimEnd('/')
+        val cleanKey = ClientLogic.sanitizeToken(tokenOrKey)
         when (type) {
             "p2p" -> {
                 if (cleanAddr.isEmpty() || cleanKey.isEmpty()) {
                     Toast.makeText(activity, activity.getString(R.string.toast_enter_addr_token), Toast.LENGTH_SHORT).show()
                     return
+                }
+                if (!ClientLogic.hasLocalTailscaleInterface()) {
+                    Toast.makeText(activity, activity.getString(R.string.toast_enable_tailscale_client), Toast.LENGTH_LONG).show()
                 }
             }
             "mqtt" -> {
@@ -445,8 +448,8 @@ internal class ConnectionChannelsController(
         }
         val payload = when (type) {
             "cf", "vps" -> {
-                val cleanUrl = addr.trim().trimEnd('/')
-                val cleanTok = phoneToken.trim()
+                val cleanUrl = ClientLogic.sanitizeToken(addr).trimEnd('/')
+                val cleanTok = ClientLogic.sanitizeToken(phoneToken)
                 if (cleanUrl.isEmpty()) {
                     shakeAddr?.let { MotionTokens.shakeError(it) }
                     Toast.makeText(activity, activity.getString(R.string.err_enter_addr), Toast.LENGTH_SHORT).show()
@@ -734,6 +737,8 @@ internal class ConnectionChannelsController(
                 hint = hintText
                 setText(initial)
                 setSelection(initial.length)
+                isSingleLine = true
+                maxLines = 1
                 inputType = if (password) {
                     InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
                 } else {

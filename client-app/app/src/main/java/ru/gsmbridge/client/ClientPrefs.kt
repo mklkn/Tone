@@ -15,28 +15,28 @@ class ClientPrefs(context: Context) {
         set(v) = prefs.edit().putString("connection_mode", v).apply()
 
     var cfWorkerUrl: String
-        get() = prefs.getString("cf_worker_url", "")?.trim()?.trimEnd('/') ?: ""
-        set(v) = prefs.edit().putString("cf_worker_url", v.trim().trimEnd('/')).apply()
+        get() = ClientLogic.sanitizeToken(prefs.getString("cf_worker_url", "").orEmpty()).trimEnd('/')
+        set(v) = prefs.edit().putString("cf_worker_url", ClientLogic.sanitizeToken(v).trimEnd('/')).apply()
 
     var cfClientToken: String
-        get() = prefs.getString("cf_client_token", "")?.trim() ?: ""
-        set(v) = prefs.edit().putString("cf_client_token", v.trim()).apply()
+        get() = ClientLogic.sanitizeToken(prefs.getString("cf_client_token", "").orEmpty())
+        set(v) = prefs.edit().putString("cf_client_token", ClientLogic.sanitizeToken(v)).apply()
 
     var cfE2eKey: String
-        get() = prefs.getString("cf_e2e_key", "")?.trim() ?: ""
-        set(v) = prefs.edit().putString("cf_e2e_key", v.trim()).apply()
+        get() = ClientLogic.sanitizeToken(prefs.getString("cf_e2e_key", "").orEmpty())
+        set(v) = prefs.edit().putString("cf_e2e_key", ClientLogic.sanitizeToken(v)).apply()
 
     var mqttToken: String
-        get() = prefs.getString("mqtt_token", "")?.trim() ?: ""
-        set(v) = prefs.edit().putString("mqtt_token", v.trim()).apply()
+        get() = ClientLogic.sanitizeToken(prefs.getString("mqtt_token", "").orEmpty())
+        set(v) = prefs.edit().putString("mqtt_token", ClientLogic.sanitizeToken(v)).apply()
 
     var mqttBrokerUrl: String
-        get() = prefs.getString("mqtt_broker_url", "")?.trim() ?: ""
-        set(v) = prefs.edit().putString("mqtt_broker_url", v.trim()).apply()
+        get() = ClientLogic.sanitizeToken(prefs.getString("mqtt_broker_url", "").orEmpty())
+        set(v) = prefs.edit().putString("mqtt_broker_url", ClientLogic.sanitizeToken(v)).apply()
 
     var turnUrl: String
-        get() = prefs.getString("turn_url", "")?.trim() ?: ""
-        set(v) = prefs.edit().putString("turn_url", v.trim()).apply()
+        get() = ClientLogic.sanitizeToken(prefs.getString("turn_url", "").orEmpty())
+        set(v) = prefs.edit().putString("turn_url", ClientLogic.sanitizeToken(v)).apply()
 
     var turnUser: String
         get() = prefs.getString("turn_user", "")?.trim() ?: ""
@@ -47,24 +47,24 @@ class ClientPrefs(context: Context) {
         set(v) = prefs.edit().putString("turn_pass", v.trim()).apply()
 
     var redmiAddr: String
-        get() = prefs.getString("redmi_addr", "")?.trim() ?: ""
-        set(v) = prefs.edit().putString("redmi_addr", v.trim()).apply()
+        get() = ClientLogic.sanitizeToken(prefs.getString("redmi_addr", "").orEmpty())
+        set(v) = prefs.edit().putString("redmi_addr", ClientLogic.sanitizeToken(v)).apply()
 
     var token: String
-        get() = prefs.getString("token", "")?.trim() ?: ""
-        set(v) = prefs.edit().putString("token", v.trim()).apply()
+        get() = ClientLogic.sanitizeToken(prefs.getString("token", "").orEmpty())
+        set(v) = prefs.edit().putString("token", ClientLogic.sanitizeToken(v)).apply()
 
     var vpsUrl: String
-        get() = prefs.getString("vps_url", "")?.trim() ?: ""
-        set(v) = prefs.edit().putString("vps_url", v.trim()).apply()
+        get() = ClientLogic.sanitizeToken(prefs.getString("vps_url", "").orEmpty())
+        set(v) = prefs.edit().putString("vps_url", ClientLogic.sanitizeToken(v)).apply()
 
     var vpsToken: String
-        get() = prefs.getString("vps_token", "")?.trim() ?: ""
-        set(v) = prefs.edit().putString("vps_token", v.trim()).apply()
+        get() = ClientLogic.sanitizeToken(prefs.getString("vps_token", "").orEmpty())
+        set(v) = prefs.edit().putString("vps_token", ClientLogic.sanitizeToken(v)).apply()
 
     var vpsE2eKey: String
-        get() = prefs.getString("vps_e2e_key", "")?.trim() ?: ""
-        set(v) = prefs.edit().putString("vps_e2e_key", v.trim()).apply()
+        get() = ClientLogic.sanitizeToken(prefs.getString("vps_e2e_key", "").orEmpty())
+        set(v) = prefs.edit().putString("vps_e2e_key", ClientLogic.sanitizeToken(v)).apply()
 
     var defaultSimSlot: Int
         get() = ClientLogic.normalizeSimSlot(prefs.getInt("default_sim_slot", 0))

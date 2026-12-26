@@ -382,27 +382,14 @@ class MainActivity : AppCompatActivity() {
                     if (checked) {
                         BridgeService.resetChargeLimitSupport()
                     } else {
-                        val target = config.lastChargeTargetState
                         config.chargeLimitPausedState = false
                         config.chargeLimitModeState = ""
                         config.lastChargeTargetState = null
                         BridgeService.lastChargeLimitPaused = false
                         BridgeService.lastChargeLimitMode = ""
                         Thread {
-                            val (ok, detail) = RootHelper.setChargingEnabled(
-                                enabled = true,
-                                preferredTarget = target,
-                                mode = ChargeControlMode.DISCHARGE
-                            )
+                            val (ok, detail) = RootHelper.restoreAllChargingNodes()
                             if (ok) appendLogSafe("Charging enabled: $detail")
-                            if (!ok || target == null) {
-                                val (ok2, detail2) = RootHelper.setChargingEnabled(
-                                    enabled = true,
-                                    preferredTarget = target,
-                                    mode = ChargeControlMode.IDLE
-                                )
-                                if (!ok && ok2) appendLogSafe("Charging enabled: $detail2")
-                            }
                         }.start()
                     }
                 }

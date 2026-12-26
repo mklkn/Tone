@@ -31,6 +31,8 @@ import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
 import org.webrtc.audio.JavaAudioDeviceModule
 import ru.gsmbridge.shared.SharedHelpers
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 enum class AudioRoute(val label: String) {
     HEADSET("Headset"),
@@ -47,8 +49,11 @@ class ClientWebRtc(
     private val onIceConnected: (callId: String) -> Unit = {},
     private val onIceFailed: (callId: String) -> Unit = {}
 ) {
-    private val rtcLock = Any()
-    private val iceLock = Any()
+    private val rtcExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "client-webrtc").apply { isDaemon = true }
+    }
+    @Volatile private var released = false
+    @Volatile private var requestedCallId: String? = null
     private var factory: PeerConnectionFactory? = null
     private var adm: JavaAudioDeviceModule? = null
     @Volatile private var pc: PeerConnection? = null
@@ -73,16 +78,26 @@ class ClientWebRtc(
         private set
     @Volatile var isBluetoothActive: Boolean = false
         private set
+    @Volatile private var factoryInitDone = false
 
-    init {
-        PeerConnectionFactory.initialize(
-            PeerConnectionFactory.InitializationOptions.builder(context)
-                .setEnableInternalTracer(false)
-                .createInitializationOptions()
-        )
+    private fun runOnRtc(block: () -> Unit) {
+        if (released || rtcExecutor.isShutdown) return
+        runCatching {
+            rtcExecutor.execute {
+                if (!released) runCatching(block).onFailure { onLog("WebRTC err: ${it.message}") }
+            }
+        }
     }
 
     private fun ensureFactory() {
+        if (!factoryInitDone) {
+            PeerConnectionFactory.initialize(
+                PeerConnectionFactory.InitializationOptions.builder(context)
+                    .setEnableInternalTracer(false)
+                    .createInitializationOptions()
+            )
+            factoryInitDone = true
+        }
         if (factory != null) return
         val m = JavaAudioDeviceModule.builder(context)
             .setUseHardwareAcousticEchoCanceler(true)
@@ -99,29 +114,33 @@ class ClientWebRtc(
         iceServers: List<PeerConnection.IceServer>,
         extraOfferFields: JSONObject? = null
     ) {
-        closeInternal(resetMute = false)
-        val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        var initialRouteToNotify: AudioRoute? = null
+        requestedCallId = callId
+        val extraCopy = extraOfferFields?.let { JSONObject(it.toString()) }
+        val serversCopy = iceServers.toList()
+        runOnRtc {
+            if (requestedCallId != callId) return@runOnRtc
+            closeOnRtc(resetMute = false)
+            if (requestedCallId != callId) return@runOnRtc
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
 
-        val cfg = PeerConnection.RTCConfiguration(iceServers).apply {
-            sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
-            continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
-        }
+            val cfg = PeerConnection.RTCConfiguration(serversCopy).apply {
+                sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+                continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
+            }
 
-        val started = synchronized(rtcLock) {
             activeCallId = callId
             iceReadyNotifiedForCallId = null
             iceFailedNotifiedForCallId = null
             requestAudioFocus(am)
             runCatching { am.mode = AudioManager.MODE_IN_COMMUNICATION }
-            registerAudioDeviceWatcherLocked(am)
+            registerAudioDeviceWatcherOnRtc(am)
             // Auto-pick connected Bluetooth/BLE/USB/wired headset if present, else earpiece.
             val initial = if (findHeadsetDevice(am) != null) AudioRoute.HEADSET else AudioRoute.EARPIECE
-            initialRouteToNotify = applyAudioRouteLocked(initial)
+            val appliedRoute = applyAudioRouteOnRtc(initial)
 
             ensureFactory()
-            val f = factory ?: return@synchronized false
-            val conn = f.createPeerConnection(cfg, object : PeerConnection.Observer {
+            val f = factory
+            val conn = f?.createPeerConnection(cfg, object : PeerConnection.Observer {
                 override fun onSignalingChange(s: PeerConnection.SignalingState?) {}
                 override fun onIceConnectionChange(s: PeerConnection.IceConnectionState?) {
                     if (activeCallId != callId) return
@@ -159,7 +178,12 @@ class ClientWebRtc(
                 override fun onTrack(t: RtpTransceiver?) {
                     onLog("Remote audio track received (${t?.receiver?.track()?.kind()})")
                 }
-            }) ?: return@synchronized false
+            })
+            if (conn == null) {
+                onLog("WebRTC: createPeerConnection returned null")
+                closeOnRtc(resetMute = false)
+                return@runOnRtc
+            }
             pc = conn
 
             val src = f.createAudioSource(MediaConstraints())
@@ -176,25 +200,26 @@ class ClientWebRtc(
             conn.createOffer(object : SdpObserver {
                 override fun onCreateSuccess(desc: SessionDescription?) {
                     if (desc == null) return
-                    synchronized(rtcLock) {
-                        if (pc !== conn) return
+                    runOnRtc {
+                        if (pc !== conn || requestedCallId != callId) return@runOnRtc
                         val patched = SessionDescription(desc.type, SharedHelpers.preferOpusFec(desc.description))
                         conn.setLocalDescription(object : SdpObserver {
                             override fun onCreateSuccess(p0: SessionDescription?) {}
                             override fun onSetSuccess() {
-                                val stillCurrent = synchronized(rtcLock) { pc === conn }
-                                if (!stillCurrent) return
-                                sendSignal("webrtc.offer", JSONObject().apply {
-                                    put("call_id", callId)
-                                    put("sdp", patched.description)
-                                    if (extraOfferFields != null) {
-                                        val keys = extraOfferFields.keys()
-                                        while (keys.hasNext()) {
-                                            val k = keys.next()
-                                            if (k != "call_id" && k != "sdp") put(k, extraOfferFields.get(k))
+                                runOnRtc {
+                                    if (pc !== conn || requestedCallId != callId) return@runOnRtc
+                                    sendSignal("webrtc.offer", JSONObject().apply {
+                                        put("call_id", callId)
+                                        put("sdp", patched.description)
+                                        if (extraCopy != null) {
+                                            val keys = extraCopy.keys()
+                                            while (keys.hasNext()) {
+                                                val k = keys.next()
+                                                if (k != "call_id" && k != "sdp") put(k, extraCopy.get(k))
+                                            }
                                         }
-                                    }
-                                })
+                                    })
+                                }
                             }
                             override fun onCreateFailure(e: String?) = onLog("setLocal err: $e")
                             override fun onSetFailure(e: String?) = onLog("setLocal err: $e")
@@ -205,21 +230,17 @@ class ClientWebRtc(
                 override fun onCreateFailure(e: String?) = onLog("createOffer err: $e")
                 override fun onSetFailure(e: String?) = onLog("offer set err: $e")
             }, offerConstraints)
-            true
-        }
-        if (started) {
-            initialRouteToNotify?.let { onRouteChanged(it) }
-            startStatsLoop()
-        } else {
-            onLog("WebRTC: createPeerConnection returned null")
-            closeInternal(resetMute = false)
+
+            onRouteChanged(appliedRoute)
+            startStatsLoopOnRtc()
         }
     }
 
     fun updateIceServers(servers: List<PeerConnection.IceServer>) {
-        synchronized(rtcLock) {
-            val conn = pc ?: return
-            val cfg = PeerConnection.RTCConfiguration(servers).apply {
+        val serversCopy = servers.toList()
+        runOnRtc {
+            val conn = pc ?: return@runOnRtc
+            val cfg = PeerConnection.RTCConfiguration(serversCopy).apply {
                 sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
                 continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
             }
@@ -229,13 +250,13 @@ class ClientWebRtc(
     }
 
     fun handleAnswer(sdp: String) {
-        synchronized(rtcLock) {
-            val conn = pc ?: return
+        runOnRtc {
+            val conn = pc ?: return@runOnRtc
             conn.setRemoteDescription(object : SdpObserver {
                 override fun onCreateSuccess(p0: SessionDescription?) {}
                 override fun onSetSuccess() {
-                    synchronized(rtcLock) {
-                        if (pc === conn) flushPendingIceLocked(conn)
+                    runOnRtc {
+                        if (pc === conn) flushPendingIceOnRtc(conn)
                     }
                     onLog("WebRTC connected (answer applied)")
                 }
@@ -247,38 +268,33 @@ class ClientWebRtc(
 
     fun addIceCandidate(candidate: String, sdpMid: String?, mLineIndex: Int) {
         val ice = IceCandidate(sdpMid, mLineIndex, candidate)
-        synchronized(rtcLock) {
-            val target = synchronized(iceLock) {
-                val conn = pc
-                if (conn == null || !remoteDescSet) {
-                    if (pendingIce.size < 64) pendingIce.add(ice)
-                    null
-                } else {
-                    conn
-                }
+        runOnRtc {
+            val conn = pc
+            if (conn == null || !remoteDescSet) {
+                if (pendingIce.size < 64) pendingIce.add(ice)
+            } else {
+                conn.addIceCandidate(ice)
             }
-            target?.addIceCandidate(ice)
         }
     }
 
-    private fun flushPendingIceLocked(conn: PeerConnection) {
-        val queued = synchronized(iceLock) {
-            remoteDescSet = true
-            pendingIce.toList().also { pendingIce.clear() }
-        }
+    private fun flushPendingIceOnRtc(conn: PeerConnection) {
+        remoteDescSet = true
+        val queued = pendingIce.toList()
+        pendingIce.clear()
         for (ice in queued) conn.addIceCandidate(ice)
     }
 
     fun setMuted(muted: Boolean) {
         isMuted = muted
-        synchronized(rtcLock) {
+        runOnRtc {
             localTrack?.setEnabled(!muted)
         }
     }
 
-    fun cycleAudioRoute(): AudioRoute {
-        val (route, changed) = synchronized(rtcLock) {
-            if (pc == null) return@synchronized currentRoute to false
+    fun cycleAudioRoute() {
+        runOnRtc {
+            if (pc == null) return@runOnRtc
             val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
             val headset = findHeadsetDevice(am)
             val order = when {
@@ -289,13 +305,12 @@ class ClientWebRtc(
             }
             val idx = order.indexOf(currentRoute)
             val next = order[(if (idx >= 0) idx + 1 else 0) % order.size]
-            applyAudioRouteLocked(next) to true
+            val applied = applyAudioRouteOnRtc(next)
+            onRouteChanged(applied)
         }
-        if (changed) onRouteChanged(route)
-        return route
     }
 
-    private fun applyAudioRouteLocked(route: AudioRoute): AudioRoute {
+    private fun applyAudioRouteOnRtc(route: AudioRoute): AudioRoute {
         val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         val activeHeadset = if (route == AudioRoute.HEADSET) findHeadsetDevice(am) else null
         var actualRoute = route
@@ -410,7 +425,7 @@ class ClientWebRtc(
         }
     }
 
-    private fun registerAudioDeviceWatcherLocked(am: AudioManager) {
+    private fun registerAudioDeviceWatcherOnRtc(am: AudioManager) {
         if (deviceCallback == null) {
             val cb = object : AudioDeviceCallback() {
                 private var initialSnapshotIgnored = false
@@ -422,23 +437,23 @@ class ClientWebRtc(
                     }
                     val addedHeadset = addedDevices?.any { it.isSink && isHeadsetType(it.type) } == true
                     if (!addedHeadset) return
-                    val next = synchronized(rtcLock) {
+                    runOnRtc {
                         if (pc != null && findHeadsetDevice(am) != null && currentRoute != AudioRoute.HEADSET) {
-                            applyAudioRouteLocked(AudioRoute.HEADSET)
-                        } else null
+                            val next = applyAudioRouteOnRtc(AudioRoute.HEADSET)
+                            onRouteChanged(next)
+                        }
                     }
-                    next?.let { onRouteChanged(it) }
                 }
 
                 override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
                     val removedHeadset = removedDevices?.any { it.isSink && isHeadsetType(it.type) } == true
                     if (!removedHeadset) return
-                    val next = synchronized(rtcLock) {
+                    runOnRtc {
                         if (pc != null && currentRoute == AudioRoute.HEADSET && findHeadsetDevice(am) == null) {
-                            applyAudioRouteLocked(AudioRoute.EARPIECE)
-                        } else null
+                            val next = applyAudioRouteOnRtc(AudioRoute.EARPIECE)
+                            onRouteChanged(next)
+                        }
                     }
-                    next?.let { onRouteChanged(it) }
                 }
             }
             deviceCallback = cb
@@ -448,8 +463,8 @@ class ClientWebRtc(
 
         if (Build.VERSION.SDK_INT >= 31 && commDeviceListener == null) {
             val listener = AudioManager.OnCommunicationDeviceChangedListener { device ->
-                val changedRoute = synchronized(rtcLock) {
-                    if (pc == null) return@synchronized null
+                runOnRtc {
+                    if (pc == null) return@runOnRtc
                     val nextRoute = routeFromDevice(device)
                     val nextBt = device != null && isBluetoothType(device.type)
                     val nextName = if (nextRoute == AudioRoute.HEADSET) device?.let { cleanDeviceName(it) } else null
@@ -458,10 +473,9 @@ class ClientWebRtc(
                         isBluetoothActive = nextBt
                         currentDeviceName = nextName
                         updateProximityLockLocked(nextRoute == AudioRoute.EARPIECE)
-                        nextRoute
-                    } else null
+                        onRouteChanged(nextRoute)
+                    }
                 }
-                changedRoute?.let { onRouteChanged(it) }
             }
             runCatching {
                 am.addOnCommunicationDeviceChangedListener(context.mainExecutor, listener)
@@ -472,24 +486,22 @@ class ClientWebRtc(
                 override fun onReceive(ctx: Context?, intent: Intent?) {
                     if (intent?.action != AudioManager.ACTION_SCO_AUDIO_STATE_UPDATED) return
                     val state = intent.getIntExtra(AudioManager.EXTRA_SCO_AUDIO_STATE, -1)
-                    val changedRoute = synchronized(rtcLock) {
-                        if (pc == null) return@synchronized null
+                    runOnRtc {
+                        if (pc == null) return@runOnRtc
                         when {
                             state == AudioManager.SCO_AUDIO_STATE_DISCONNECTED &&
                                 currentRoute == AudioRoute.HEADSET && isBluetoothActive -> {
                                 val fallback = if (findWiredOrUsbHeadset(am) != null) AudioRoute.HEADSET else AudioRoute.EARPIECE
-                                applyAudioRouteLocked(fallback)
+                                val next = applyAudioRouteOnRtc(fallback)
+                                onRouteChanged(next)
                             }
                             state == AudioManager.SCO_AUDIO_STATE_CONNECTED &&
                                 currentRoute == AudioRoute.HEADSET && isBluetoothActive -> {
                                 @Suppress("DEPRECATION")
                                 runCatching { am.isBluetoothScoOn = true }
-                                null
                             }
-                            else -> null
                         }
                     }
-                    changedRoute?.let { onRouteChanged(it) }
                 }
             }
             runCatching {
@@ -576,96 +588,91 @@ class ClientWebRtc(
         )
     }
 
-    private fun startStatsLoop() {
-        synchronized(rtcLock) {
-            stopStatsLoopLocked()
-            val r = object : Runnable {
-                override fun run() {
-                    val shouldReschedule = synchronized(rtcLock) {
-                        if (statsRunnable !== this) return@synchronized false
-                        val conn = pc ?: return@synchronized false
-                        conn.getStats { report ->
-                            var rtt = "—"
-                            var jitter = "—"
-                            var loss = "—"
-                            for (stat in report.statsMap.values) {
-                                if (stat.type == "candidate-pair" && stat.members["state"] == "succeeded") {
-                                    val v = stat.members["currentRoundTripTime"] as? Double
-                                    if (v != null) rtt = "${(v * 1000).toInt()}ms"
-                                }
-                                if (stat.type == "inbound-rtp" && stat.members["kind"] == "audio") {
-                                    val j = stat.members["jitter"] as? Double
-                                    if (j != null) jitter = "${(j * 1000).toInt()}ms"
-                                    val recv = (stat.members["packetsReceived"] as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
-                                    val lost = (stat.members["packetsLost"] as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
-                                    if (recv > 0L) loss = "${"%.1f".format(lost * 100.0 / (recv + lost))}%"
-                                }
+    private fun startStatsLoopOnRtc() {
+        stopStatsLoopOnRtc()
+        val r = object : Runnable {
+            override fun run() {
+                runOnRtc {
+                    if (statsRunnable !== this) return@runOnRtc
+                    val conn = pc ?: return@runOnRtc
+                    conn.getStats { report ->
+                        var rtt = "—"
+                        var jitter = "—"
+                        var loss = "—"
+                        for (stat in report.statsMap.values) {
+                            if (stat.type == "candidate-pair" && stat.members["state"] == "succeeded") {
+                                val v = stat.members["currentRoundTripTime"] as? Double
+                                if (v != null) rtt = "${(v * 1000).toInt()}ms"
                             }
-                            onStats("RTT: $rtt | Loss: $loss | Jitter: $jitter | ${currentRoute.label}")
+                            if (stat.type == "inbound-rtp" && stat.members["kind"] == "audio") {
+                                val j = stat.members["jitter"] as? Double
+                                if (j != null) jitter = "${(j * 1000).toInt()}ms"
+                                val recv = (stat.members["packetsReceived"] as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
+                                val lost = (stat.members["packetsLost"] as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
+                                if (recv > 0L) loss = "${"%.1f".format(lost * 100.0 / (recv + lost))}%"
+                            }
                         }
-                        true
+                        onStats("RTT: $rtt | Loss: $loss | Jitter: $jitter | ${currentRoute.label}")
                     }
-                    if (shouldReschedule) handler.postDelayed(this, 2000)
+                    handler.postDelayed(this, 2000)
                 }
             }
-            statsRunnable = r
-            handler.postDelayed(r, 2000)
         }
+        statsRunnable = r
+        handler.postDelayed(r, 2000)
     }
 
-    private fun stopStatsLoopLocked() {
+    private fun stopStatsLoopOnRtc() {
         statsRunnable?.let { handler.removeCallbacks(it) }
         statsRunnable = null
     }
 
-    fun close() = closeInternal(resetMute = true)
+    fun close() {
+        requestedCallId = null
+        activeCallId = null
+        isMuted = false
+        runOnRtc { closeOnRtc(resetMute = true) }
+    }
 
-    private fun closeInternal(resetMute: Boolean) {
-        val oldPc: PeerConnection?
-        val oldTrack: AudioTrack?
-        val oldSource: AudioSource?
-        synchronized(rtcLock) {
-            stopStatsLoopLocked()
-            activeCallId = null
-            iceReadyNotifiedForCallId = null
-            iceFailedNotifiedForCallId = null
-            if (resetMute) isMuted = false
-            synchronized(iceLock) {
-                remoteDescSet = false
-                pendingIce.clear()
+    private fun closeOnRtc(resetMute: Boolean) {
+        stopStatsLoopOnRtc()
+        activeCallId = null
+        iceReadyNotifiedForCallId = null
+        iceFailedNotifiedForCallId = null
+        if (resetMute) isMuted = false
+        remoteDescSet = false
+        pendingIce.clear()
+        updateProximityLockLocked(false)
+        val oldPc = pc; pc = null
+        val oldTrack = localTrack; localTrack = null
+        val oldSource = audioSource; audioSource = null
+        currentRoute = AudioRoute.EARPIECE
+        currentDeviceName = null
+        isBluetoothActive = false
+        runCatching {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            deviceCallback?.let { runCatching { am.unregisterAudioDeviceCallback(it) } }
+            deviceCallback = null
+            if (Build.VERSION.SDK_INT >= 31) {
+                commDeviceListener?.let { runCatching { am.removeOnCommunicationDeviceChangedListener(it) } }
+                commDeviceListener = null
+            } else {
+                scoReceiver?.let { runCatching { context.unregisterReceiver(it) } }
+                scoReceiver = null
             }
-            updateProximityLockLocked(false)
-            oldPc = pc; pc = null
-            oldTrack = localTrack; localTrack = null
-            oldSource = audioSource; audioSource = null
-            currentRoute = AudioRoute.EARPIECE
-            currentDeviceName = null
-            isBluetoothActive = false
-            runCatching {
-                val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-                deviceCallback?.let { runCatching { am.unregisterAudioDeviceCallback(it) } }
-                deviceCallback = null
-                if (Build.VERSION.SDK_INT >= 31) {
-                    commDeviceListener?.let { runCatching { am.removeOnCommunicationDeviceChangedListener(it) } }
-                    commDeviceListener = null
-                } else {
-                    scoReceiver?.let { runCatching { context.unregisterReceiver(it) } }
-                    scoReceiver = null
+            focusRequest?.let { runCatching { am.abandonAudioFocusRequest(it) } }
+            focusRequest = null
+            if (Build.VERSION.SDK_INT >= 31) {
+                runCatching { am.clearCommunicationDevice() }
+            } else {
+                @Suppress("DEPRECATION")
+                runCatching {
+                    am.isBluetoothScoOn = false
+                    am.stopBluetoothSco()
+                    am.isSpeakerphoneOn = false
                 }
-                focusRequest?.let { runCatching { am.abandonAudioFocusRequest(it) } }
-                focusRequest = null
-                if (Build.VERSION.SDK_INT >= 31) {
-                    runCatching { am.clearCommunicationDevice() }
-                } else {
-                    @Suppress("DEPRECATION")
-                    runCatching {
-                        am.isBluetoothScoOn = false
-                        am.stopBluetoothSco()
-                        am.isSpeakerphoneOn = false
-                    }
-                }
-                runCatching { am.mode = AudioManager.MODE_NORMAL }
             }
+            runCatching { am.mode = AudioManager.MODE_NORMAL }
         }
         runCatching { oldPc?.close(); oldPc?.dispose() }
         runCatching { oldTrack?.dispose() }
@@ -673,12 +680,17 @@ class ClientWebRtc(
     }
 
     fun release() {
-        close()
-        synchronized(rtcLock) {
-            val oldAdm = adm; adm = null
-            val oldFactory = factory; factory = null
-            runCatching { oldAdm?.release() }
-            runCatching { oldFactory?.dispose() }
+        requestedCallId = null
+        released = true
+        runCatching {
+            rtcExecutor.submit {
+                closeOnRtc(resetMute = true)
+                val oldAdm = adm; adm = null
+                val oldFactory = factory; factory = null
+                runCatching { oldAdm?.release() }
+                runCatching { oldFactory?.dispose() }
+            }.get(2, TimeUnit.SECONDS)
         }
+        rtcExecutor.shutdownNow()
     }
 }

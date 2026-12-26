@@ -33,6 +33,7 @@ class ChargeLimitController(
         mode: ChargeControlMode
     ) -> Pair<Boolean, String>,
     private val isDischargingNow: () -> Boolean,
+    private val restoreAllCharging: (() -> Pair<Boolean, String>)? = null,
     private val delayFn: suspend (Long) -> Unit = { delay(it) },
     private val onLog: (String) -> Unit = {}
 ) {
@@ -146,6 +147,11 @@ class ChargeLimitController(
             save()
         }
         Thread {
+            val allFn = restoreAllCharging
+            if (allFn != null) {
+                runCatching { allFn.invoke() }
+                return@Thread
+            }
             if (pending != null) {
                 runCatching { setCharging(true, emptySet(), pending, ChargeControlMode.DISCHARGE) }
             }
@@ -198,21 +204,23 @@ class ChargeLimitController(
     ) {
         if (!isEnabled()) {
             if (paused == true) {
-                val firstMode = when (prevModeOverride) {
-                    "idle" -> ChargeControlMode.IDLE
-                    "discharge" -> restoreControlMode
-                    else -> restoreControlMode
-                }
-                val secondMode = if (firstMode == ChargeControlMode.IDLE) ChargeControlMode.DISCHARGE else ChargeControlMode.IDLE
-                val target = lastTarget
-                val (ok1, detail1) = setCharging(true, ineffectiveChargeTargets, target, firstMode)
-                var ok = ok1
-                var detail = detail1
-                if (!ok1 || target == null) {
-                    val (ok2, detail2) = setCharging(true, ineffectiveChargeTargets, target, secondMode)
-                    if (!ok) {
-                        ok = ok2
-                        detail = detail2
+                val allFn = restoreAllCharging
+                val (ok, detail) = if (allFn != null) {
+                    allFn.invoke()
+                } else {
+                    val firstMode = when (prevModeOverride) {
+                        "idle" -> ChargeControlMode.IDLE
+                        "discharge" -> restoreControlMode
+                        else -> restoreControlMode
+                    }
+                    val secondMode = if (firstMode == ChargeControlMode.IDLE) ChargeControlMode.DISCHARGE else ChargeControlMode.IDLE
+                    val target = lastTarget
+                    val (ok1, detail1) = setCharging(true, ineffectiveChargeTargets, target, firstMode)
+                    if (ok1 && target != null) {
+                        ok1 to detail1
+                    } else {
+                        val (ok2, detail2) = setCharging(true, ineffectiveChargeTargets, target, secondMode)
+                        if (ok1) ok1 to detail1 else ok2 to detail2
                     }
                 }
                 lastRestoreOk = ok
@@ -297,14 +305,21 @@ class ChargeLimitController(
                 save()
                 onLog("Charge limit: idle node actively discharging ($batteryPct%) -> reporting discharge")
             }
-        } else if (batteryPct <= 60 && (paused == true || (plugged && paused == null && !activelyCharging))) {
-            val firstMode = restoreControlMode
-            val secondMode = if (firstMode == ChargeControlMode.IDLE) ChargeControlMode.DISCHARGE else ChargeControlMode.IDLE
-            val (ok1, target1) = setCharging(true, ineffectiveChargeTargets, lastTarget, firstMode)
-            val (ok, target) = if (ok1) {
-                ok1 to target1
+        } else if (
+            batteryPct <= 60 && (
+                paused == true ||
+                    (plugged && paused == null && !activelyCharging) ||
+                    (plugged && batteryPct <= 58 && isDischargingNow())
+            )
+        ) {
+            val allFn = restoreAllCharging
+            val (ok, target) = if (allFn != null) {
+                allFn.invoke()
             } else {
-                setCharging(true, ineffectiveChargeTargets, lastTarget, secondMode)
+                val firstMode = restoreControlMode
+                val secondMode = if (firstMode == ChargeControlMode.IDLE) ChargeControlMode.DISCHARGE else ChargeControlMode.IDLE
+                val (ok1, target1) = setCharging(true, ineffectiveChargeTargets, lastTarget, firstMode)
+                if (ok1) ok1 to target1 else setCharging(true, ineffectiveChargeTargets, lastTarget, secondMode)
             }
             if (ok) {
                 paused = false

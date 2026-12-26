@@ -227,6 +227,27 @@ object ClientLogic {
     }
 
     private val phoneNoiseRegex = Regex("""[\s\u00A0\u202F\p{Cf}()\-–—.]""")
+    private val whitespaceRegex = Regex("""\s+""")
+
+    /** Strips spaces, tabs, and newlines (\r/\n) so pasted tokens never corrupt HTTP headers or MQTT topics. */
+    fun sanitizeToken(raw: String): String = raw.replace(whitespaceRegex, "")
+
+    /** Best-effort check for an active Tailscale 100.64.0.0/10 TUN interface on this client phone. */
+    fun hasLocalTailscaleInterface(): Boolean = runCatching {
+        val ifaces = java.net.NetworkInterface.getNetworkInterfaces() ?: return@runCatching true
+        while (ifaces.hasMoreElements()) {
+            val nif = ifaces.nextElement()
+            if (!nif.isUp) continue
+            val addrs = nif.inetAddresses
+            while (addrs.hasMoreElements()) {
+                val host = addrs.nextElement().hostAddress ?: continue
+                if (ru.gsmbridge.shared.SharedHelpers.isTailscaleOrLoopback(host) && !host.startsWith("127.") && host != "::1") {
+                    return@runCatching true
+                }
+            }
+        }
+        false
+    }.getOrDefault(true)
     private val bidiFormatRegex = Regex("""\p{Cf}""")
     private val githubRepoRegex = Regex("""^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$""")
     private val leadingSemverRegex = Regex("""^v?(\d+(?:\.\d+)*)""")

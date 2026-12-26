@@ -1812,9 +1812,9 @@ class ClientService : Service() {
             put("sim_slot", simSlot)
             put("remote_number", cleanNumber)
         }
+        openCallScreen(incoming = false)
         startWebRtcOnce(cid, offerMeta)
         startPreConnectTimeout(cid, isIncoming = false)
-        openCallScreen(incoming = false)
         notifyEvent("call")
         return true
     }
@@ -1860,9 +1860,9 @@ class ClientService : Service() {
         }
         webrtcInitiatedByThisClient = true
         sendRelayControl("relay.ice_request")
+        openCallScreen(incoming = false)
         startWebRtcOnce(cid, JSONObject().put("intent", "diag_dial"))
         startPreConnectTimeout(cid, isIncoming = false)
-        openCallScreen(incoming = false)
         notifyEvent("call")
         return true
     }
@@ -2027,7 +2027,7 @@ class ClientService : Service() {
         snap.callId?.let { send("call.mute", JSONObject().put("call_id", it).put("muted", muted)) }
     }
 
-    fun cycleAudioRoute(): AudioRoute = webRtc.cycleAudioRoute()
+    fun cycleAudioRoute() = webRtc.cycleAudioRoute()
     fun currentAudioRoute(): AudioRoute = webRtc.currentRoute
     fun currentAudioDeviceName(): String? = webRtc.currentDeviceName
     fun isBluetoothHeadsetActive(): Boolean = webRtc.isBluetoothActive

@@ -111,8 +111,7 @@ class IncomingCallActivity : AppCompatActivity() {
             render()
         }
         btnRoute.setOnClickListener {
-            val r = ClientService.instance?.cycleAudioRoute() ?: return@setOnClickListener
-            applyRouteIcon(r)
+            ClientService.instance?.cycleAudioRoute()
         }
         btnHold.setOnClickListener {
             ClientService.instance?.setHold(!ClientService.activeCallHeld)

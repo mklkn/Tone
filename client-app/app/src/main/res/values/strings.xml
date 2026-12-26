@@ -403,4 +403,5 @@
     <string name="toast_oem_killer_enabled_ok">%1$s re-enabled</string>
     <string name="toast_oem_killer_err">Error (%1$s): %2$s</string>
     <string name="toast_server_setting_timeout">Server did not confirm setting change</string>
+    <string name="toast_enable_tailscale_client">Make sure Tailscale VPN is enabled on this phone</string>
 </resources>

@@ -61,7 +61,7 @@ data class TransportProfile(
 
     companion object {
         const val CF_DEPLOY_URL =
-            "https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=%5B%7B%22key%22%3A%22workers_scripts%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22account_settings%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%22realtime_admin%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22realtime%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22calls%22%2C%22type%22%3A%22edit%22%7D%5D&accountId=*&name=Tone"
+            "https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=%5B%7B%22key%22%3A%22workers_scripts%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22account_settings%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%22account_analytics%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%22realtime_admin%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22realtime%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22calls%22%2C%22type%22%3A%22edit%22%7D%5D&accountId=*&name=Tone"
         val VALID_TYPES = setOf("p2p", "cf", "vps", "mqtt")
 
         fun shortTitle(type: String): String = when (type.lowercase()) {
@@ -202,7 +202,8 @@ object FailoverScheduler {
     const val AUTO_FAILBACK_INTERVAL_MS = 5 * 60_000L
     const val OFFLINE_RACE_TRIGGER_MS = 6_000L
     const val OFFLINE_RACE_MAX_DURATION_MS = 180_000L
-    const val CLIENT_SWEEP_SLOT_MS = 7_000L
+    const val OFFLINE_RACE_IDLE_PAUSE_MS = 60_000L
+    const val CLIENT_SWEEP_SLOT_MS = 14_000L
     const val CHANNEL_COOLDOWN_MS = 150_000L
     private val CANONICAL_TYPE_ORDER = listOf("p2p", "vps", "cf", "mqtt")
 

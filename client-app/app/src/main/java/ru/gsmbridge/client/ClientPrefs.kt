@@ -19,8 +19,6 @@ import javax.crypto.spec.GCMParameterSpec
 class ClientPrefs(context: Context) {
     // MODE_PRIVATE is used intentionally over deprecated EncryptedSharedPreferences for reliable unattended BOOT_COMPLETED recovery after power loss.
     private val prefs = context.getSharedPreferences("gsm_client_prefs", Context.MODE_PRIVATE)
-    private val profilesLock = Any()
-    @Volatile private var cachedTransportProfiles: List<TransportProfile>? = null
 
     var connectionMode: String
         get() = prefs.getString("connection_mode", "p2p") ?: "p2p" // "p2p", "mqtt", "cf" or "vps"
@@ -124,6 +122,82 @@ class ClientPrefs(context: Context) {
         }.getOrNull()
     }
 
+    var cfAccountId: String
+        get() = prefs.getString("cf_account_id", "")?.trim().orEmpty()
+        set(v) = prefs.edit().putString("cf_account_id", v.trim()).apply()
+
+    var callSoundEnabled: Boolean
+        get() = prefs.getBoolean("call_sound_enabled", true)
+        set(v) = prefs.edit().putBoolean("call_sound_enabled", v).apply()
+
+    var callVibrateEnabled: Boolean
+        get() = prefs.getBoolean("call_vibrate_enabled", true)
+        set(v) = prefs.edit().putBoolean("call_vibrate_enabled", v).apply()
+
+    private fun readTurnUsageJsonLocked(): JSONObject {
+        val raw = prefs.getString("turn_usage_cycles_json", null)
+        return if (raw.isNullOrBlank()) JSONObject() else runCatching { JSONObject(raw) }.getOrDefault(JSONObject())
+    }
+
+    /** Returns metered bytes for [profileId] in its active billing cycle, rolling over to 0 when the cycle changes. */
+    fun getTurnCycleBytes(
+        profileId: String,
+        resetDayOfMonth: Int,
+        nowMs: Long = System.currentTimeMillis()
+    ): Long {
+        if (profileId.isBlank()) return 0L
+        val cycleKey = TurnProfile.currentCycleKey(nowMs, resetDayOfMonth)
+        return synchronized(turnUsageLock) {
+            val root = readTurnUsageJsonLocked()
+            val entry = root.optJSONObject(profileId) ?: return@synchronized 0L
+            if (entry.optString("cycle") == cycleKey) {
+                entry.optLong("bytes", 0L).coerceAtLeast(0L)
+            } else {
+                root.put(profileId, JSONObject().put("cycle", cycleKey).put("bytes", 0L))
+                prefs.edit().putString("turn_usage_cycles_json", root.toString()).apply()
+                0L
+            }
+        }
+    }
+
+    /** Adds [deltaBytes] to [profileId]'s active billing cycle (auto-rolling over on new cycle) and returns the new total. */
+    fun addTurnCycleBytes(
+        profileId: String,
+        resetDayOfMonth: Int,
+        deltaBytes: Long,
+        nowMs: Long = System.currentTimeMillis()
+    ): Long {
+        if (profileId.isBlank()) return 0L
+        val cycleKey = TurnProfile.currentCycleKey(nowMs, resetDayOfMonth)
+        val safeDelta = deltaBytes.coerceAtLeast(0L)
+        return synchronized(turnUsageLock) {
+            val root = readTurnUsageJsonLocked()
+            val entry = root.optJSONObject(profileId)
+            val current = if (entry != null && entry.optString("cycle") == cycleKey) {
+                entry.optLong("bytes", 0L).coerceAtLeast(0L)
+            } else 0L
+            val updated = current + safeDelta
+            root.put(profileId, JSONObject().put("cycle", cycleKey).put("bytes", updated))
+            prefs.edit().putString("turn_usage_cycles_json", root.toString()).apply()
+            updated
+        }
+    }
+
+    /** Manually resets [profileId]'s metered usage to 0 for its active billing cycle. */
+    fun resetTurnCycleBytes(
+        profileId: String,
+        resetDayOfMonth: Int,
+        nowMs: Long = System.currentTimeMillis()
+    ) {
+        if (profileId.isBlank()) return
+        val cycleKey = TurnProfile.currentCycleKey(nowMs, resetDayOfMonth)
+        synchronized(turnUsageLock) {
+            val root = readTurnUsageJsonLocked()
+            root.put(profileId, JSONObject().put("cycle", cycleKey).put("bytes", 0L))
+            prefs.edit().putString("turn_usage_cycles_json", root.toString()).apply()
+        }
+    }
+
     var cfIceServersJson: String
         get() = prefs.getString("cf_ice_servers_json", "")?.trim().orEmpty()
         set(v) = prefs.edit().putString("cf_ice_servers_json", v.trim()).apply()
@@ -219,6 +293,23 @@ class ClientPrefs(context: Context) {
         get() = ClientLogic.sanitizeToken(prefs.getString("vps_e2e_key", "").orEmpty())
         set(v) = prefs.edit().putString("vps_e2e_key", ClientLogic.sanitizeToken(v)).apply()
 
+    var cfPhoneToken: String
+        get() {
+            val raw = prefs.getString("cf_phone_token_enc", null)?.trim().orEmpty()
+            if (raw.isEmpty()) return ""
+            return SecretBox.decrypt(raw)?.let { ClientLogic.sanitizeToken(it) }
+                ?: ClientLogic.sanitizeToken(raw)
+        }
+        set(v) {
+            val clean = ClientLogic.sanitizeToken(v)
+            if (clean.isEmpty()) {
+                prefs.edit().remove("cf_phone_token_enc").apply()
+                return
+            }
+            val sealed = SecretBox.encrypt(clean) ?: clean
+            prefs.edit().putString("cf_phone_token_enc", sealed).apply()
+        }
+
     /** Purges any legacy plaintext phone tokens persisted by older versions. */
     fun clearLegacyRelayPhoneTokens() {
         if (prefs.contains("cf_phone_token") || prefs.contains("vps_phone_token")) {
@@ -258,21 +349,14 @@ class ClientPrefs(context: Context) {
         get() = prefs.getString("active_profile_id", "")?.trim().orEmpty()
         set(v) = prefs.edit().putString("active_profile_id", v.trim()).apply()
 
-    fun getTransportProfiles(): List<TransportProfile> {
-        cachedTransportProfiles?.let { return it }
-        return synchronized(profilesLock) {
-            cachedTransportProfiles?.let { return@synchronized it }
-            val decoded = TransportProfile.decodeList(prefs.getString("transport_profiles_json", null))
-            val result = if (decoded.isNotEmpty()) decoded else buildProfilesFromLegacyFields()
-            cachedTransportProfiles = result
-            result
-        }
+    fun getTransportProfiles(): List<TransportProfile> = synchronized(profilesLock) {
+        val decoded = TransportProfile.decodeList(prefs.getString("transport_profiles_json", null))
+        if (decoded.isNotEmpty()) decoded else buildProfilesFromLegacyFields()
     }
 
     fun saveTransportProfiles(profiles: List<TransportProfile>) {
         synchronized(profilesLock) {
             val norm = TransportProfile.normalizeOrder(profiles)
-            cachedTransportProfiles = norm
             prefs.edit().putString("transport_profiles_json", TransportProfile.encodeList(norm, includeServerSecrets = false)).apply()
         }
     }
@@ -622,5 +706,10 @@ class ClientPrefs(context: Context) {
     fun formatSimShort(slot: Int): String {
         val carrier = simCarrier(slot)
         return if (carrier.isNotBlank()) "SIM ${slot + 1} · $carrier" else "SIM ${slot + 1}"
+    }
+
+    companion object {
+        private val profilesLock = Any()
+        private val turnUsageLock = Any()
     }
 }

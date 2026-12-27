@@ -57,7 +57,7 @@
 
 ## 5. Установка Tone Server
 
-1. Скачайте **`tone-server-privapp-vX.Y.Z.zip`** (например, `tone-server-privapp-v1.1.0.zip`) из раздела **GitHub Releases** (или соберите самостоятельно по [README.md](../README.md)).
+1. Скачайте **`tone-server-privapp-vX.Y.Z.zip`** (например, `tone-server-privapp-v1.1.1.zip`) из раздела **GitHub Releases** (или соберите самостоятельно по [README.md](../README.md)).
 2. Откройте **Magisk → Модули → Установить из хранилища** → выберите `tone-server-privapp-vX.Y.Z.zip` → **Перезагрузить**.
 3. Откройте **Tone Server**, пройдите мастер первой настройки:
    - выдайте разрешения, включите **Автозапуск**, отключите **экономию батареи**, назначьте **звонилкой по умолчанию**;

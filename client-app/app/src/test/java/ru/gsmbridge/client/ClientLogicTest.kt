@@ -1112,4 +1112,82 @@ class ClientLogicTest {
         )
         assertFalse(outdated.message.orEmpty().contains("v0.5.1"))
     }
+
+    @Test
+    fun isTailscaleAddress_checksIpv4CgnatAndIpv6PrefixStrictly() {
+        assertTrue(ClientLogic.isTailscaleAddress(java.net.InetAddress.getByName("100.64.0.1")))
+        assertTrue(ClientLogic.isTailscaleAddress(java.net.InetAddress.getByName("100.127.255.254")))
+        assertFalse(ClientLogic.isTailscaleAddress(java.net.InetAddress.getByName("100.63.255.255")))
+        assertFalse(ClientLogic.isTailscaleAddress(java.net.InetAddress.getByName("100.128.0.1")))
+        assertFalse(ClientLogic.isTailscaleAddress(java.net.InetAddress.getByName("192.168.1.10")))
+        assertFalse(ClientLogic.isTailscaleAddress(java.net.InetAddress.getByName("127.0.0.1")))
+
+        assertTrue(ClientLogic.isTailscaleAddress(java.net.InetAddress.getByName("fd7a:115c:a1e0::1")))
+        assertTrue(ClientLogic.isTailscaleAddress(java.net.InetAddress.getByName("fd7a:115c:a1e0:ab12::42")))
+        assertFalse(ClientLogic.isTailscaleAddress(java.net.InetAddress.getByName("fd7a:115c:a1e1::1")))
+        assertFalse(ClientLogic.isTailscaleAddress(java.net.InetAddress.getByName("::1")))
+    }
+
+    @Test
+    fun shouldRingAndVibrate_coversAllRingerDndAndToggleCombinations() {
+        val normal = android.media.AudioManager.RINGER_MODE_NORMAL
+        val vibrate = android.media.AudioManager.RINGER_MODE_VIBRATE
+        val silent = android.media.AudioManager.RINGER_MODE_SILENT
+
+        // Normal mode respects both user toggles independently
+        assertEquals(true to true, ClientLogic.shouldRingAndVibrate(true, true, normal, false))
+        assertEquals(true to false, ClientLogic.shouldRingAndVibrate(true, false, normal, false))
+        assertEquals(false to true, ClientLogic.shouldRingAndVibrate(false, true, normal, false))
+        assertEquals(false to false, ClientLogic.shouldRingAndVibrate(false, false, normal, false))
+
+        // Vibrate ringer suppresses sound regardless of soundEnabled, honors vibrateEnabled
+        assertEquals(false to true, ClientLogic.shouldRingAndVibrate(true, true, vibrate, false))
+        assertEquals(false to false, ClientLogic.shouldRingAndVibrate(true, false, vibrate, false))
+        assertEquals(false to true, ClientLogic.shouldRingAndVibrate(false, true, vibrate, false))
+        assertEquals(false to false, ClientLogic.shouldRingAndVibrate(false, false, vibrate, false))
+
+        // Silent ringer or DND suppresses both sound and vibration
+        assertEquals(false to false, ClientLogic.shouldRingAndVibrate(true, true, silent, false))
+        assertEquals(false to false, ClientLogic.shouldRingAndVibrate(true, true, normal, true))
+        assertEquals(false to false, ClientLogic.shouldRingAndVibrate(true, true, vibrate, true))
+    }
+
+    @Test
+    fun formatCallMetrics_displaysTurnServerNameCleanly() {
+        assertEquals(
+            "Cloudflare · Cloudflare Realtime · 68 ms · 32 kbps",
+            ClientLogic.formatCallMetrics("Cloudflare", "Cloudflare Realtime", 68, null, 32)
+        )
+        assertEquals(
+            "Tone Relay · My VPS TURN · 42 ms · 0.0% · 24 kbps",
+            ClientLogic.formatCallMetrics("Tone Relay", "  My VPS TURN \n", 42, 0.0, 24)
+        )
+        assertEquals(
+            "Cloudflare · 55 ms",
+            ClientLogic.formatCallMetrics("Cloudflare", "Cloudflare", 55, null, null)
+        )
+    }
+
+    @Test
+    fun channelProbes_distinguishesOpenAndPeerRstServerListening() {
+        val ss = java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))
+        try {
+            val openRes = ru.gsmbridge.shared.ChannelProbes.probeTailscaleTcp("127.0.0.1:${ss.localPort}", timeoutMs = 1_500)
+            assertTrue(openRes.ok)
+            assertEquals("open", openRes.detail)
+            assertEquals(true, openRes.serverListening)
+        } finally {
+            ss.close()
+        }
+
+        val rstRes = ru.gsmbridge.shared.ChannelProbes.classifyTailscaleConnectException("Connection refused (ECONNREFUSED)", 14L)
+        assertTrue(rstRes.ok)
+        assertEquals("peer_rst", rstRes.detail)
+        assertEquals(14L, rstRes.rttMs)
+        assertEquals(false, rstRes.serverListening)
+
+        val errRes = ru.gsmbridge.shared.ChannelProbes.classifyTailscaleConnectException("Network is unreachable", 14L)
+        assertFalse(errRes.ok)
+        assertEquals(false, errRes.serverListening)
+    }
 }

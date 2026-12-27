@@ -55,7 +55,9 @@ class ClientWebRtc(
     private val onIceConnected: (callId: String) -> Unit = {},
     private val onIceFailed: (callId: String) -> Unit = {},
     private val onIceDisconnectedLong: (callId: String) -> Unit = {},
-    private val activeChannelTitleProvider: () -> String = { "" }
+    private val activeChannelTitleProvider: () -> String = { "" },
+    private val resolveTurnDisplayTitle: (relayUrl: String?) -> String? = { null },
+    private val onRelayBytesDelta: (relayUrl: String?, deltaBytes: Long) -> Unit = { _, _ -> }
 ) {
     private val rtcExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "client-webrtc").apply { isDaemon = true }
@@ -718,6 +720,8 @@ class ClientWebRtc(
         var prevLost = -1L
         var prevBytes = -1L
         var prevSampleMs = 0L
+        var prevPairId: String? = null
+        var prevPairBytes = -1L
         val r = object : Runnable {
             override fun run() {
                 runOnRtc {
@@ -741,17 +745,38 @@ class ClientWebRtc(
                                 it.type == "candidate-pair" && it.members["state"] == "succeeded"
                             }
                         if (selectedPair != null) {
+                            val pairId = selectedPair.id ?: selectedPairId
                             val v = selectedPair.members["currentRoundTripTime"] as? Double
                             if (v != null) rttMs = (v * 1000).toInt()
                             val localId = selectedPair.members["localCandidateId"] as? String
                             val remoteId = selectedPair.members["remoteCandidateId"] as? String
-                            val localType = localId?.let { report.statsMap[it]?.members?.get("candidateType") as? String }
+                            val localCand = localId?.let { report.statsMap[it] }
+                            val localType = localCand?.members?.get("candidateType") as? String
                             val remoteType = remoteId?.let { report.statsMap[it]?.members?.get("candidateType") as? String }
+                            val isRelay = localType == "relay" || remoteType == "relay"
+                            val localUrl = if (isRelay) localCand?.members?.get("url") as? String else null
                             pathLabel = when {
-                                localType == "relay" || remoteType == "relay" -> "TURN"
+                                isRelay -> runCatching { resolveTurnDisplayTitle(localUrl) }.getOrNull()
+                                    ?.takeIf { it.isNotBlank() } ?: "TURN"
                                 localType != null || remoteType != null -> "P2P"
                                 else -> null
                             }
+                            if (isRelay && pairId != null) {
+                                val sent = (selectedPair.members["bytesSent"] as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
+                                val recv = (selectedPair.members["bytesReceived"] as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
+                                val pairBytes = sent + recv
+                                if (prevPairId == pairId && prevPairBytes >= 0L && pairBytes > prevPairBytes) {
+                                    runCatching { onRelayBytesDelta(localUrl, pairBytes - prevPairBytes) }
+                                }
+                                prevPairId = pairId
+                                prevPairBytes = pairBytes
+                            } else {
+                                prevPairId = pairId
+                                prevPairBytes = -1L
+                            }
+                        } else {
+                            prevPairId = null
+                            prevPairBytes = -1L
                         }
                         for (stat in report.statsMap.values) {
                             if (stat.type == "inbound-rtp" && stat.members["kind"] == "audio") {

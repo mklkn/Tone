@@ -385,7 +385,11 @@ class ClientService : Service() {
     @Volatile private var pendingSwitchRollbackProfile: TransportProfile? = null
     @Volatile private var pendingSwitchTargetProfile: TransportProfile? = null
     @Volatile private var pendingSwitchProfilesToCommit: List<TransportProfile>? = null
+    @Volatile private var pendingSwitchTriedIds: Set<String> = emptySet()
     @Volatile private var pendingSwitchAcked = false
+    @Volatile private var lastActiveTurnBatch: List<TurnProfile> = emptyList()
+    @Volatile private var lastTurnUsageNotifyMonoMs: Long = 0L
+    @Volatile private var callHadCustomTurnUsage: Boolean = false
     private val failoverController = FailoverController()
     @Volatile private var lastIceRefreshMs = 0L
     @Volatile private var pendingActionType = ""
@@ -398,8 +402,6 @@ class ClientService : Service() {
     @Volatile private var lastKnownVpnUp: Boolean = true
     @Volatile private var currentAttemptStartedMonoMs: Long = 0L
     @Volatile private var pendingProfileSyncOnOnline: Boolean = false
-    @Volatile private var lastTimedOutRelayType: String = ""
-    @Volatile private var lastTimedOutRelayMonoMs: Long = 0L
     private val channelCooldownUntilMonoMs = ConcurrentHashMap<String, Long>()
     private val consecutiveWssFailsByType = ConcurrentHashMap<String, Int>()
     private val serverChannelHealth = ConcurrentHashMap<String, Boolean>()
@@ -471,7 +473,27 @@ class ClientService : Service() {
             onIceConnected = { cid -> log("Client ICE connected ($cid), waiting for server webrtc.ready") },
             onIceFailed = { cid -> scope.launch { onWebRtcIceFailed(cid) } },
             onIceDisconnectedLong = { cid -> scope.launch { maybeRestartWebRtcIce(cid, "disconnected") } },
-            activeChannelTitleProvider = { TransportProfile.shortTitle(activeMode) }
+            activeChannelTitleProvider = { TransportProfile.shortTitle(activeMode) },
+            resolveTurnDisplayTitle = { url ->
+                val batch = lastActiveTurnBatch
+                val matched = TurnProfile.matchRelayUrl(url, batch)
+                    ?: if (url == null) batch.firstOrNull() else null
+                matched?.displayTitle(getString(R.string.turn_profile_builtin_name))
+            },
+            onRelayBytesDelta = { url, delta ->
+                if (delta > 0L) {
+                    val matched = TurnProfile.matchRelayUrl(url, lastActiveTurnBatch)
+                    if (matched != null && !matched.isBuiltInCf) {
+                        prefs.addTurnCycleBytes(matched.id, matched.resetDayOfMonth, delta)
+                        callHadCustomTurnUsage = true
+                        val now = monoMs()
+                        if (lastTurnUsageNotifyMonoMs == 0L || (now - lastTurnUsageNotifyMonoMs) >= 10_000L) {
+                            lastTurnUsageNotifyMonoMs = now
+                            notifyEvent("turn_usage")
+                        }
+                    }
+                }
+            }
         )
         webRtc.warmUp()
         ClientNotifications.createChannels(this)
@@ -483,6 +505,7 @@ class ClientService : Service() {
             stopSelf()
             return
         }
+        if (!phoneOnline && offlineSinceMs == 0L) offlineSinceMs = monoMs()
         registerNetworkWatcher()
         startOfflineWatchdog()
         connect()
@@ -582,7 +605,7 @@ class ClientService : Service() {
     }
 
     private fun currentSkippedTypes(): Set<String> =
-        if (!ClientLogic.hasLocalTailscaleInterface()) setOf("p2p") else emptySet()
+        if (!ClientLogic.hasLocalTailscaleInterface(this)) setOf("p2p") else emptySet()
 
     private fun switchAwayFromDeadP2p(reason: String) {
         if (stoppedByUser || !prefs.clientEnabled || activeMode != "p2p" || callSnapshot.state != "idle") return
@@ -606,7 +629,7 @@ class ClientService : Service() {
 
     private fun recordChannelDrop(type: String) {
         if (type.isBlank()) return
-        if (type == "p2p" && !ClientLogic.hasLocalTailscaleInterface()) {
+        if (type == "p2p" && !ClientLogic.hasLocalTailscaleInterface(this)) {
             switchAwayFromDeadP2p("vpn_absent")
             if (prefs.autoPriorityEnabled && callSnapshot.state == "idle" &&
                 !isSwitchInProgress() && !isServerUpdating()
@@ -683,14 +706,14 @@ class ClientService : Service() {
         runCatching { cm.registerDefaultNetworkCallback(cb) }
             .onFailure { networkCallback = null }
 
-        lastKnownVpnUp = ClientLogic.hasLocalTailscaleInterface()
+        lastKnownVpnUp = ClientLogic.hasLocalTailscaleInterface(this)
         val vpnCb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 if (stoppedByUser || !prefs.clientEnabled) return
                 scope.launch {
                     delay(600L)
                     if (stoppedByUser || !prefs.clientEnabled) return@launch
-                    val nowUp = ClientLogic.hasLocalTailscaleInterface()
+                    val nowUp = ClientLogic.hasLocalTailscaleInterface(this@ClientService)
                     if (nowUp && !lastKnownVpnUp) {
                         lastKnownVpnUp = true
                         clearChannelCooldown("p2p")
@@ -720,7 +743,7 @@ class ClientService : Service() {
                 scope.launch {
                     delay(250L)
                     if (stoppedByUser || !prefs.clientEnabled) return@launch
-                    if (!ClientLogic.hasLocalTailscaleInterface()) {
+                    if (!ClientLogic.hasLocalTailscaleInterface(this@ClientService)) {
                         lastKnownVpnUp = false
                         if (activeMode == "p2p") {
                             switchAwayFromDeadP2p("vpn_lost")
@@ -1205,6 +1228,7 @@ class ClientService : Service() {
         }
         stoppedByUser = false
         currentAttemptStartedMonoMs = monoMs()
+        if (!phoneOnline && offlineSinceMs == 0L) offlineSinceMs = currentAttemptStartedMonoMs
         reconnectJob?.cancel()
         reconnectJob = null
         p2pResolveJob?.cancel()
@@ -1225,7 +1249,7 @@ class ClientService : Service() {
 
         var mode = prefs.connectionMode
         var profileId = prefs.activeProfileId.ifBlank { mode }
-        if (mode == "p2p" && !preservePendingSwitch && !ClientLogic.hasLocalTailscaleInterface()) {
+        if (mode == "p2p" && !preservePendingSwitch && !ClientLogic.hasLocalTailscaleInterface(this)) {
             val enabled = prefs.getTransportProfiles().filter { it.enabled && it.isValidForClient() }
             val fallback = FailoverScheduler.selectClientOfflineSweepProfile(
                 enabledProfiles = enabled,
@@ -1269,11 +1293,10 @@ class ClientService : Service() {
                 cfHandoffQueue.clear()
                 lastCfWsReq = null
                 lastCfRotateWsReq = null
-                val wasOnline = phoneOnline
                 connected = false
                 phoneOnline = false
                 relayWelcomeReceived = false
-                if (wasOnline && offlineSinceMs == 0L) offlineSinceMs = monoMs()
+                if (offlineSinceMs == 0L) offlineSinceMs = monoMs()
                 old
             }
             prevRotateWaiter?.complete(false)
@@ -1363,11 +1386,10 @@ class ClientService : Service() {
             cfHandoffQueue.clear()
             lastCfWsReq = null
             lastCfRotateWsReq = null
-            val wasOnline = phoneOnline
             connected = false
             phoneOnline = false
             relayWelcomeReceived = false
-            if (wasOnline && offlineSinceMs == 0L) offlineSinceMs = monoMs()
+            if (offlineSinceMs == 0L) offlineSinceMs = monoMs()
             old
         }
         prevRotateWaiter?.complete(false)
@@ -1554,9 +1576,12 @@ class ClientService : Service() {
                         delay(15_000L)
                         if (!pendingSwitchAcked && pendingSwitchTargetProfile?.id == targetId) {
                             log("Server did not finish preparing ${pendingTarget.displayTitle()} within 15s — staying on $stayLabel")
-                            clearPendingSwitch()
-                            emitSwitchNotice(getString(R.string.toast_switch_ack_timeout, stayLabel))
-                            notifyEvent("connection")
+                            handleSwitchFailure(
+                                failedTarget = pendingTarget,
+                                rollback = pendingSwitchRollbackProfile,
+                                finalNotice = getString(R.string.toast_switch_ack_timeout, stayLabel),
+                                reconnectRollback = false
+                            )
                         }
                     }
                 }
@@ -1568,17 +1593,53 @@ class ClientService : Service() {
                 if (pendingTarget == null || pendingTarget.id == targetId) {
                     val stayLabel = pendingSwitchRollbackProfile?.displayTitle() ?: TransportProfile.shortTitle(activeMode)
                     val targetLabel = pendingTarget?.displayTitle() ?: TransportProfile.shortTitle(targetId)
-                    managedSwitchJob?.cancel()
-                    managedSwitchJob = null
-                    clearPendingSwitch()
                     log("Server rejected switch to $targetLabel ($reason) — staying on $stayLabel")
                     val msg = if (reason == "no_tailscale_ip") {
                         getString(R.string.toast_switch_rejected_no_tailscale, stayLabel)
                     } else {
                         getString(R.string.toast_switch_rejected_generic, targetLabel, stayLabel)
                     }
-                    emitSwitchNotice(msg)
-                    notifyEvent("connection")
+                    handleSwitchFailure(
+                        failedTarget = pendingTarget,
+                        rollback = pendingSwitchRollbackProfile,
+                        finalNotice = msg,
+                        reconnectRollback = false
+                    )
+                }
+            }
+            "transport.switch_failed" -> {
+                val targetKey = p.optString("target").trim()
+                    .ifBlank { p.optString("profile_id").trim() }
+                val reason = p.optString("reason").trim()
+                val pendingTarget = pendingSwitchTargetProfile
+                val matchesPending = pendingTarget != null &&
+                    (targetKey.isEmpty() || pendingTarget.id == targetKey || pendingTarget.type == targetKey)
+                if (pendingTarget == null || matchesPending) {
+                    val stayLabel = pendingSwitchRollbackProfile?.displayTitle() ?: TransportProfile.shortTitle(activeMode)
+                    val targetProfile = pendingTarget
+                        ?: prefs.getTransportProfiles().firstOrNull { it.id == targetKey || it.type == targetKey }
+                    val targetType = targetProfile?.type
+                        ?: targetKey.takeIf { it in TransportProfile.VALID_TYPES }.orEmpty()
+                    val targetLabel = targetProfile?.displayTitle()
+                        ?: if (targetKey.isNotBlank()) TransportProfile.shortTitle(targetKey) else activeMode.uppercase()
+                    if (targetType.isNotEmpty() && targetType != activeMode) {
+                        putChannelCooldown(targetType, "switch_failed:${reason.ifBlank { "error" }}")
+                        val rLower = reason.lowercase()
+                        if (targetType in setOf("cf", "vps") && ("401" in rLower || "403" in rLower || "unauthorized" in rLower)) {
+                            serverChannelHealth[targetType] = false
+                            recordChannelProbe(
+                                targetType,
+                                ChannelProbeResult(ok = false, rttMs = -1L, detail = "auth_401", authOk = false, serverListening = false)
+                            )
+                        }
+                    }
+                    log("Server failed switch to $targetLabel (${reason.ifBlank { "error" }}) — staying on $stayLabel")
+                    handleSwitchFailure(
+                        failedTarget = targetProfile,
+                        rollback = pendingSwitchRollbackProfile,
+                        finalNotice = getString(R.string.toast_switch_rejected_generic, targetLabel, stayLabel),
+                        reconnectRollback = false
+                    )
                 }
             }
             "transport.p2p_probe_ready" -> {
@@ -1608,13 +1669,16 @@ class ClientService : Service() {
                     if (pendingSwitchAcked) return
                     pendingSwitchAcked = true
                 }
-                val handoffDelayMs = if (target.type == "p2p") {
-                    wakeClientTailscaleIfInstalled()
-                    150L
-                } else {
-                    650L
+                val serverReady = p.optBoolean("ready", false)
+                val handoffDelayMs = when {
+                    target.type == "p2p" -> {
+                        wakeClientTailscaleIfInstalled()
+                        if (serverReady) 80L else 150L
+                    }
+                    serverReady -> 80L
+                    else -> 650L
                 }
-                log("Server ready on ${target.displayTitle()}, switching in ${handoffDelayMs}ms...")
+                log("Server ready on ${target.displayTitle()} (ready=$serverReady), switching in ${handoffDelayMs}ms...")
                 managedSwitchJob?.cancel()
                 managedSwitchJob = scope.launch {
                     delay(handoffDelayMs)
@@ -1628,11 +1692,12 @@ class ClientService : Service() {
                     val tgt = pendingSwitchTargetProfile
                     if (rb != null && tgt?.id == target.id && !(phoneOnline && activeProfileId == target.id)) {
                         log("Switch to ${target.displayTitle()} failed — rolling back to ${rb.displayTitle()}")
-                        clearPendingSwitch()
-                        prefs.applyProfile(rb)
-                        connect()
-                        emitSwitchNotice(getString(R.string.toast_switch_rollback, target.displayTitle(), rb.displayTitle()))
-                        notifyEvent("connection")
+                        handleSwitchFailure(
+                            failedTarget = target,
+                            rollback = rb,
+                            finalNotice = getString(R.string.toast_switch_rollback, target.displayTitle(), rb.displayTitle()),
+                            reconnectRollback = true
+                        )
                     }
                 }
             }
@@ -2212,9 +2277,12 @@ class ClientService : Service() {
         val stayLabel = pendingSwitchRollbackProfile?.displayTitle() ?: TransportProfile.shortTitle(activeMode)
         if (probeAddr.isBlank() || token.isBlank()) {
             send("transport.p2p_probe_abort", JSONObject().put("profile_id", target.id))
-            clearPendingSwitch()
-            emitSwitchNotice(getString(R.string.toast_switch_p2p_unreachable, stayLabel))
-            notifyEvent("connection")
+            handleSwitchFailure(
+                failedTarget = target,
+                rollback = pendingSwitchRollbackProfile,
+                finalNotice = getString(R.string.toast_switch_p2p_unreachable, stayLabel),
+                reconnectRollback = false
+            )
             return
         }
         log("P2P make-before-break probe round $round -> $probeAddr (keeping ${activeMode.uppercase()} online)")
@@ -2240,9 +2308,12 @@ class ClientService : Service() {
             if (resolvedUrl == null) {
                 log("P2P probe aborted: non-Tailscale or invalid addr ($probeAddr)")
                 send("transport.p2p_probe_abort", JSONObject().put("profile_id", target.id))
-                clearPendingSwitch()
-                emitSwitchNotice(getString(R.string.toast_switch_p2p_unreachable, stayLabel))
-                notifyEvent("connection")
+                handleSwitchFailure(
+                    failedTarget = target,
+                    rollback = pendingSwitchRollbackProfile,
+                    finalNotice = getString(R.string.toast_switch_p2p_unreachable, stayLabel),
+                    reconnectRollback = false
+                )
                 return@launch
             }
 
@@ -2402,17 +2473,23 @@ class ClientService : Service() {
                     if (pendingSwitchTargetProfile?.id == target.id && activeMode != "p2p") {
                         log("Server Tailscale wake timed out — staying on $stayLabel")
                         send("transport.p2p_probe_abort", JSONObject().put("profile_id", target.id))
-                        clearPendingSwitch()
-                        emitSwitchNotice(getString(R.string.toast_switch_p2p_unreachable, stayLabel))
-                        notifyEvent("connection")
+                        handleSwitchFailure(
+                            failedTarget = target,
+                            rollback = pendingSwitchRollbackProfile,
+                            finalNotice = getString(R.string.toast_switch_p2p_unreachable, stayLabel),
+                            reconnectRollback = false
+                        )
                     }
                 }
             } else {
                 log("P2P probe round $round failed — staying online on $stayLabel")
                 send("transport.p2p_probe_abort", JSONObject().put("profile_id", target.id))
-                clearPendingSwitch()
-                emitSwitchNotice(getString(R.string.toast_switch_p2p_unreachable, stayLabel))
-                notifyEvent("connection")
+                handleSwitchFailure(
+                    failedTarget = target,
+                    rollback = pendingSwitchRollbackProfile,
+                    finalNotice = getString(R.string.toast_switch_p2p_unreachable, stayLabel),
+                    reconnectRollback = false
+                )
             }
         }
     }
@@ -2426,6 +2503,7 @@ class ClientService : Service() {
         pendingSwitchPinToTop = true
         pendingSwitchProfilesOverride = null
         pendingSwitchProfilesToCommit = null
+        pendingSwitchTriedIds = emptySet()
         pendingSwitchAcked = false
     }
 
@@ -3298,13 +3376,16 @@ class ClientService : Service() {
 
     private fun effectiveIceServers(batchIndex: Int = activeCallTurnBatch): List<PeerConnection.IceServer> {
         return when (activeMode) {
-            "p2p" -> buildList {
-                SharedHelpers.normalizeP2pHostPort(prefs.redmiAddr)?.let { (host, port) ->
-                    add("stun:$host:$port")
-                }
-                add("stun:stun.cloudflare.com:3478")
-                add("stun:stun.l.google.com:19302")
-            }.map { PeerConnection.IceServer.builder(it).createIceServer() }
+            "p2p" -> {
+                lastActiveTurnBatch = emptyList()
+                buildList {
+                    SharedHelpers.normalizeP2pHostPort(prefs.redmiAddr)?.let { (host, port) ->
+                        add("stun:$host:$port")
+                    }
+                    add("stun:stun.cloudflare.com:3478")
+                    add("stun:stun.l.google.com:19302")
+                }.map { PeerConnection.IceServer.builder(it).createIceServer() }
+            }
             "cf", "mqtt" -> {
                 val stuns = if (activeMode == "cf") {
                     listOf("stun:stun.cloudflare.com:3478")
@@ -3325,6 +3406,7 @@ class ClientService : Service() {
                 )
                 val batch = TurnProfile.selectEnabledBatch(resolved, batchIndex = batchIndex, batchSize = 2)
                     .ifEmpty { TurnProfile.selectEnabledBatch(resolved, batchIndex = 0, batchSize = 2) }
+                lastActiveTurnBatch = batch
                 for (tp in batch) {
                     if (tp.isBuiltInCf) {
                         out.addAll(cfTurnList.filter { srv ->
@@ -3350,10 +3432,16 @@ class ClientService : Service() {
                 }
                 out
             }
-            "vps" -> dynamicIceServers.ifEmpty {
-                DEFAULT_MQTT_STUN_URLS.map { PeerConnection.IceServer.builder(it).createIceServer() }
+            "vps" -> {
+                lastActiveTurnBatch = emptyList()
+                dynamicIceServers.ifEmpty {
+                    DEFAULT_MQTT_STUN_URLS.map { PeerConnection.IceServer.builder(it).createIceServer() }
+                }
             }
-            else -> dynamicIceServers
+            else -> {
+                lastActiveTurnBatch = emptyList()
+                dynamicIceServers
+            }
         }
     }
 
@@ -3540,6 +3628,58 @@ class ClientService : Service() {
         }
     }
 
+    fun deleteSmsThreadsBatch(threads: List<Pair<Int, String>>) {
+        if (threads.isEmpty()) return
+        val copy = threads.toList()
+        scope.launch {
+            db.deleteSmsThreadsBatch(copy)
+            for ((slot, addr) in copy) {
+                ClientNotifications.cancelSms(this@ClientService, slot, addr)
+            }
+            notifyEvent("sms")
+        }
+    }
+
+    fun markSmsThreadsReadBatch(threads: List<Pair<Int, String>>) {
+        if (threads.isEmpty()) return
+        val copy = threads.toList()
+        scope.launch {
+            val results = db.markSmsThreadsReadBatch(copy)
+            for ((slot, addr) in copy) {
+                ClientNotifications.cancelSms(this@ClientService, slot, addr)
+            }
+            for (r in results) {
+                markSmsRead(r.ids, r.simSlot, r.address, r.upToTs)
+            }
+            notifyEvent("sms")
+        }
+    }
+
+    fun deleteCallsBatch(callIds: List<String>) {
+        val unique = callIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (unique.isEmpty()) return
+        scope.launch {
+            db.deleteCallsBatch(unique)
+            notifyEvent("calls")
+        }
+    }
+
+    fun deleteContactsBatch(contactIds: List<String>) {
+        val unique = contactIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (unique.isEmpty()) return
+        scope.launch {
+            db.deleteContactsBatch(unique)
+            if (connected && phoneOnline) {
+                for (cid in unique) {
+                    if (!cid.startsWith("local:")) {
+                        send("contact.delete", JSONObject().put("contact_id", cid))
+                    }
+                }
+            }
+            notifyEvent("contacts")
+        }
+    }
+
     private fun flushPendingSmsReadsAsync() {
         scope.launch {
             val pending = runCatching { db.listPendingSmsReads() }.getOrDefault(emptyList())
@@ -3644,21 +3784,37 @@ class ClientService : Service() {
         return ok
     }
 
-    fun pushProfilesToServer(profiles: List<TransportProfile>): Boolean {
-        val norm = TransportProfile.normalizeOrder(profiles)
-        prefs.saveTransportProfiles(norm)
-        failoverController.reset()
-        probeAllChannelsAsync(force = false)
+    private fun buildProfilesSyncPayload(norm: List<TransportProfile>): JSONObject {
         val arr = JSONArray()
         norm.forEach { arr.put(it.toJson(includeServerSecrets = true)) }
-        val payload = JSONObject().apply {
+        return JSONObject().apply {
             put("profiles", arr)
             put("turn_profiles", JSONArray(TurnProfile.encodeList(prefs.getTurnProfiles())))
             if (prefs.hasFreshCachedCfTurn()) {
                 runCatching { JSONArray(prefs.cfIceServersJson) }.getOrNull()?.let { put("cf_ice_servers", it) }
             }
         }
-        return send("profiles.sync", payload)
+    }
+
+    /** Persists profile edits (e.g. toggling an inactive channel) and syncs to Server without disconnecting or switching. */
+    fun updateProfilesInPlace(profiles: List<TransportProfile>) {
+        val norm = TransportProfile.normalizeOrder(profiles)
+        prefs.saveTransportProfiles(norm)
+        if (connected && phoneOnline) {
+            send("profiles.sync", buildProfilesSyncPayload(norm))
+        } else {
+            pendingProfileSyncOnOnline = true
+        }
+        notifyEvent("profiles")
+    }
+
+    fun pushProfilesToServer(profiles: List<TransportProfile>): Boolean {
+        val norm = TransportProfile.normalizeOrder(profiles)
+        prefs.saveTransportProfiles(norm)
+        failoverController.reset()
+        probeAllChannelsAsync(force = false)
+        notifyEvent("profiles")
+        return send("profiles.sync", buildProfilesSyncPayload(norm))
     }
 
     fun provisionTransportOnServer(type: String, payload: JSONObject): Boolean {
@@ -3746,8 +3902,8 @@ class ClientService : Service() {
             ChannelProbeResult(m.ok, m.rttMs, m.detail)
         }
         "p2p" -> {
-            if (!ClientLogic.hasLocalTailscaleInterface()) {
-                ChannelProbeResult(false, -1L, "vpn_down")
+            if (!ClientLogic.hasLocalTailscaleInterface(this)) {
+                ChannelProbeResult(false, -1L, "vpn_off", serverListening = false)
             } else {
                 ChannelProbes.probeTailscaleTcp(prof.addr.ifBlank { prefs.redmiAddr }, prof.p2pPort)
             }
@@ -3848,22 +4004,107 @@ class ClientService : Service() {
         }
     }
 
+    private fun reEnableOnlyRollbackInPrefs(rollback: TransportProfile) {
+        val latest = prefs.getTransportProfiles()
+        val cur = latest.firstOrNull { it.id == rollback.id } ?: return
+        if (!cur.enabled) {
+            val restored = latest.map { if (it.id == rollback.id) it.copy(enabled = true) else it }
+            updateProfilesInPlace(restored)
+        }
+    }
+
+    private fun handleSwitchFailure(
+        failedTarget: TransportProfile?,
+        rollback: TransportProfile?,
+        finalNotice: String,
+        reconnectRollback: Boolean
+    ) {
+        managedSwitchJob?.cancel()
+        managedSwitchJob = null
+        val toCommit = pendingSwitchProfilesToCommit
+        val tried = if (failedTarget != null) pendingSwitchTriedIds + failedTarget.id else pendingSwitchTriedIds
+        val pinTop = pendingSwitchPinToTop
+        val disablingRollback = rollback != null && (
+            toCommit?.firstOrNull { it.id == rollback.id }?.enabled == false ||
+                prefs.getTransportProfiles().firstOrNull { it.id == rollback.id }?.enabled == false
+            )
+        if (rollback != null && disablingRollback && !reconnectRollback && connected && phoneOnline) {
+            val latestById = prefs.getTransportProfiles().associateBy { it.id }
+            val baseList = (toCommit ?: prefs.getTransportProfiles()).map { p ->
+                if (p.id == rollback.id) p.copy(enabled = false)
+                else latestById[p.id]?.let { p.copy(enabled = it.enabled) } ?: p
+            }
+            val skipped = currentSkippedTypes()
+            val cooldowns = activeCooldownTypes()
+            val nextFallback = baseList
+                .filter {
+                    it.enabled && it.isValidForClient() && it.id != rollback.id &&
+                        it.id !in tried && it.type !in skipped && it.type !in cooldowns
+                }
+                .minByOrNull { it.priority }
+                ?: baseList
+                    .filter {
+                        it.enabled && it.isValidForClient() && it.id != rollback.id &&
+                            it.id !in tried && it.type !in skipped
+                    }
+                    .minByOrNull { it.priority }
+            if (nextFallback != null && requestManagedSwitchInternal(
+                    target = nextFallback,
+                    profilesToCommit = baseList,
+                    pinToTop = pinTop,
+                    rollbackOverride = rollback,
+                    triedIds = tried + nextFallback.id
+                )
+            ) {
+                log("Switch fallback: ${failedTarget?.displayTitle() ?: "?"} failed -> trying ${nextFallback.displayTitle()}")
+                return
+            }
+        }
+        clearPendingSwitch()
+        if (rollback != null) {
+            reEnableOnlyRollbackInPrefs(rollback)
+            if (reconnectRollback) {
+                prefs.applyProfile(rollback)
+                connect()
+            }
+        }
+        emitSwitchNotice(finalNotice)
+        notifyEvent("connection")
+        notifyEvent("profiles")
+    }
+
     /**
-     * Managed single-active transport switch: asks Tone Server to move to [target] and waits up to 4.5s
-     * (with one retry at 1.5s) for `transport.switching` ACK before dropping the live connection.
+     * Managed single-active transport switch: asks Tone Server to move to [target] and waits up to 6s
+     * (with retries at 1.5s & 3.5s) for `transport.switching` ACK before dropping the live connection.
      * Commits optional [profilesToCommit] only once [target] reaches `phoneOnline`.
      */
     fun requestManagedSwitch(
         target: TransportProfile,
         profilesToCommit: List<TransportProfile>? = null,
         pinToTop: Boolean = true
+    ): Boolean = requestManagedSwitchInternal(
+        target = target,
+        profilesToCommit = profilesToCommit,
+        pinToTop = pinToTop,
+        rollbackOverride = null,
+        triedIds = setOf(target.id)
+    )
+
+    private fun requestManagedSwitchInternal(
+        target: TransportProfile,
+        profilesToCommit: List<TransportProfile>?,
+        pinToTop: Boolean,
+        rollbackOverride: TransportProfile?,
+        triedIds: Set<String>
     ): Boolean {
         val currentProfiles = prefs.getTransportProfiles()
-        val previous = currentProfiles.firstOrNull { it.id == activeProfileId }
+        val previous = rollbackOverride
+            ?: currentProfiles.firstOrNull { it.id == activeProfileId }
             ?: currentProfiles.firstOrNull { it.type == activeMode }
         if (!connected || !phoneOnline) {
             if (profilesToCommit != null) {
                 prefs.saveTransportProfiles(TransportProfile.normalizeOrder(profilesToCommit))
+                pendingProfileSyncOnOnline = true
             }
             prefs.applyProfile(target)
             connect()
@@ -3876,6 +4117,7 @@ class ClientService : Service() {
         pendingSwitchPinToTop = pinToTop
         pendingSwitchProfilesOverride = profilesToCommit
         pendingSwitchProfilesToCommit = profilesToCommit
+        pendingSwitchTriedIds = triedIds
         pendingSwitchAcked = false
         p2pProbeWakeRequested = false
         val switchPayload = JSONObject().apply {
@@ -3906,9 +4148,12 @@ class ClientService : Service() {
             if (!pendingSwitchAcked && pendingSwitchTargetProfile?.id == target.id) {
                 val stayLabel = previous?.displayTitle() ?: activeMode.uppercase()
                 log("Server did not ACK switch to ${target.displayTitle()} within 6s — staying on $stayLabel")
-                clearPendingSwitch()
-                emitSwitchNotice(getString(R.string.toast_switch_ack_timeout, stayLabel))
-                notifyEvent("connection")
+                handleSwitchFailure(
+                    failedTarget = target,
+                    rollback = previous,
+                    finalNotice = getString(R.string.toast_switch_ack_timeout, stayLabel),
+                    reconnectRollback = false
+                )
             }
         }
         return true
@@ -3952,6 +4197,12 @@ class ClientService : Service() {
         answerReceivedForCallId = null
         activeOfferSeq = 0L
         activeCallTurnBatch = 0
+        lastActiveTurnBatch = emptyList()
+        lastTurnUsageNotifyMonoMs = 0L
+        if (callHadCustomTurnUsage) {
+            callHadCustomTurnUsage = false
+            notifyEvent("turn_usage")
+        }
         callConnectingHint = ""
         cfCallSetupFreezeUntilMonoMs = 0L
         updateCallState { CallSnapshot() }
@@ -3971,38 +4222,48 @@ class ClientService : Service() {
                 NotificationManager.INTERRUPTION_FILTER_NONE,
                 NotificationManager.INTERRUPTION_FILTER_ALARMS
             )
-            if (dndSilenced || ringerMode == AudioManager.RINGER_MODE_SILENT) return@synchronized
-        if (ringerMode == AudioManager.RINGER_MODE_NORMAL) {
-            runCatching {
-                val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
-                ringtone = RingtoneManager.getRingtone(this, uri)?.apply {
-                    isLooping = true
-                    audioAttributes = AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                        .build()
-                    play()
+            val (playSound, doVibrate) = ClientLogic.shouldRingAndVibrate(
+                soundEnabled = prefs.callSoundEnabled,
+                vibrateEnabled = prefs.callVibrateEnabled,
+                ringerMode = ringerMode,
+                dndSilenced = dndSilenced
+            )
+            if (playSound) {
+                runCatching {
+                    val primaryUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+                    val fallbackUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+                    val rt = primaryUri?.let { RingtoneManager.getRingtone(this, it) }
+                        ?: fallbackUri?.let { RingtoneManager.getRingtone(this, it) }
+                    ringtone = rt?.apply {
+                        isLooping = true
+                        audioAttributes = AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build()
+                        play()
+                    }
                 }
             }
-        }
-        runCatching {
-            vibrator = if (Build.VERSION.SDK_INT >= 31) {
-                (getSystemService(VIBRATOR_MANAGER_SERVICE) as VibratorManager).defaultVibrator
-            } else {
-                @Suppress("DEPRECATION")
-                getSystemService(VIBRATOR_SERVICE) as Vibrator
+            if (doVibrate) {
+                runCatching {
+                    vibrator = if (Build.VERSION.SDK_INT >= 31) {
+                        (getSystemService(VIBRATOR_MANAGER_SERVICE) as VibratorManager).defaultVibrator
+                    } else {
+                        @Suppress("DEPRECATION")
+                        getSystemService(VIBRATOR_SERVICE) as Vibrator
+                    }
+                    val effect = VibrationEffect.createWaveform(longArrayOf(0, 800, 600), 0)
+                    if (Build.VERSION.SDK_INT >= 33) {
+                        val attrs = VibrationAttributes.Builder()
+                            .setUsage(VibrationAttributes.USAGE_RINGTONE)
+                            .build()
+                        vibrator?.vibrate(effect, attrs)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        vibrator?.vibrate(effect)
+                    }
+                }
             }
-            val effect = VibrationEffect.createWaveform(longArrayOf(0, 800, 600), 0)
-            if (Build.VERSION.SDK_INT >= 33) {
-                val attrs = VibrationAttributes.Builder()
-                    .setUsage(VibrationAttributes.USAGE_RINGTONE)
-                    .build()
-                vibrator?.vibrate(effect, attrs)
-            } else {
-                @Suppress("DEPRECATION")
-                vibrator?.vibrate(effect)
-            }
-        }
         }
     }
 
@@ -4031,6 +4292,7 @@ class ClientService : Service() {
                 if (!stoppedByUser && prefs.clientEnabled) {
                     val nowMono = monoMs()
                     val nowWall = System.currentTimeMillis()
+                    if (!phoneOnline && offlineSinceMs == 0L) offlineSinceMs = nowMono
                     if (serverUpdatingUntilMs > 0L && nowWall >= serverUpdatingUntilMs) {
                         finishServerOtaTimeout()
                     }
@@ -4155,8 +4417,6 @@ class ClientService : Service() {
                         )
                         if (slotProfile != null && slotProfile.id != activeProfileId) {
                             if (isRelayE2eMode(mode) && connected && !phoneOnline) {
-                                lastTimedOutRelayType = mode
-                                lastTimedOutRelayMonoMs = nowMono
                                 log("Sweep leaving ${TransportProfile.shortTitle(mode)} (phone_online=false, ${(nowMono - currentAttemptStartedMonoMs) / 1000L}s) -> ${slotProfile.displayTitle()}")
                             } else {
                                 log("Failover sweep -> ${slotProfile.displayTitle()}")
@@ -4208,7 +4468,7 @@ class ClientService : Service() {
                     } else 0L
                     val canRetryEarlyConnect = earlyBackoffMs == 0L || (nowMono - lastEarlyConnectFailMonoMs) >= earlyBackoffMs
                     if (!connected && !hasInFlight && reconnectJob?.isActive != true && prefs.isConfigured() && canRetryEarlyConnect) {
-                        connect()
+                        connect(preservePendingSwitch = isSwitchInProgress())
                     }
                     if (!phoneOnline && offlineSinceMs > 0L) {
                         val offlineElapsedMs = (nowMono - offlineSinceMs).coerceAtLeast(0L)
@@ -4289,7 +4549,10 @@ class ClientService : Service() {
         }
         reconnectJob = scope.launch {
             delay(waitMs)
-            if (!stoppedByUser && prefs.clientEnabled && !connected) connect()
+            if (!stoppedByUser && prefs.clientEnabled && !connected) {
+                if (activeMode == "mqtt" && mqttClient != null && isSwitchInProgress()) return@launch
+                connect(preservePendingSwitch = isSwitchInProgress())
+            }
         }
     }
 
@@ -4328,13 +4591,6 @@ class ClientService : Service() {
         }
         if (online) {
             clearChannelCooldown(activeMode)
-            val prevTimedOut = lastTimedOutRelayType
-            if (prevTimedOut.isNotEmpty() && prevTimedOut != activeMode &&
-                (monoMs() - lastTimedOutRelayMonoMs) <= 45_000L
-            ) {
-                putChannelCooldown(prevTimedOut, "phone_online_timeout")
-            }
-            lastTimedOutRelayType = ""
             reconnectAttempts = 0
             earlyConnectFails = 0
             lastEarlyConnectFailMonoMs = 0L
@@ -4355,13 +4611,19 @@ class ClientService : Service() {
                 managedSwitchJob?.cancel()
                 managedSwitchJob = null
                 val toCommit = pendingSwitchProfilesToCommit
+                val prevRollback = pendingSwitchRollbackProfile
                 clearPendingSwitch()
                 if (toCommit != null) {
-                    val mqttProf = toCommit.firstOrNull { it.type == "mqtt" }
+                    val latestById = prefs.getTransportProfiles().associateBy { it.id }
+                    val mergedCommit = toCommit.map { p ->
+                        if (p.id == target!!.id || p.id == prevRollback?.id) p
+                        else latestById[p.id]?.let { p.copy(enabled = it.enabled) } ?: p
+                    }
+                    val mqttProf = mergedCommit.firstOrNull { it.type == "mqtt" }
                     if (mqttProf != null && prefs.mqttToken.isBlank() && mqttProf.e2eKey.isNotBlank()) {
                         prefs.mqttToken = mqttProf.e2eKey
                     }
-                    pushProfilesToServer(toCommit)
+                    pushProfilesToServer(mergedCommit)
                 }
                 send("transport.confirm", JSONObject().put("profile_id", activeProfileId))
                 log("Transport switch confirmed ($activeProfileId)")
@@ -4374,7 +4636,11 @@ class ClientService : Service() {
                 scope.launch {
                     delay(600L)
                     if (!stoppedByUser && prefs.clientEnabled && phoneOnline) {
-                        probeAllChannelsAsync(force = true)
+                        if (prefs.autoPriorityEnabled) {
+                            evaluateAutoPriorityAsync(forceProbe = true, forceSwitchIfBetter = false)
+                        } else {
+                            probeAllChannelsAsync(force = true)
+                        }
                     }
                 }
             }

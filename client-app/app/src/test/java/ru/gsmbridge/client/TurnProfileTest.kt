@@ -2,12 +2,22 @@ package ru.gsmbridge.client
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import ru.gsmbridge.shared.TransportProfile
 import ru.gsmbridge.shared.TurnProfile
+import ru.gsmbridge.shared.TurnRole
+import java.util.Calendar
+import java.util.TimeZone
 
 class TurnProfileTest {
+
+    private fun utcMs(year: Int, month1Based: Int, day: Int, hour: Int = 12): Long =
+        Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+            clear()
+            set(year, month1Based - 1, day, hour, 0, 0)
+        }.timeInMillis
 
     @Test
     fun encodeDecode_roundTripsCustomProfilesAndSkipsInvalidOrBuiltIn() {
@@ -94,5 +104,94 @@ class TurnProfileTest {
         assertEquals(listOf("t2", TurnProfile.BUILT_IN_CF_ID), restored.turnOrder)
         assertEquals(setOf("t1"), restored.disabledTurnIds)
         assertFalse(restored.disabledTurnIds.contains("t2"))
+    }
+
+    @Test
+    fun monthlyLimitAndResetDay_roundTripAndClamp() {
+        val custom = TurnProfile(
+            id = "t_lim",
+            name = "Metered VPS",
+            url = "turns:turn.myvps.example:5349",
+            user = "u",
+            pass = "p",
+            monthlyLimitGb = 0.5,
+            resetDayOfMonth = 15
+        )
+        val restored = TurnProfile.fromJson(custom.toJson())!!
+        assertEquals(0.5, restored.monthlyLimitGb, 1e-9)
+        assertEquals(15, restored.resetDayOfMonth)
+        assertEquals(0.5, TurnProfile.parseLimitGb("0,5")!!, 1e-9)
+        assertEquals(0.5, TurnProfile.parseLimitGb("0.5")!!, 1e-9)
+        assertEquals(0.0, TurnProfile.parseLimitGb("")!!, 1e-9)
+        assertEquals(null, TurnProfile.parseLimitGb("abc"))
+        assertEquals("0.5", TurnProfile.formatLimitGb(0.5))
+        assertEquals("50", TurnProfile.formatLimitGb(50.0))
+
+        // Built-in Cloudflare profile strips custom limit/reset fields
+        val cfJson = TurnProfile.builtInCf().toJson().put("monthly_limit_gb", 500).put("reset_day_of_month", 10)
+        val cfRestored = TurnProfile.fromJson(cfJson)!!
+        assertEquals(0.0, cfRestored.monthlyLimitGb, 1e-9)
+        assertEquals(0, cfRestored.resetDayOfMonth)
+    }
+
+    @Test
+    fun currentCycleKey_andNextResetDateMs_handleMonthBoundariesFebAndDay31() {
+        val utc = TimeZone.getTimeZone("UTC")
+
+        // Reset day 15: before 15th -> previous month's 15th; on/after 15th -> this month's 15th
+        assertEquals("2026-02-15", TurnProfile.currentCycleKey(utcMs(2026, 3, 14), 15, utc))
+        assertEquals("2026-03-15", TurnProfile.currentCycleKey(utcMs(2026, 3, 15), 15, utc))
+        assertEquals(utcMs(2026, 3, 15, 0), TurnProfile.nextResetDateMs(utcMs(2026, 3, 14), 15, utc))
+        assertEquals(utcMs(2026, 4, 15, 0), TurnProfile.nextResetDateMs(utcMs(2026, 3, 15), 15, utc))
+
+        // Reset day 31 across non-leap Feb 2026 (28 days) and Apr (30 days)
+        assertEquals("2026-01-31", TurnProfile.currentCycleKey(utcMs(2026, 2, 27), 31, utc))
+        assertEquals("2026-02-28", TurnProfile.currentCycleKey(utcMs(2026, 2, 28), 31, utc))
+        assertEquals("2026-02-28", TurnProfile.currentCycleKey(utcMs(2026, 3, 30), 31, utc))
+        assertEquals("2026-03-31", TurnProfile.currentCycleKey(utcMs(2026, 3, 31), 31, utc))
+        assertEquals("2026-04-30", TurnProfile.currentCycleKey(utcMs(2026, 4, 30), 31, utc))
+        assertEquals(utcMs(2026, 2, 28, 0), TurnProfile.nextResetDateMs(utcMs(2026, 2, 10), 31, utc))
+        assertEquals(utcMs(2026, 3, 31, 0), TurnProfile.nextResetDateMs(utcMs(2026, 2, 28), 31, utc))
+        assertEquals(utcMs(2026, 4, 30, 0), TurnProfile.nextResetDateMs(utcMs(2026, 3, 31), 31, utc))
+
+        // Leap year Feb 2028 (29 days)
+        assertEquals("2028-01-31", TurnProfile.currentCycleKey(utcMs(2028, 2, 28), 31, utc))
+        assertEquals("2028-02-29", TurnProfile.currentCycleKey(utcMs(2028, 2, 29), 31, utc))
+        assertEquals(utcMs(2028, 2, 29, 0), TurnProfile.nextResetDateMs(utcMs(2028, 2, 28), 31, utc))
+    }
+
+    @Test
+    fun roleForResolved_assignsActiveStandbyBackupDisabled() {
+        val lib = listOf(
+            TurnProfile(id = "t1", name = "T1", url = "turn:1.1.1.1:3478"),
+            TurnProfile(id = "t2", name = "T2", url = "turn:2.2.2.2:3478"),
+            TurnProfile(id = "t3", name = "T3", url = "turn:3.3.3.3:3478")
+        )
+        val resolved = TurnProfile.resolveForChannel(
+            customLibrary = lib,
+            turnOrder = listOf(TurnProfile.BUILT_IN_CF_ID, "t1", "t2", "t3"),
+            disabledTurnIds = setOf("t1"),
+            cfBuiltInAvailable = true
+        )
+        assertEquals(TurnRole.ACTIVE, TurnProfile.roleForResolved(resolved, TurnProfile.BUILT_IN_CF_ID))
+        assertEquals(TurnRole.DISABLED, TurnProfile.roleForResolved(resolved, "t1"))
+        assertEquals(TurnRole.STANDBY, TurnProfile.roleForResolved(resolved, "t2"))
+        assertEquals(TurnRole.BACKUP, TurnProfile.roleForResolved(resolved, "t3"))
+    }
+
+    @Test
+    fun matchRelayUrl_matchesBuiltInCfExactPortAndHostFallback() {
+        val cf = TurnProfile.builtInCf("Cloudflare Realtime")
+        val vpsUdp = TurnProfile(id = "v1", name = "VPS UDP", url = "turn:turn.example.org:3478")
+        val vpsTls = TurnProfile(id = "v2", name = "VPS TLS", url = "turns:turn.example.org:5349?transport=tcp")
+        val candidates = listOf(cf, vpsUdp, vpsTls)
+
+        assertEquals(cf.id, TurnProfile.matchRelayUrl("turns:turn.cloudflare.com:443?transport=tcp", candidates)?.id)
+        assertEquals("v2", TurnProfile.matchRelayUrl("turns:turn.example.org:5349?transport=tcp", candidates)?.id)
+        assertEquals("v1", TurnProfile.matchRelayUrl("turn:turn.example.org:3478?transport=udp", candidates)?.id)
+        // Host-only fallback when WebRTC reports a different port on same host
+        assertEquals("v1", TurnProfile.matchRelayUrl("turn:turn.example.org:443", candidates)?.id)
+        assertNull(TurnProfile.matchRelayUrl("turn:unknown.example.net:3478", candidates))
+        assertNull(TurnProfile.matchRelayUrl(null, candidates))
     }
 }

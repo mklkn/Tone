@@ -6,7 +6,7 @@
 
 **🇷🇺 [Русский](#русский) &nbsp;|&nbsp; EN [English](#english)**
 
-![Version](https://img.shields.io/badge/release-v1.1.0-0D7E3C)
+![Version](https://img.shields.io/badge/release-v1.1.1-0D7E3C)
 ![License](https://img.shields.io/badge/license-MIT%20%2B%20Commons%20Clause-blue)
 ![Server](https://img.shields.io/badge/Tone%20Server-Android%2010%2B%20(Magisk)-182031)
 ![Client](https://img.shields.io/badge/Tone%20Client-Android%2010%E2%80%9315-182031)
@@ -105,7 +105,7 @@
 
 - **Вариант 1 (рекомендуется) — автодеплой в 1 касание прямо из Tone Client:**
   1. Откройте **Tone Client → Настройки → Подключение → Cloudflare** и нажмите **«1. Получить API-токен Cloudflare»**.
-  2. Войдите в бесплатный аккаунт Cloudflare — права (**Account → Workers Scripts: Edit**, **Account Settings: Read**, **Realtime Admin / Realtime: Edit** — проверьте, что Realtime указан для 4G/5G TURN), имя `Tone` и `All accounts` предзаполняются автоматически. Прокрутите вниз → **Continue to summary → Create Token → Copy**.
+  2. Войдите в бесплатный аккаунт Cloudflare — права (**Account → Workers Scripts: Edit**, **Account Settings: Read**, **Account Analytics: Read**, **Realtime Admin / Realtime: Edit** — проверьте, что Realtime указан для 4G/5G TURN, а Account Analytics — для отображения остатка 1 000 ГБ), имя `Tone` и `All accounts` предзаполняются автоматически. Прокрутите вниз → **Continue to summary → Create Token → Copy**.
   3. Вставьте токен в **Tone Client** и нажмите **«2. Развернуть и добавить в резерв»** (~4 с) — клиент сам создаст Worker `tone-cf-relay`, настроит `PHONE_TOKEN` и бесплатный **Cloudflare Realtime TURN** (1 000 ГБ/мес), проверит канал и передаст настройки на **Tone Server** автоматически (если клиент уже подключён через Tone Relay или Tailscale). Если сервер офлайн — вставьте созданный URL и `PHONE_TOKEN` в **Tone Server**, запустите сервер и отсканируйте одноразовый QR.
 - **Вариант 2 (CLI для разработчиков):** `cd cf-relay && npx wrangler deploy` + `npx wrangler secret put PHONE_TOKEN` (и опционально `TURN_KEY_ID` / `TURN_KEY_API_TOKEN`). Подробнее — в [cf-relay/README.md](cf-relay/README.md).
 
@@ -278,7 +278,7 @@ keyPassword=your-key-password
 
 - **Option 1 (Recommended) — 1-tap in-app auto-deploy from Tone Client:**
   1. Open **Tone Client → Settings → Connection → Cloudflare** and tap **1. Get Cloudflare API token**.
-  2. Sign in to a free Cloudflare account — permissions (**Account → Workers Scripts: Edit**, **Account Settings: Read**, **Realtime Admin / Realtime: Edit** — verify Realtime is listed for 4G/5G TURN), token name `Tone`, and `All accounts` are pre-filled automatically. Scroll down → **Continue to summary → Create Token → Copy**.
+  2. Sign in to a free Cloudflare account — permissions (**Account → Workers Scripts: Edit**, **Account Settings: Read**, **Account Analytics: Read**, **Realtime Admin / Realtime: Edit** — verify Realtime is listed for 4G/5G TURN and Account Analytics for the 1,000 GB usage bar), token name `Tone`, and `All accounts` are pre-filled automatically. Scroll down → **Continue to summary → Create Token → Copy**.
   3. Paste the token in **Tone Client** and tap **2. Deploy & add to backup** (~4 sec) — Tone Client automatically creates the `tone-cf-relay` Worker + SQLite Durable Object, sets `PHONE_TOKEN`, provisions free **Cloudflare Realtime TURN** (1,000 GB/mo), and pushes the verified config to Tone Server automatically (when already connected via Tone Relay or Tailscale). If configuring while offline, paste the created URL and `PHONE_TOKEN` into **Tone Server**, start the server, and scan the 5-minute QR.
 - **Option 2 (CLI deploy):** `cd cf-relay && npx wrangler deploy` + `npx wrangler secret put PHONE_TOKEN` (plus optional `TURN_KEY_ID` / `TURN_KEY_API_TOKEN`). See [cf-relay/README.md](cf-relay/README.md).
 

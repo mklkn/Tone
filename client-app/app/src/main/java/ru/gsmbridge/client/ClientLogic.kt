@@ -1,8 +1,13 @@
 package ru.gsmbridge.client
 
+import android.content.Context
+import android.media.AudioManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import org.json.JSONArray
 import org.json.JSONObject
 import ru.gsmbridge.shared.SharedHelpers
+import java.net.InetAddress
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -275,22 +280,63 @@ object ClientLogic {
     /** Strips spaces, tabs, and newlines (\r/\n) so pasted tokens never corrupt HTTP headers or MQTT topics. */
     fun sanitizeToken(raw: String): String = raw.replace(whitespaceRegex, "")
 
-    /** Best-effort check for an active Tailscale 100.64.0.0/10 TUN interface on this client phone. */
-    fun hasLocalTailscaleInterface(): Boolean = runCatching {
-        val ifaces = java.net.NetworkInterface.getNetworkInterfaces() ?: return@runCatching true
-        while (ifaces.hasMoreElements()) {
-            val nif = ifaces.nextElement()
-            if (!nif.isUp) continue
-            val addrs = nif.inetAddresses
-            while (addrs.hasMoreElements()) {
-                val host = addrs.nextElement().hostAddress ?: continue
-                if (ru.gsmbridge.shared.SharedHelpers.isTailscaleOrLoopback(host) && !host.startsWith("127.") && host != "::1") {
-                    return@runCatching true
-                }
-            }
+    /** Pure check for Tailscale CGNAT IPv4 (100.64.0.0/10) or IPv6 (fd7a:115c:a1e0::/48) addresses. */
+    fun isTailscaleAddress(addr: InetAddress): Boolean {
+        val bytes = addr.address
+        return when (bytes.size) {
+            4 -> (bytes[0].toInt() and 0xFF) == 100 && (bytes[1].toInt() and 0xFF) in 64..127
+            16 -> (bytes[0].toInt() and 0xFF) == 0xFD &&
+                (bytes[1].toInt() and 0xFF) == 0x7A &&
+                (bytes[2].toInt() and 0xFF) == 0x11 &&
+                (bytes[3].toInt() and 0xFF) == 0x5C &&
+                (bytes[4].toInt() and 0xFF) == 0xA1 &&
+                (bytes[5].toInt() and 0xFF) == 0xE0
+            else -> false
+        }
+    }
+
+    /** Checks active VPN networks via ConnectivityManager for a Tailscale IP (never defaults to true on error). */
+    @Suppress("DEPRECATION")
+    fun hasLocalTailscaleInterface(context: Context): Boolean = runCatching {
+        val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return@runCatching false
+        for (network in cm.allNetworks.orEmpty()) {
+            val caps = cm.getNetworkCapabilities(network) ?: continue
+            if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue
+            val lp = cm.getLinkProperties(network) ?: continue
+            if (lp.linkAddresses.any { isTailscaleAddress(it.address) }) return@runCatching true
         }
         false
-    }.getOrDefault(true)
+    }.getOrDefault(false)
+
+    /** Legacy no-arg overload for callers without Context; delegates to ConnectivityManager when service is live. */
+    fun hasLocalTailscaleInterface(): Boolean {
+        ClientService.instance?.let { return hasLocalTailscaleInterface(it) }
+        return runCatching {
+            val ifaces = java.net.NetworkInterface.getNetworkInterfaces() ?: return@runCatching false
+            while (ifaces.hasMoreElements()) {
+                val nif = ifaces.nextElement()
+                if (!nif.isUp) continue
+                val addrs = nif.inetAddresses
+                while (addrs.hasMoreElements()) {
+                    if (isTailscaleAddress(addrs.nextElement())) return@runCatching true
+                }
+            }
+            false
+        }.getOrDefault(false)
+    }
+
+    /** Resolves (playSound, doVibrate) for incoming call ringing respecting user toggles, ringer mode, and DND. */
+    fun shouldRingAndVibrate(
+        soundEnabled: Boolean,
+        vibrateEnabled: Boolean,
+        ringerMode: Int,
+        dndSilenced: Boolean
+    ): Pair<Boolean, Boolean> {
+        if (dndSilenced || ringerMode == AudioManager.RINGER_MODE_SILENT) return false to false
+        val playSound = soundEnabled && ringerMode == AudioManager.RINGER_MODE_NORMAL
+        return playSound to vibrateEnabled
+    }
     private val bidiFormatRegex = Regex("""\p{Cf}""")
     private val githubRepoRegex = Regex("""^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$""")
     private val leadingSemverRegex = Regex("""^v?(\d+(?:\.\d+)*)""")
@@ -629,12 +675,14 @@ object ClientLogic {
         routeLabel: String = ""
     ): String {
         val parts = mutableListOf<String>()
-        if (channelTitle.isNotBlank()) parts.add(channelTitle.trim())
-        if (!pathLabel.isNullOrBlank()) parts.add(pathLabel.trim())
+        val cleanChannel = channelTitle.replace(whitespaceRegex, " ").trim()
+        val cleanPath = pathLabel?.replace(whitespaceRegex, " ")?.trim().orEmpty()
+        if (cleanChannel.isNotEmpty()) parts.add(cleanChannel)
+        if (cleanPath.isNotEmpty() && !cleanPath.equals(cleanChannel, ignoreCase = true)) parts.add(cleanPath)
         if (rttMs != null && rttMs >= 0) parts.add("$rttMs ms")
         if (lossPct != null && lossPct >= 0.0) parts.add("${String.format(Locale.US, "%.1f", lossPct)}%")
         if (kbps != null && kbps > 0) parts.add("$kbps kbps")
-        if (parts.isEmpty() && routeLabel.isNotBlank()) parts.add(routeLabel)
+        if (parts.isEmpty() && routeLabel.isNotBlank()) parts.add(routeLabel.trim())
         return parts.joinToString(" · ")
     }
 

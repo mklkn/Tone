@@ -1,10 +1,5 @@
 package ru.gsmbridge.client
 
-import android.app.KeyguardManager
-import android.content.Context
-import android.hardware.biometrics.BiometricManager
-import android.hardware.biometrics.BiometricPrompt
-import android.os.Build
 import android.os.Bundle
 import android.os.CancellationSignal
 import android.view.View
@@ -208,54 +203,29 @@ class TerminalActivity : AppCompatActivity() {
     }
 
     private fun authenticateOrFinish() {
-        val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
-        if (km?.isDeviceSecure != true) {
-            setAuthenticatedUi(true)
-            return
-        }
-        val prompt = try {
-            val b = BiometricPrompt.Builder(this)
-                .setTitle(getString(R.string.terminal_auth_title))
-                .setSubtitle(getString(R.string.terminal_auth_sub))
-            if (Build.VERSION.SDK_INT >= 30) {
-                b.setAllowedAuthenticators(
-                    BiometricManager.Authenticators.BIOMETRIC_WEAK or
-                        BiometricManager.Authenticators.DEVICE_CREDENTIAL
-                )
-            } else {
-                @Suppress("DEPRECATION")
-                b.setDeviceCredentialAllowed(true)
-            }
-            b.build()
-        } catch (_: Throwable) {
-            Toast.makeText(this, getString(R.string.terminal_auth_cancelled), Toast.LENGTH_SHORT).show()
-            finish()
-            return
-        }
         cancelledInOnStop = false
         authCancelSignal?.cancel()
-        val signal = CancellationSignal()
-        authCancelSignal = signal
         authPromptActive = true
-        prompt.authenticate(
-            signal,
-            mainExecutor,
-            object : BiometricPrompt.AuthenticationCallback() {
-                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult?) {
-                    authPromptActive = false
-                    authCancelSignal = null
-                    setAuthenticatedUi(true)
-                }
-
-                override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
-                    authPromptActive = false
-                    authCancelSignal = null
-                    if (cancelledInOnStop || isFinishing || isDestroyed) return
-                    Toast.makeText(this@TerminalActivity, errString ?: getString(R.string.terminal_auth_cancelled), Toast.LENGTH_SHORT).show()
-                    finish()
-                }
+        val signal = DeviceAuthHelper.authenticate(
+            activity = this,
+            title = getString(R.string.terminal_auth_title),
+            subtitle = getString(R.string.terminal_auth_sub),
+            confirmDialogIfNoLock = false,
+            onSuccess = {
+                authPromptActive = false
+                authCancelSignal = null
+                setAuthenticatedUi(true)
+            },
+            onCancel = { err ->
+                authPromptActive = false
+                authCancelSignal = null
+                if (cancelledInOnStop || isFinishing || isDestroyed) return@authenticate
+                Toast.makeText(this, err ?: getString(R.string.terminal_auth_cancelled), Toast.LENGTH_SHORT).show()
+                finish()
             }
         )
+        authCancelSignal = signal
+        if (signal == null) authPromptActive = false
     }
 
     private fun submitCommand(raw: String) {

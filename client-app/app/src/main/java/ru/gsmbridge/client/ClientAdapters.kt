@@ -2,7 +2,9 @@ package ru.gsmbridge.client
 
 import android.content.Context
 import android.graphics.Typeface
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.InsetDrawable
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
@@ -19,6 +21,9 @@ import org.json.JSONObject
 
 internal class RowViews(
     val root: LinearLayout,
+    val selectedBg: Drawable,
+    val padH: Int,
+    val padV: Int,
     val avatarBox: FrameLayout,
     val avatar: TextView,
     val avatarIcon: ImageView,
@@ -30,7 +35,25 @@ internal class RowViews(
     val metaSub: TextView,
     val unreadBadge: TextView,
     val actionBtn: ImageButton
-)
+) {
+    fun applySelectionVisual(ctx: Context, selectionMode: Boolean, isSelected: Boolean) {
+        if (selectionMode) {
+            actionBtn.visibility = View.GONE
+        }
+        if (selectionMode && isSelected) {
+            root.background = selectedBg
+            avatarBox.backgroundTintList = ContextCompat.getColorStateList(ctx, R.color.primary)
+            avatar.visibility = View.GONE
+            avatarIcon.visibility = View.VISIBLE
+            avatarIcon.setImageResource(R.drawable.ic_check_circle)
+            avatarIcon.setColorFilter(ContextCompat.getColor(ctx, R.color.on_primary))
+        } else {
+            root.background = null
+        }
+        // InsetDrawable overrides View padding when assigned as background; restore exact row padding always.
+        root.setPadding(padH, padV, padH, padV)
+    }
+}
 
 internal fun simColors(slot: Int): Pair<Int, Int> = when (slot.mod(ClientLogic.MAX_SIM_SLOTS)) {
     1 -> R.color.sim2 to R.color.sim2_bg
@@ -48,6 +71,13 @@ internal fun buildRowViews(ctx: Context): RowViews {
     val d = ctx.resources.displayMetrics.density
     val padV = (11 * d).toInt()
     val padH = (12 * d).toInt()
+    val selectedBg = InsetDrawable(
+        GradientDrawable().apply {
+            setColor(ContextCompat.getColor(ctx, R.color.primary_container))
+            cornerRadius = 12 * d
+        },
+        0, (2 * d).toInt(), 0, (2 * d).toInt()
+    )
     val root = LinearLayout(ctx).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
@@ -56,7 +86,7 @@ internal fun buildRowViews(ctx: Context): RowViews {
         isClickable = true
         isFocusable = true
         val ta = ctx.obtainStyledAttributes(intArrayOf(android.R.attr.selectableItemBackground))
-        background = ta.getDrawable(0)
+        foreground = ta.getDrawable(0)
         ta.recycle()
     }
     val avatarBox = FrameLayout(ctx).apply {
@@ -201,16 +231,43 @@ internal fun buildRowViews(ctx: Context): RowViews {
     root.addView(avatarBox)
     root.addView(mid)
     root.addView(actionBtn)
-    return RowViews(root, avatarBox, avatar, avatarIcon, title, subRow, simChip, sub, meta, metaSub, unreadBadge, actionBtn).also { root.tag = it }
+    return RowViews(root, selectedBg, padH, padV, avatarBox, avatar, avatarIcon, title, subRow, simChip, sub, meta, metaSub, unreadBadge, actionBtn).also { root.tag = it }
 }
 
 internal class HistoryAdapter(
     private val context: Context,
     private val onTap: (JSONObject) -> Unit,
-    private val onLongPress: (JSONObject) -> Unit
+    private val onLongPress: (JSONObject) -> Unit,
+    private val onToggleSelection: (String) -> Unit = {}
 ) : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
 
     @Volatile private var entries: List<HistoryEntry> = emptyList()
+    var selectionMode: Boolean = false
+        private set
+    private var selectedKeys: Set<String> = emptySet()
+
+    fun setSelectionState(mode: Boolean, keys: Set<String>) {
+        val modeChanged = selectionMode != mode
+        val prev = selectedKeys
+        selectionMode = mode
+        selectedKeys = keys.toSet()
+        if (modeChanged) {
+            notifyDataSetChanged()
+        } else {
+            val changed = (prev - selectedKeys) + (selectedKeys - prev)
+            if (changed.isEmpty()) return
+            for (i in entries.indices) {
+                val e = entries[i]
+                if (e is HistoryEntry.Row && e.key in changed) notifyItemChanged(i)
+            }
+        }
+    }
+
+    fun allSelectableKeys(): List<String> =
+        entries.mapNotNull { (it as? HistoryEntry.Row)?.key?.takeIf { k -> k.isNotEmpty() } }
+
+    fun selectedItems(keys: Set<String>): List<JSONObject> =
+        entries.mapNotNull { (it as? HistoryEntry.Row)?.takeIf { r -> r.key in keys }?.obj }
 
     fun currentEntriesSnapshot(): List<HistoryEntry> = entries
 
@@ -333,8 +390,15 @@ internal class HistoryAdapter(
                 v.avatarIcon.setColorFilter(ContextCompat.getColor(context, fg))
                 v.avatarBox.backgroundTintList = ContextCompat.getColorStateList(context, bg)
                 v.actionBtn.visibility = View.GONE
-                v.root.setOnClickListener { onTap(item) }
-                v.root.setOnLongClickListener { onLongPress(item); true }
+                val isSelected = selectionMode && e.key in selectedKeys
+                v.applySelectionVisual(context, selectionMode, isSelected)
+                if (selectionMode) {
+                    v.root.setOnClickListener { onToggleSelection(e.key) }
+                    v.root.setOnLongClickListener(null)
+                } else {
+                    v.root.setOnClickListener { onTap(item) }
+                    v.root.setOnLongClickListener { onLongPress(item); true }
+                }
             }
         }
     }
@@ -343,12 +407,39 @@ internal class HistoryAdapter(
 internal class SimpleRowAdapter(
     private val context: Context,
     private val keyExtractor: (JSONObject) -> String = { it.toString() },
+    private val selectionKeyExtractor: (JSONObject) -> String = keyExtractor,
+    private val onToggleSelection: (String) -> Unit = {},
     private val bind: (RowViews, JSONObject) -> Unit
 ) : RecyclerView.Adapter<SimpleRowAdapter.VH>() {
 
     internal data class Snapshot(val data: List<JSONObject>, val keys: List<String>, val snaps: List<String>)
 
     @Volatile private var current: Snapshot = Snapshot(emptyList(), emptyList(), emptyList())
+    var selectionMode: Boolean = false
+        private set
+    private var selectedKeys: Set<String> = emptySet()
+
+    fun setSelectionState(mode: Boolean, keys: Set<String>) {
+        val modeChanged = selectionMode != mode
+        val prev = selectedKeys
+        selectionMode = mode
+        selectedKeys = keys.toSet()
+        if (modeChanged) {
+            notifyDataSetChanged()
+        } else {
+            val changed = (prev - selectedKeys) + (selectedKeys - prev)
+            if (changed.isEmpty()) return
+            for (i in current.data.indices) {
+                if (selectionKeyExtractor(current.data[i]) in changed) notifyItemChanged(i)
+            }
+        }
+    }
+
+    fun allSelectableKeys(): List<String> =
+        current.data.map { selectionKeyExtractor(it) }.filter { it.isNotEmpty() }.distinct()
+
+    fun selectedItems(keys: Set<String>): List<JSONObject> =
+        current.data.filter { selectionKeyExtractor(it) in keys }
 
     fun currentSnapshot(): Snapshot = current
 
@@ -394,6 +485,14 @@ internal class SimpleRowAdapter(
         h.views.avatarIcon.visibility = View.GONE
         h.views.avatar.setTextColor(ContextCompat.getColor(context, R.color.on_primary_container))
         h.views.actionBtn.visibility = View.GONE
-        bind(h.views, current.data[pos])
+        val item = current.data[pos]
+        bind(h.views, item)
+        val selKey = selectionKeyExtractor(item)
+        val isSelected = selectionMode && selKey in selectedKeys
+        h.views.applySelectionVisual(context, selectionMode, isSelected)
+        if (selectionMode) {
+            h.views.root.setOnClickListener { onToggleSelection(selKey) }
+            h.views.root.setOnLongClickListener(null)
+        }
     }
 }

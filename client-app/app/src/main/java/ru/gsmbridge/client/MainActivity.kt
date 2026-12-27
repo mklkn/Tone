@@ -2,11 +2,15 @@ package ru.gsmbridge.client
 
 import android.Manifest
 import android.app.Dialog
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Typeface
 import android.os.Build
 import android.os.Bundle
+import android.os.CancellationSignal
 import android.os.Handler
 import android.os.Looper
 import android.text.Editable
@@ -25,7 +29,6 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.widget.TooltipCompat
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
@@ -38,6 +41,7 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.button.MaterialButtonToggleGroup
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.floatingactionbutton.FloatingActionButton
 import com.google.android.material.materialswitch.MaterialSwitch
 import org.json.JSONObject
@@ -60,6 +64,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var historyAdapter: HistoryAdapter
     private var dialpadOpen = false
     private var imeVisible = false
+    private var selectionTab: Int? = null
+    private val selectedKeys = LinkedHashSet<String>()
+    private var pendingAuthCancelSignal: CancellationSignal? = null
 
     private lateinit var dialSimSlot: IntBox
     private var smsSimSlot = 0
@@ -104,6 +111,11 @@ class MainActivity : AppCompatActivity() {
             setDialpadOpen(false)
         }
     }
+    private val selectionBackCallback = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() {
+            exitSelectionMode()
+        }
+    }
     private val callBannerTick = object : Runnable {
         override fun run() {
             if (isFinishing || isDestroyed || ClientService.activeCallState == "idle") return
@@ -140,6 +152,7 @@ class MainActivity : AppCompatActivity() {
                     updateController.refreshUpdateVersions()
                     activeHealthCheckSheet?.updateLive()
                 }
+                "turn_usage" -> connController?.refresh(forceFullRebind = false)
                 "update_available" -> updateController.refreshUpdateVersions()
                 "ota_progress" -> updateController.syncOtaProgress()
                 "ota_done" -> updateController.onOtaDone()
@@ -204,6 +217,7 @@ class MainActivity : AppCompatActivity() {
         setupSms()
         setupContacts()
         setupHistory()
+        setupSelectionBars()
         setupSettings()
 
         swEnabled = findViewById(R.id.swClientEnabled)
@@ -239,6 +253,7 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, getString(R.string.toast_syncing), Toast.LENGTH_SHORT).show()
         }
         onBackPressedDispatcher.addCallback(this, dialpadBackCallback)
+        onBackPressedDispatcher.addCallback(this, selectionBackCallback)
         findViewById<View>(R.id.llActiveCallBanner).setOnClickListener {
             startActivity(ClientService.openCallIntent(this))
         }
@@ -294,6 +309,7 @@ class MainActivity : AppCompatActivity() {
 
         findViewById<TextView>(R.id.tvHeaderStatus).fontFeatureSettings = "tnum"
         findViewById<TextView>(R.id.tvHeaderTelemetry).fontFeatureSettings = "tnum"
+        findViewById<TextView>(R.id.tvSelCount).fontFeatureSettings = "tnum"
         findViewById<TextView>(R.id.tvServerUptimeSvc).fontFeatureSettings = "tnum"
         findViewById<TextView>(R.id.tvServerUptimePhone).fontFeatureSettings = "tnum"
         findViewById<TextView>(R.id.tvChargeLimitSub).fontFeatureSettings = "tnum"
@@ -345,6 +361,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onStop() {
+        pendingAuthCancelSignal?.cancel()
+        pendingAuthCancelSignal = null
         super.onStop()
         leftToBackground = true
     }
@@ -440,6 +458,7 @@ class MainActivity : AppCompatActivity() {
             badgeFgRes = R.color.on_primary
         )
         fluidNav.setTabs(tabs, navStyle, initialId = R.id.nav_call) { tabId ->
+            if (selectionTab != null) exitSelectionMode()
             val reduced = MotionTokens.isReducedMotion(this)
             panels.forEach { (id, v) ->
                 if (id == tabId) {
@@ -467,11 +486,17 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateNavBarVisibility() {
-        val hideNav = imeVisible || dialpadOpen
+        val inSelection = selectionTab != null
+        val hideNav = imeVisible || dialpadOpen || inSelection
         fluidNav.visibility = if (hideNav) View.GONE else View.VISIBLE
-        findViewById<View>(R.id.fabDialpad).visibility = if (imeVisible || dialpadOpen) View.GONE else View.VISIBLE
-        findViewById<View>(R.id.fabNewSms).visibility = if (imeVisible) View.GONE else View.VISIBLE
-        findViewById<View>(R.id.fabAddContact).visibility = if (imeVisible) View.GONE else View.VISIBLE
+        findViewById<View>(R.id.selectionBottomBar).visibility =
+            if (inSelection && !imeVisible) View.VISIBLE else View.GONE
+        findViewById<View>(R.id.fabDialpad).visibility =
+            if (imeVisible || dialpadOpen || inSelection) View.GONE else View.VISIBLE
+        findViewById<View>(R.id.fabNewSms).visibility =
+            if (imeVisible || inSelection) View.GONE else View.VISIBLE
+        findViewById<View>(R.id.fabAddContact).visibility =
+            if (imeVisible || inSelection) View.GONE else View.VISIBLE
     }
 
     private fun setDialpadOpen(open: Boolean, animate: Boolean = true) {
@@ -656,6 +681,25 @@ class MainActivity : AppCompatActivity() {
         findViewById<View>(R.id.viewDialpadHandle).setOnClickListener { setDialpadOpen(false) }
     }
 
+    private fun smsSelectionKey(item: JSONObject): String {
+        val slot = item.optInt("sim_slot", smsSimSlot)
+        val addr = item.optString("address").ifBlank { item.optString("thread_key") }
+        return "$slot:$addr"
+    }
+
+    private fun contactSelectionKey(item: JSONObject): String =
+        item.optString("contact_id").ifBlank {
+            "${item.optString("display_name")}|${item.optString("phone_display")}"
+        }
+
+    private fun parseSmsSelectionKeys(keys: Collection<String>): List<Pair<Int, String>> =
+        keys.mapNotNull { k ->
+            val idx = k.indexOf(':')
+            if (idx <= 0 || idx >= k.length - 1) return@mapNotNull null
+            val slot = k.substring(0, idx).toIntOrNull() ?: return@mapNotNull null
+            slot to k.substring(idx + 1)
+        }
+
     private fun setupSms() {
         smsAdapter = SimpleRowAdapter(
             context = this,
@@ -663,7 +707,9 @@ class MainActivity : AppCompatActivity() {
                 val slot = it.optInt("sim_slot", smsSimSlot)
                 val tk = it.optString("thread_key").ifBlank { ClientLogic.notificationKey(it.optString("address")) }
                 "$slot:$tk"
-            }
+            },
+            selectionKeyExtractor = ::smsSelectionKey,
+            onToggleSelection = ::toggleSelectionKey
         ) { row, item ->
             val itemSlot = item.optInt("sim_slot", smsSimSlot)
             val addr = item.optString("address")
@@ -689,6 +735,7 @@ class MainActivity : AppCompatActivity() {
             if (isUnread) row.unreadBadge.text = if (unread > 99) "99+" else unread.toString()
             row.avatar.text = name.firstOrNull { it.isLetterOrDigit() }?.uppercase() ?: "#"
             row.root.setOnClickListener { openSmsThread(itemSlot, addr) }
+            row.root.setOnLongClickListener { showSmsThreadActions(item); true }
         }
         findViewById<RecyclerView>(R.id.rvSmsThreads).apply {
             layoutManager = LinearLayoutManager(this@MainActivity)
@@ -728,7 +775,9 @@ class MainActivity : AppCompatActivity() {
     private fun setupContacts() {
         contactsAdapter = SimpleRowAdapter(
             context = this,
-            keyExtractor = { "${it.optString("contact_id")}:${it.optString("phone_norm")}" }
+            keyExtractor = { "${it.optString("contact_id")}:${it.optString("phone_norm")}" },
+            selectionKeyExtractor = ::contactSelectionKey,
+            onToggleSelection = ::toggleSelectionKey
         ) { row, item ->
             val name = item.optString("display_name")
             val num = item.optString("phone_display")
@@ -780,7 +829,8 @@ class MainActivity : AppCompatActivity() {
                 refreshSimButtons()
                 setDialpadOpen(true)
             },
-            onLongPress = { item -> showHistoryActions(item) }
+            onLongPress = { item -> showHistoryActions(item) },
+            onToggleSelection = ::toggleSelectionKey
         )
         findViewById<RecyclerView>(R.id.rvHistory).apply {
             layoutManager = LinearLayoutManager(this@MainActivity)
@@ -799,6 +849,272 @@ class MainActivity : AppCompatActivity() {
         })
     }
 
+    private fun setupSelectionBars() {
+        findViewById<ImageButton>(R.id.btnSelClose).setOnClickListener { exitSelectionMode() }
+        findViewById<MaterialButton>(R.id.btnSelAll).setOnClickListener {
+            val allKeys = currentSelectionAdapterKeys()
+            if (allKeys.isNotEmpty() && allKeys.all { it in selectedKeys }) {
+                exitSelectionMode()
+            } else {
+                selectedKeys.addAll(allKeys)
+                updateSelectionUi()
+            }
+        }
+        findViewById<MaterialButton>(R.id.btnSelSecondary).apply {
+            MotionTokens.attachPressSquash(this, 0.96f)
+            setOnClickListener { handleSelectionSecondaryAction() }
+        }
+        findViewById<MaterialButton>(R.id.btnSelDelete).apply {
+            MotionTokens.attachPressSquash(this, 0.96f)
+            setOnClickListener { confirmSelectionDelete() }
+        }
+    }
+
+    private fun enterSelectionMode(tab: Int, initialKey: String) {
+        if (initialKey.isBlank()) return
+        if (dialpadOpen) setDialpadOpen(false, animate = false)
+        if (imeVisible) {
+            currentFocus?.let { f ->
+                getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(f.windowToken, 0)
+                f.clearFocus()
+            }
+        }
+        selectionTab = tab
+        selectedKeys.clear()
+        selectedKeys.add(initialKey)
+        updateSelectionUi()
+    }
+
+    private fun toggleSelectionKey(key: String) {
+        if (selectionTab == null || key.isBlank()) return
+        if (!selectedKeys.remove(key)) selectedKeys.add(key)
+        if (selectedKeys.isEmpty()) exitSelectionMode() else updateSelectionUi()
+    }
+
+    private fun exitSelectionMode() {
+        if (selectionTab == null && selectedKeys.isEmpty()) return
+        selectionTab = null
+        selectedKeys.clear()
+        selectionBackCallback.isEnabled = false
+        historyAdapter.setSelectionState(false, emptySet())
+        smsAdapter.setSelectionState(false, emptySet())
+        contactsAdapter.setSelectionState(false, emptySet())
+        findViewById<View>(R.id.llNormalHeader).visibility = View.VISIBLE
+        findViewById<View>(R.id.selectionTopBar).visibility = View.GONE
+        updateNavBarVisibility()
+    }
+
+    private fun currentSelectionAdapterKeys(): List<String> = when (selectionTab) {
+        0 -> historyAdapter.allSelectableKeys()
+        1 -> smsAdapter.allSelectableKeys()
+        2 -> contactsAdapter.allSelectableKeys()
+        else -> emptyList()
+    }
+
+    private fun updateSelectionUi() {
+        val tab = selectionTab ?: return
+        historyAdapter.setSelectionState(tab == 0, if (tab == 0) selectedKeys else emptySet())
+        smsAdapter.setSelectionState(tab == 1, if (tab == 1) selectedKeys else emptySet())
+        contactsAdapter.setSelectionState(tab == 2, if (tab == 2) selectedKeys else emptySet())
+        findViewById<View>(R.id.llNormalHeader).visibility = View.GONE
+        findViewById<View>(R.id.selectionTopBar).visibility = View.VISIBLE
+        findViewById<TextView>(R.id.tvSelCount).text = getString(R.string.sel_count_fmt, selectedKeys.size)
+        val allKeys = currentSelectionAdapterKeys()
+        val allSelected = allKeys.isNotEmpty() && allKeys.all { it in selectedKeys }
+        findViewById<MaterialButton>(R.id.btnSelAll).setText(if (allSelected) R.string.sel_none else R.string.sel_all)
+        val btnSec = findViewById<MaterialButton>(R.id.btnSelSecondary)
+        if (tab == 1) {
+            btnSec.setText(R.string.sel_action_read)
+            btnSec.setIconResource(R.drawable.ic_done_all)
+        } else {
+            btnSec.setText(R.string.sel_action_copy)
+            btnSec.setIconResource(R.drawable.ic_copy)
+        }
+        selectionBackCallback.isEnabled = true
+        updateNavBarVisibility()
+    }
+
+    private fun reconcileSelectionAfterListUpdate(tab: Int) {
+        if (selectionTab != tab) return
+        val valid = currentSelectionAdapterKeys().toHashSet()
+        selectedKeys.retainAll(valid)
+        if (selectedKeys.isEmpty()) exitSelectionMode() else updateSelectionUi()
+    }
+
+    private fun markSmsThreadsRead(pairs: List<Pair<Int, String>>) {
+        if (pairs.isEmpty()) return
+        val svc = ClientService.instance
+        if (svc != null) {
+            svc.markSmsThreadsReadBatch(pairs)
+        } else {
+            runDb {
+                db.markSmsThreadsReadBatch(pairs)
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) {
+                        refreshSmsThreads()
+                        updateSmsNavBadge()
+                    }
+                }
+            }
+        }
+        Toast.makeText(this, getString(R.string.sel_toast_marked_read, pairs.size), Toast.LENGTH_SHORT).show()
+    }
+
+    private fun deleteSmsThreads(pairs: List<Pair<Int, String>>) {
+        if (pairs.isEmpty()) return
+        val svc = ClientService.instance
+        if (svc != null) {
+            svc.deleteSmsThreadsBatch(pairs)
+        } else {
+            runDb {
+                db.deleteSmsThreadsBatch(pairs)
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) {
+                        refreshSmsThreads()
+                        updateSmsNavBadge()
+                    }
+                }
+            }
+        }
+        Toast.makeText(this, getString(R.string.sel_toast_deleted, pairs.size), Toast.LENGTH_SHORT).show()
+    }
+
+    private fun handleSelectionSecondaryAction() {
+        val tab = selectionTab ?: return
+        val keys = selectedKeys.toList()
+        if (keys.isEmpty()) return
+        when (tab) {
+            1 -> {
+                markSmsThreadsRead(parseSmsSelectionKeys(keys))
+                exitSelectionMode()
+            }
+            0 -> {
+                val numbers = historyAdapter.selectedItems(selectedKeys)
+                    .map { it.optString("remote_number").trim() }
+                    .filter { it.isNotEmpty() }
+                if (numbers.isNotEmpty()) {
+                    val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText("Phone", numbers.joinToString("\n")))
+                    Toast.makeText(this, getString(R.string.sel_toast_copied, numbers.size), Toast.LENGTH_SHORT).show()
+                }
+                exitSelectionMode()
+            }
+            2 -> {
+                val lines = contactsAdapter.selectedItems(selectedKeys).mapNotNull { item ->
+                    val name = item.optString("display_name").trim()
+                    val phone = item.optString("phone_display").trim()
+                    when {
+                        name.isNotEmpty() && phone.isNotEmpty() -> "$name — $phone"
+                        name.isNotEmpty() -> name
+                        phone.isNotEmpty() -> phone
+                        else -> null
+                    }
+                }
+                if (lines.isNotEmpty()) {
+                    val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText("Contacts", lines.joinToString("\n")))
+                    Toast.makeText(this, getString(R.string.sel_toast_copied, lines.size), Toast.LENGTH_SHORT).show()
+                }
+                exitSelectionMode()
+            }
+        }
+    }
+
+    private fun confirmSelectionDelete() {
+        val tab = selectionTab ?: return
+        val keys = selectedKeys.toList()
+        if (keys.isEmpty()) return
+        val (titleRes, msgRes) = when (tab) {
+            1 -> R.string.sel_delete_sms_title to R.string.sel_delete_sms_msg
+            2 -> R.string.sel_delete_contacts_title to R.string.sel_delete_contacts_msg
+            else -> R.string.sel_delete_calls_title to R.string.sel_delete_calls_msg
+        }
+        trackDialog(
+            MaterialAlertDialogBuilder(this)
+                .setTitle(getString(titleRes, keys.size))
+                .setMessage(getString(msgRes))
+                .setPositiveButton(R.string.btn_delete) { _, _ -> executeSelectionDelete(tab, keys) }
+                .setNegativeButton(R.string.btn_cancel, null)
+                .show()
+        )
+    }
+
+    private fun executeSelectionDelete(tab: Int, keys: List<String>) {
+        when (tab) {
+            1 -> deleteSmsThreads(parseSmsSelectionKeys(keys))
+            0 -> {
+                val ids = keys.filter { it.isNotBlank() }
+                if (ids.isNotEmpty()) {
+                    val svc = ClientService.instance
+                    if (svc != null) {
+                        svc.deleteCallsBatch(ids)
+                    } else {
+                        runDb {
+                            db.deleteCallsBatch(ids)
+                            runOnUiThread { if (!isFinishing && !isDestroyed) refreshHistory() }
+                        }
+                    }
+                    Toast.makeText(this, getString(R.string.sel_toast_deleted, ids.size), Toast.LENGTH_SHORT).show()
+                }
+            }
+            2 -> {
+                val cids = contactsAdapter.selectedItems(keys.toSet())
+                    .map { it.optString("contact_id").trim() }
+                    .filter { it.isNotEmpty() }
+                    .distinct()
+                if (cids.isNotEmpty()) {
+                    val svc = ClientService.instance
+                    if (svc != null) {
+                        svc.deleteContactsBatch(cids)
+                    } else {
+                        runDb {
+                            db.deleteContactsBatch(cids)
+                            runOnUiThread { if (!isFinishing && !isDestroyed) onContactsModified() }
+                        }
+                    }
+                    Toast.makeText(this, getString(R.string.sel_toast_deleted, cids.size), Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        exitSelectionMode()
+    }
+
+    private fun showSmsThreadActions(item: JSONObject) {
+        val slot = item.optInt("sim_slot", smsSimSlot)
+        val addr = item.optString("address")
+        val contactName = ClientLogic.optCleanString(item, "contact_name")
+        val title = contactName ?: addr
+        val subtitle = if (contactName != null && addr.isNotBlank() && addr != contactName) addr else null
+        val hasUnread = item.optInt("unread_count", 0) > 0
+        val key = smsSelectionKey(item)
+        trackDialog(
+            ClientDialogs.showSmsThreadActions(
+                activity = this,
+                title = title,
+                subtitle = subtitle,
+                hasUnread = hasUnread,
+                onOpen = { openSmsThread(slot, addr) },
+                onMarkRead = { markSmsThreadsRead(listOf(slot to addr)) },
+                onCopy = {
+                    val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText("Phone", addr))
+                    Toast.makeText(this, getString(R.string.toast_copied_val, addr), Toast.LENGTH_SHORT).show()
+                },
+                onSelectMultiple = { enterSelectionMode(1, key) },
+                onDelete = {
+                    trackDialog(
+                        MaterialAlertDialogBuilder(this)
+                            .setTitle(getString(R.string.sms_clear_title))
+                            .setMessage(getString(R.string.sms_clear_msg, title, slot + 1))
+                            .setPositiveButton(R.string.btn_delete) { _, _ -> deleteSmsThreads(listOf(slot to addr)) }
+                            .setNegativeButton(R.string.btn_cancel, null)
+                            .show()
+                    )
+                }
+            )
+        )
+    }
+
     private fun onContactsModified() {
         refreshContacts(findViewById<EditText>(R.id.etContactSearch).text.toString())
         refreshHistory()
@@ -814,6 +1130,7 @@ class MainActivity : AppCompatActivity() {
         openSmsThread = ::openSmsThread,
         onContactChanged = ::onContactsModified,
         onHistoryChanged = ::refreshHistory,
+        onSelectMultiple = { enterSelectionMode(0, item.optString("call_id")) },
         onDialogShown = { trackDialog(it) }
     )
 
@@ -1009,6 +1326,15 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
+        findViewById<MaterialSwitch>(R.id.swCallSound).apply {
+            isChecked = prefs.callSoundEnabled
+            setOnCheckedChangeListener { _, checked -> prefs.callSoundEnabled = checked }
+        }
+        findViewById<MaterialSwitch>(R.id.swCallVibrate).apply {
+            isChecked = prefs.callVibrateEnabled
+            setOnCheckedChangeListener { _, checked -> prefs.callVibrateEnabled = checked }
+        }
+
         findViewById<MaterialButton>(R.id.btnOpenSetup).setOnClickListener {
             startActivity(Intent(this, SetupActivity::class.java))
         }
@@ -1058,16 +1384,24 @@ class MainActivity : AppCompatActivity() {
                     Toast.makeText(this@MainActivity, getString(R.string.toast_server_offline), Toast.LENGTH_SHORT).show()
                     return@setOnClickListener
                 }
-                trackDialog(
-                    AlertDialog.Builder(this@MainActivity)
-                        .setTitle(getString(R.string.restart_tailscale_confirm_title))
-                        .setMessage(getString(R.string.restart_tailscale_confirm_msg))
-                        .setPositiveButton(R.string.btn_restart_tailscale) { _, _ ->
-                            ClientService.instance?.restartServerTailscale()
+                pendingAuthCancelSignal?.cancel()
+                pendingAuthCancelSignal = DeviceAuthHelper.authenticate(
+                    activity = this@MainActivity,
+                    title = getString(R.string.restart_tailscale_auth_title),
+                    subtitle = getString(R.string.restart_tailscale_auth_sub),
+                    positiveLabel = getString(R.string.btn_restart_tailscale),
+                    onSuccess = {
+                        pendingAuthCancelSignal = null
+                        if (ClientService.instance?.restartServerTailscale() == true) {
                             Toast.makeText(this@MainActivity, getString(R.string.toast_restart_tailscale_sent), Toast.LENGTH_SHORT).show()
+                        } else {
+                            Toast.makeText(this@MainActivity, getString(R.string.toast_server_offline), Toast.LENGTH_SHORT).show()
                         }
-                        .setNegativeButton(R.string.btn_cancel, null)
-                        .show()
+                    },
+                    onCancel = { err ->
+                        pendingAuthCancelSignal = null
+                        Toast.makeText(this@MainActivity, err ?: getString(R.string.auth_cancelled), Toast.LENGTH_SHORT).show()
+                    }
                 )
             }
         }
@@ -1080,19 +1414,26 @@ class MainActivity : AppCompatActivity() {
                     Toast.makeText(this@MainActivity, getString(R.string.toast_server_offline), Toast.LENGTH_SHORT).show()
                     return@setOnClickListener
                 }
-                trackDialog(
-                    AlertDialog.Builder(this@MainActivity)
-                        .setTitle(getString(R.string.reboot_server_auth_title))
-                        .setMessage(getString(R.string.reboot_server_confirm_msg))
-                        .setPositiveButton(R.string.btn_reboot_server) { _, _ ->
-                            if (ClientService.instance?.restartServerService() == true) {
-                                Toast.makeText(this@MainActivity, getString(R.string.toast_reboot_server_sent), Toast.LENGTH_LONG).show()
-                            } else {
-                                Toast.makeText(this@MainActivity, getString(R.string.toast_server_offline), Toast.LENGTH_SHORT).show()
-                            }
+                val serverLabel = ClientService.lastTelemetry?.optString("device_model")?.trim()
+                    ?.takeIf { it.isNotEmpty() } ?: getString(R.string.btn_reboot_server_short)
+                pendingAuthCancelSignal?.cancel()
+                pendingAuthCancelSignal = DeviceAuthHelper.authenticate(
+                    activity = this@MainActivity,
+                    title = getString(R.string.restart_server_auth_title, serverLabel),
+                    subtitle = getString(R.string.restart_server_auth_sub),
+                    positiveLabel = getString(R.string.btn_reboot_server),
+                    onSuccess = {
+                        pendingAuthCancelSignal = null
+                        if (ClientService.instance?.restartServerService() == true) {
+                            Toast.makeText(this@MainActivity, getString(R.string.toast_reboot_server_sent), Toast.LENGTH_LONG).show()
+                        } else {
+                            Toast.makeText(this@MainActivity, getString(R.string.toast_server_offline), Toast.LENGTH_SHORT).show()
                         }
-                        .setNegativeButton(R.string.btn_cancel, null)
-                        .show()
+                    },
+                    onCancel = { err ->
+                        pendingAuthCancelSignal = null
+                        Toast.makeText(this@MainActivity, err ?: getString(R.string.auth_cancelled), Toast.LENGTH_SHORT).show()
+                    }
                 )
             }
         }
@@ -1698,13 +2039,18 @@ class MainActivity : AppCompatActivity() {
                             val u = unreadBySlot[s] ?: 0
                             if (u > 0) "SIM ${s + 1} ($u)" else "SIM ${s + 1}"
                         },
-                        onClick = { s -> smsSimSlot = s; refreshSmsThreads() }
+                        onClick = { s ->
+                            if (selectionTab == 1) exitSelectionMode()
+                            smsSimSlot = s
+                            refreshSmsThreads()
+                        }
                     )
                 }
                 if (effSlot == shownSlot) {
                     findViewById<View>(R.id.rvSmsThreads).visibility = if (items.isEmpty()) View.GONE else View.VISIBLE
                     findViewById<TextView>(R.id.tvSmsEmpty).visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
                     smsAdapter.applyPrecomputed(prevSmsSnap, nextSmsSnap, smsDiff)
+                    reconcileSelectionAfterListUpdate(1)
                 }
                 applySmsBadge(totalUnread)
             }
@@ -1732,6 +2078,7 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 if (!isFinishing && !isDestroyed) {
                     contactsAdapter.applyPrecomputed(prevContactsSnap, nextContactsSnap, contactsDiff)
+                    reconcileSelectionAfterListUpdate(2)
                     val showEmpty = rows.isEmpty()
                     findViewById<View>(R.id.rvContacts).visibility = if (showEmpty) View.GONE else View.VISIBLE
                     findViewById<View>(R.id.llContactsEmpty).visibility = if (showEmpty) View.VISIBLE else View.GONE
@@ -1761,6 +2108,7 @@ class MainActivity : AppCompatActivity() {
                 renderHistoryFilters(slots, historyFilterSim, historyMissedOnly)
                 if (effSim == historyFilterSim && fltMissed == historyMissedOnly) {
                     historyAdapter.applyPrecomputed(prevEntries, nextEntries, histDiff)
+                    reconcileSelectionAfterListUpdate(0)
                     val showEmpty = rows.isEmpty()
                     findViewById<View>(R.id.rvHistory).visibility = if (showEmpty) View.GONE else View.VISIBLE
                     findViewById<View>(R.id.llHistoryEmpty).visibility = if (showEmpty) View.VISIBLE else View.GONE
@@ -1791,15 +2139,18 @@ class MainActivity : AppCompatActivity() {
             container.addView(btn)
         }
         addChip(getString(R.string.filter_all), activeSim == null && !missedOnly, R.color.on_primary_container, R.color.primary_container, false) {
+            if (selectionTab == 0) exitSelectionMode()
             historyFilterSim = null; historyMissedOnly = false; refreshHistory()
         }
         for (slot in slots) {
             val (fg, bg) = simColors(slot)
             addChip("SIM ${slot + 1}", activeSim == slot, fg, bg, false) {
+                if (selectionTab == 0) exitSelectionMode()
                 historyFilterSim = slot; historyMissedOnly = false; refreshHistory()
             }
         }
         addChip(getString(R.string.filter_missed), missedOnly, R.color.on_primary_container, R.color.primary_container, true) {
+            if (selectionTab == 0) exitSelectionMode()
             historyFilterSim = null; historyMissedOnly = true; refreshHistory()
         }
     }
@@ -1832,6 +2183,7 @@ class MainActivity : AppCompatActivity() {
         item = item,
         openSmsThread = ::openSmsThread,
         onContactChanged = ::onContactsModified,
+        onSelectMultiple = { enterSelectionMode(2, contactSelectionKey(item)) },
         onDialogShown = { trackDialog(it) }
     )
 

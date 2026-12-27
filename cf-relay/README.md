@@ -10,6 +10,7 @@
 2. Войдите в бесплатный аккаунт Cloudflare. Ссылка из приложения **автоматически предзаполняет** имя токена `Tone`, область `All accounts` и нужные права:
    - **Account → Workers Scripts: Edit** *(загрузка Worker и секретов)*
    - **Account → Account Settings: Read** *(получение ID аккаунта)*
+   - **Account → Account Analytics: Read** *(необязательно: отображение полосы остатка лимита 1 000 ГБ TURN)*
    - **Account → Realtime Admin (или Realtime): Edit** *(опционально — автосоздание бесплатного TURN 1 000 ГБ/мес для 4G/5G; проверьте наличие права на странице создания токена)*
 3. Прокрутите вниз → **Continue to summary → Create Token → Copy**.
 4. Вставьте API-токен в **Tone Client** и нажмите **«2. Развернуть и добавить в резерв»** (~4 сек). Tone Client автоматически:
@@ -66,6 +67,7 @@ Deploy your own personal blind **AES-256-GCM** E2E relay and free TURN (1,000 GB
 2. Sign in to a free Cloudflare account. The link opened by Tone Client **pre-fills** token name `Tone`, `All accounts`, and the required permissions automatically:
    - **Account → Workers Scripts: Edit** *(upload Worker & secrets)*
    - **Account → Account Settings: Read** *(resolve account ID)*
+   - **Account → Account Analytics: Read** *(optional: displays the 1,000 GB TURN quota bar)*
    - **Account → Realtime Admin (or Realtime): Edit** *(optional — auto-provisions free 1,000 GB/mo 4G/5G TURN; verify Realtime is listed on the token page)*
 3. Scroll down → **Continue to summary → Create Token → Copy**.
 4. Paste the token in **Tone Client** and tap **2. Deploy & add to backup** (~4 sec). Tone Client automatically:

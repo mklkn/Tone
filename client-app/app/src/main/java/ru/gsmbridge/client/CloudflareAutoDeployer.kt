@@ -51,8 +51,18 @@ object CloudflareAutoDeployer {
         val detail: String = "",
         val needsSubdomainInit: Boolean = false,
         val turnStatus: TurnDeployStatus = TurnDeployStatus.SKIPPED_PERMISSION,
-        val turnDetail: String = ""
+        val turnDetail: String = "",
+        val accountId: String = ""
     )
+
+    /** Resolves the Cloudflare account ID for [apiToken] via `/accounts?per_page=5`, or null on error. */
+    fun fetchAccountId(apiToken: String): String? {
+        val clean = ClientLogic.sanitizeToken(apiToken)
+        if (clean.length < 20) return null
+        val resp = cfRequest("GET", "$API_BASE/accounts?per_page=5", clean) ?: return null
+        if (resp.first !in 200..299) return null
+        return parseAccountId(resp.second)
+    }
 
     fun generateSecretHex(bytesLen: Int = 32): String {
         val bytes = ByteArray(bytesLen)
@@ -170,6 +180,7 @@ object CloudflareAutoDeployer {
         rawApiToken: String,
         existingPhoneToken: String = "",
         scriptName: String = DEFAULT_SCRIPT_NAME,
+        preserveExistingPhoneSecret: Boolean = true,
         onStep: (String) -> Unit = {},
         onLog: (String) -> Unit = {}
     ): DeployResult {
@@ -264,10 +275,10 @@ object CloudflareAutoDeployer {
             emptySet()
         }
 
-        // 4. Write PHONE_TOKEN secret (preserve live server's secret on re-deploy when caller has none)
+        // 4. Write PHONE_TOKEN secret (preserve live server's secret only when caller already has a configured CF profile)
         onStep("secret")
         val phoneToken: String
-        if (providedPhoneToken.isEmpty() && alreadyExists && "PHONE_TOKEN" in existingSecrets) {
+        if (preserveExistingPhoneSecret && providedPhoneToken.isEmpty() && alreadyExists && "PHONE_TOKEN" in existingSecrets) {
             onLog("CF deploy: preserving existing PHONE_TOKEN secret on live Worker")
             phoneToken = ""
         } else {
@@ -310,9 +321,9 @@ object CloudflareAutoDeployer {
 
         val workerUrl = "https://$scriptName.$subdomain.workers.dev"
 
-        // 7. Wait briefly until the new edge route answers /health (prevents 1st-try server probe failure)
+        // 7. Wait until edge route + newly written PHONE_TOKEN secret propagate (prevents 1st-try 401 on server probe)
         onStep("warmup")
-        waitForWorkerHealth(workerUrl, onLog)
+        waitForWorkerHealth(workerUrl, phoneToken, onLog)
 
         onLog("CF deploy: DONE ($workerUrl, turn=$turnStatus)")
         return DeployResult(
@@ -321,7 +332,8 @@ object CloudflareAutoDeployer {
             phoneToken = phoneToken,
             detail = "ok",
             turnStatus = turnStatus,
-            turnDetail = turnDetail
+            turnDetail = turnDetail,
+            accountId = accountId
         )
     }
 
@@ -393,20 +405,28 @@ object CloudflareAutoDeployer {
         )
     }
 
-    private fun waitForWorkerHealth(workerUrl: String, onLog: (String) -> Unit) {
-        val healthUrl = "$workerUrl/healthz"
-        for (attempt in 1..5) {
+    private fun waitForWorkerHealth(workerUrl: String, phoneToken: String, onLog: (String) -> Unit) {
+        val checkSecret = phoneToken.isNotBlank()
+        val targetUrl = if (checkSecret) "$workerUrl/status" else "$workerUrl/healthz"
+        val maxAttempts = if (checkSecret) 8 else 5
+        for (attempt in 1..maxAttempts) {
             val code = runCatching {
-                val req = Request.Builder().url(healthUrl).get().build()
+                val req = Request.Builder().url(targetUrl).apply {
+                    if (checkSecret) header("Authorization", "Bearer $phoneToken")
+                }.get().build()
                 http.newCall(req).execute().use { it.code }
             }.getOrDefault(-1)
             if (code == 200) {
-                onLog("CF deploy: edge /healthz ready (attempt $attempt)")
+                onLog("CF deploy: edge ${if (checkSecret) "/status (secret propagated)" else "/healthz"} ready (attempt $attempt)")
                 return
             }
-            if (attempt < 5) runCatching { Thread.sleep(1_200L) }
+            if (checkSecret && code == 404) {
+                waitForWorkerHealth(workerUrl, "", onLog)
+                return
+            }
+            if (attempt < maxAttempts) runCatching { Thread.sleep(1_200L) }
         }
-        onLog("CF deploy: /healthz still warming up, proceeding to server verification")
+        onLog("CF deploy: edge still warming up, proceeding to server verification")
     }
 
     private fun requestWithRetry(

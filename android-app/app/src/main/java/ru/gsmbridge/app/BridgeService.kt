@@ -63,6 +63,7 @@ import java.util.concurrent.atomic.AtomicInteger
 class BridgeService : Service() {
 
     internal enum class OfflineRaceDecision { NONE, START_RACE, COLLAPSE_TO_STANDBY, FALLBACK_UTC_SLOT }
+    internal enum class MbbStageOutcome { PROMOTE_NOW, WAIT_GRACE_AND_PROMOTE, FAIL_KEEP_OLD, ABORT_SUPERSEDED }
 
     companion object {
         const val CHANNEL_ID = "gsm_bridge_channel"
@@ -80,6 +81,10 @@ class BridgeService : Service() {
         private const val PRE_OFFER_ICE_TTL_MS = 30_000L
         private const val PRE_OFFER_ICE_MAX_PER_CALL = 32
         private const val PRE_OFFER_ICE_MAX_CALLS = 8
+        internal const val STAGING_READY_TIMEOUT_MS = 7_000L
+        internal const val STAGING_HANDOFF_GRACE_MS = 3_500L
+        private const val STAGING_WS_WELCOME_GRACE_MS = 2_500L
+        private const val PASSIVE_P2P_RETRY_BACKOFF_MS = 10_000L
 
         @Volatile var instance: BridgeService? = null
         @Volatile var isRunning = false
@@ -146,14 +151,15 @@ class BridgeService : Service() {
 
         internal fun decideOfflineRaceAction(
             pcOnline: Boolean,
-            enabledCount: Int,
+            standbyCount: Int,
             offlineDurationMs: Long,
             raceActive: Boolean,
             raceDurationMs: Long,
-            raceCollapsed: Boolean,
+            raceInIdlePause: Boolean,
+            racePausedDurationMs: Long,
             forceImmediate: Boolean
         ): OfflineRaceDecision {
-            if (pcOnline || enabledCount <= 1) return OfflineRaceDecision.NONE
+            if (pcOnline || standbyCount <= 0) return OfflineRaceDecision.NONE
             if (raceActive) {
                 return if (raceDurationMs >= FailoverScheduler.OFFLINE_RACE_MAX_DURATION_MS) {
                     OfflineRaceDecision.COLLAPSE_TO_STANDBY
@@ -161,11 +167,130 @@ class BridgeService : Service() {
                     OfflineRaceDecision.NONE
                 }
             }
-            if (raceCollapsed) return OfflineRaceDecision.FALLBACK_UTC_SLOT
+            if (raceInIdlePause) {
+                return if (forceImmediate || racePausedDurationMs >= FailoverScheduler.OFFLINE_RACE_IDLE_PAUSE_MS) {
+                    OfflineRaceDecision.START_RACE
+                } else {
+                    OfflineRaceDecision.FALLBACK_UTC_SLOT
+                }
+            }
             if (forceImmediate || offlineDurationMs >= FailoverScheduler.OFFLINE_RACE_TRIGGER_MS) {
                 return OfflineRaceDecision.START_RACE
             }
             return OfflineRaceDecision.NONE
+        }
+
+        internal fun collectOfflineRaceCandidates(
+            savedProfiles: List<TransportProfile>,
+            fallbackE2eKey: String,
+            mqttBrokerUrl: String,
+            turnUrl: String,
+            turnUser: String,
+            turnPass: String,
+            p2pPort: Int,
+            tailscaleIp: String?
+        ): List<TransportProfile> {
+            val cleanKey = fallbackE2eKey.trim()
+            val out = mutableListOf<TransportProfile>()
+            val seenIds = LinkedHashSet<String>()
+            var hasMqtt = false
+            var hasP2p = false
+
+            val ordered = savedProfiles.sortedWith(
+                compareByDescending<TransportProfile> { it.enabled }.thenBy { it.priority }
+            )
+            for (p in ordered) {
+                val withKey = if (p.e2eKey.isBlank() && cleanKey.isNotBlank()) p.copy(e2eKey = cleanKey) else p
+                if (!withKey.isValidForServer()) continue
+                if (withKey.type == "p2p" && tailscaleIp.isNullOrBlank()) continue
+                if (seenIds.add(withKey.id)) {
+                    out.add(withKey)
+                    if (withKey.type == "mqtt") hasMqtt = true
+                    if (withKey.type == "p2p") hasP2p = true
+                }
+            }
+
+            if (!hasMqtt && cleanKey.isNotBlank()) {
+                val mqttId = if ("mqtt" !in seenIds) "mqtt" else "mqtt_race"
+                out.add(
+                    TransportProfile(
+                        id = mqttId,
+                        type = "mqtt",
+                        enabled = true,
+                        priority = out.size,
+                        e2eKey = cleanKey,
+                        mqttBrokerUrl = mqttBrokerUrl.trim(),
+                        turnUrl = turnUrl.trim(),
+                        turnUser = turnUser.trim(),
+                        turnPass = turnPass.trim()
+                    )
+                )
+            }
+
+            if (!hasP2p && !tailscaleIp.isNullOrBlank() && cleanKey.isNotBlank()) {
+                val port = p2pPort.coerceIn(1024, 65534)
+                val p2pId = if ("p2p" !in seenIds) "p2p" else "p2p_race"
+                out.add(
+                    TransportProfile(
+                        id = p2pId,
+                        type = "p2p",
+                        enabled = true,
+                        priority = out.size,
+                        addr = "$tailscaleIp:$port",
+                        p2pPort = port,
+                        e2eKey = cleanKey
+                    )
+                )
+            }
+            return out
+        }
+
+        internal fun shouldRunPassiveOfflineP2p(
+            isRunning: Boolean,
+            pcOnline: Boolean,
+            activeMode: String,
+            hasManagedSwitch: Boolean,
+            hasProbeP2p: Boolean,
+            hasRaceP2p: Boolean,
+            hasTailscaleIp: Boolean,
+            hasValidSecret: Boolean,
+            inCall: Boolean
+        ): Boolean {
+            if (!isRunning || pcOnline || inCall) return false
+            if (activeMode == "p2p") return false
+            if (hasManagedSwitch || hasProbeP2p || hasRaceP2p) return false
+            return hasTailscaleIp && hasValidSecret
+        }
+
+        internal fun decideMbbStageOutcome(
+            isRunning: Boolean,
+            cancelled: Boolean,
+            stagingReady: Boolean,
+            clientArrivedEarly: Boolean
+        ): MbbStageOutcome {
+            if (!isRunning || cancelled) return MbbStageOutcome.ABORT_SUPERSEDED
+            if (!stagingReady) return MbbStageOutcome.FAIL_KEEP_OLD
+            return if (clientArrivedEarly) MbbStageOutcome.PROMOTE_NOW else MbbStageOutcome.WAIT_GRACE_AND_PROMOTE
+        }
+
+        internal fun buildTransportSwitchingPayload(
+            target: TransportProfile,
+            ready: Boolean = true,
+            mbb: Boolean = true
+        ): JSONObject = JSONObject().apply {
+            put("profile_id", target.id)
+            put("target", target.type)
+            put("ready", ready)
+            put("mbb", mbb)
+        }
+
+        internal fun buildTransportSwitchFailedPayload(
+            target: TransportProfile,
+            reason: String
+        ): JSONObject = JSONObject().apply {
+            put("target", target.type)
+            put("profile_id", target.id)
+            put("reason", reason.ifBlank { "staging_failed" })
         }
     }
 
@@ -195,7 +320,26 @@ class BridgeService : Service() {
     @Volatile private var stunServer: P2pStunServer? = null
     @Volatile private var probeP2pServer: P2pWsServer? = null
     @Volatile private var probeTargetProfile: TransportProfile? = null
+    @Volatile private var passiveP2pServer: P2pWsServer? = null
+    @Volatile private var lastPassiveP2pFailMonoMs: Long = 0L
     @Volatile private var updateServer: BridgeUpdateServer? = null
+    private class StagingRelayHandle(
+        val target: TransportProfile,
+        val previous: TransportProfile?,
+        var relayClient: CfE2eWsClient? = null,
+        var mqttClient: MqttE2eClient? = null,
+        val readyDeferred: CompletableDeferred<Pair<Boolean, String>> = CompletableDeferred(),
+        val clientArrivedDeferred: CompletableDeferred<String> = CompletableDeferred(),
+        val bufferedMessages: MutableList<Pair<String, JSONObject>> = mutableListOf(),
+        val switchingSent: AtomicBoolean = AtomicBoolean(false),
+        val cancelled: AtomicBoolean = AtomicBoolean(false),
+        @Volatile var ready: Boolean = false,
+        @Volatile var clientVerifiedE2e: Boolean = false,
+        @Volatile var clientPresenceSeen: Boolean = false,
+        @Volatile var relayClientToken: String = "",
+        @Volatile var lastIceServers: JSONArray? = null
+    )
+    @Volatile private var stagingRelay: StagingRelayHandle? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var telemetryJob: Job? = null
@@ -214,7 +358,7 @@ class BridgeService : Service() {
     @Volatile private var clientOfflineSinceMs: Long = 0L
     @Volatile private var lastMqttClientSeenMs: Long = 0L
     @Volatile private var raceStartedMonoMs: Long = 0L
-    @Volatile private var raceCollapsedForOutage: Boolean = false
+    @Volatile private var raceCollapsedAtMonoMs: Long = 0L
     private val raceRelayClients = LinkedHashMap<String, Pair<TransportProfile, CfE2eWsClient>>()
     private var raceMqttPair: Pair<TransportProfile, MqttE2eClient>? = null
     private var raceP2pPair: Pair<TransportProfile, P2pWsServer>? = null
@@ -568,6 +712,7 @@ class BridgeService : Service() {
             "cf", "vps" -> startRelayServerLocked(mode)
             else -> startP2pServerLocked()
         }
+        syncPassiveOfflineP2pLocked()
     }
 
     private fun stopCurrentTransport() {
@@ -598,9 +743,243 @@ class BridgeService : Service() {
         }
     }
 
-    private fun stopCurrentTransportLocked() {
-        stopOfflineRaceLocked(resetCollapsed = true)
+    private fun stopStagingRelayLocked(disconnectAsync: Boolean = true) {
+        val handle = stagingRelay ?: return
+        stagingRelay = null
+        handle.cancelled.set(true)
+        handle.readyDeferred.complete(false to "cancelled")
+        handle.clientArrivedDeferred.complete("")
+        val closeRelay = handle.relayClient?.takeIf { it !== relayClient }
+        val closeMqtt = handle.mqttClient?.takeIf { it !== mqttClient }
+        if (closeRelay != null || closeMqtt != null) {
+            if (disconnectAsync) {
+                scope.launch {
+                    runCatching { closeRelay?.disconnect() }
+                    runCatching { closeMqtt?.disconnect() }
+                }
+            } else {
+                runCatching { closeRelay?.disconnect() }
+                runCatching { closeMqtt?.disconnect() }
+            }
+        }
+    }
+
+    private fun stopPassiveOfflineP2pLocked(stopAsync: Boolean = true) {
+        val srv = passiveP2pServer ?: return
+        passiveP2pServer = null
+        if (srv !== p2pServer && srv !== probeP2pServer) {
+            if (stopAsync) {
+                scope.launch { runCatching { srv.stop(400) } }
+            } else {
+                runCatching { srv.stop(400) }
+            }
+        }
+    }
+
+    private fun syncPassiveOfflineP2pLocked() {
+        val p2pProf = config.getTransportProfiles().firstOrNull { it.type == "p2p" }
+        val secret = p2pProf?.e2eKey?.ifBlank { null } ?: config.bearerToken
+        val tsIp = BridgeConfig.detectTailscaleIp()
+        val wantPassive = shouldRunPassiveOfflineP2p(
+            isRunning = isRunning,
+            pcOnline = pcOnline,
+            activeMode = activeMode,
+            hasManagedSwitch = managedSwitchRollbackJob?.isActive == true,
+            hasProbeP2p = probeP2pServer != null,
+            hasRaceP2p = raceP2pPair != null,
+            hasTailscaleIp = !tsIp.isNullOrBlank(),
+            hasValidSecret = secret.isNotBlank(),
+            inCall = BridgeInCallService.currentCall != null
+        )
+        if (!wantPassive) {
+            stopPassiveOfflineP2pLocked()
+            return
+        }
+        if (passiveP2pServer != null) return
+        val now = monoMs()
+        if (lastPassiveP2pFailMonoMs > 0L && (now - lastPassiveP2pFailMonoMs) < PASSIVE_P2P_RETRY_BACKOFF_MS) return
+        val port = (p2pProf?.p2pPort ?: config.p2pPort).coerceIn(1024, 65534)
+        var srvRef: P2pWsServer? = null
+        val created = P2pWsServer(
+            port = port,
+            expectedToken = secret,
+            onClientMessage = { type, payload ->
+                val cur = srvRef ?: return@P2pWsServer
+                val route = synchronized(transportLock) {
+                    when {
+                        p2pServer === cur && activeMode == "p2p" -> 1
+                        passiveP2pServer === cur -> 2
+                        else -> 0
+                    }
+                }
+                when (route) {
+                    1 -> {
+                        if (!pcOnline) onClientPresenceChanged(true)
+                        handlePeerMessage(type, payload)
+                    }
+                    2 -> promotePassiveP2p(cur, type, payload)
+                }
+            },
+            onClientCountChange = { count ->
+                val cur = srvRef ?: return@P2pWsServer
+                val route = synchronized(transportLock) {
+                    when {
+                        p2pServer === cur && activeMode == "p2p" -> 1
+                        passiveP2pServer === cur && count > 0 -> 2
+                        else -> 0
+                    }
+                }
+                when (route) {
+                    1 -> handleActiveP2pCountChange(port, count)
+                    2 -> promotePassiveP2p(cur, null, null)
+                }
+            },
+            onLog = { msg ->
+                val cur = srvRef
+                if (cur != null && p2pServer === cur) emitLog(msg)
+            },
+            onPairRedeem = { candidate -> redeemPairSession(candidate, "p2p") },
+            onStarted = {
+                val cur = srvRef ?: return@P2pWsServer
+                if (p2pServer === cur && activeMode == "p2p") {
+                    wssConnected = true
+                } else if (passiveP2pServer === cur) {
+                    emitLog("Passive standby P2P listening on $tsIp:$port")
+                }
+            },
+            onFatalError = { ex ->
+                val cur = srvRef ?: return@P2pWsServer
+                val wasPassive = synchronized(transportLock) {
+                    if (passiveP2pServer === cur) {
+                        passiveP2pServer = null
+                        lastPassiveP2pFailMonoMs = monoMs()
+                        true
+                    } else false
+                }
+                if (wasPassive) {
+                    emitLog("Passive standby P2P bind err (:$port): ${ex.message}")
+                } else if (p2pServer === cur && activeMode == "p2p") {
+                    wssConnected = false
+                    emitLog("P2P WS fatal error: ${ex.message}")
+                    if (isRunning) scheduleP2pRetry(cur)
+                }
+            }
+        )
+        srvRef = created
+        passiveP2pServer = created
+        scope.launch {
+            runCatching {
+                synchronized(transportLock) {
+                    if (!isRunning || passiveP2pServer !== created) return@launch
+                    created.start()
+                }
+            }.onFailure {
+                synchronized(transportLock) {
+                    if (passiveP2pServer === created) {
+                        passiveP2pServer = null
+                        lastPassiveP2pFailMonoMs = monoMs()
+                    }
+                }
+                emitLog("Passive standby P2P start err: ${it.message}")
+            }
+        }
+    }
+
+    private fun promotePassiveP2p(srv: P2pWsServer, triggerType: String?, triggerPayload: JSONObject?) {
+        var oldRelay: CfE2eWsClient? = null
+        var oldMqtt: MqttE2eClient? = null
+        var oldP2p: P2pWsServer? = null
+        var winner: TransportProfile? = null
+        var alreadyActive = false
+        synchronized(transportLock) {
+            if (!isRunning) return@synchronized
+            if (p2pServer === srv && activeMode == "p2p") {
+                alreadyActive = true
+                return@synchronized
+            }
+            if (passiveP2pServer !== srv) return@synchronized
+            if (pcOnline) {
+                stopPassiveOfflineP2pLocked()
+                return@synchronized
+            }
+            passiveP2pServer = null
+            oldRelay = relayClient
+            oldMqtt = mqttClient
+            oldP2p = p2pServer?.takeIf { it !== srv }
+            relayClient = null
+            mqttClient = null
+            dynamicIceServers = emptyList()
+            activeRelayClientToken = ""
+            stopOfflineRaceLocked(resetCollapsed = true)
+            stopStagingRelayLocked()
+            stopProbeP2pLocked()
+            mqttReconnectJob?.cancel(); mqttReconnectJob = null
+            p2pRetryJob?.cancel(); p2pRetryJob = null
+            managedSwitchRollbackJob?.cancel(); managedSwitchRollbackJob = null
+            pendingSwitchRollbackProfile = null
+            pendingSwitchTargetId = null
+            pendingSwitchP2pReady = false
+
+            val saved = config.getTransportProfiles()
+            val existing = saved.firstOrNull { it.type == "p2p" }
+            val tsIp = BridgeConfig.detectTailscaleIp()
+            val bindPort = srv.port
+            val resolvedAddr = if (tsIp != null) "$tsIp:$bindPort" else existing?.addr.orEmpty()
+            val promotedProfile = (existing ?: TransportProfile(
+                id = "p2p",
+                type = "p2p",
+                priority = saved.size,
+                p2pPort = bindPort,
+                e2eKey = config.bearerToken
+            )).copy(
+                enabled = true,
+                addr = resolvedAddr,
+                p2pPort = bindPort,
+                e2eKey = existing?.e2eKey?.ifBlank { config.bearerToken } ?: config.bearerToken
+            )
+            config.upsertProfile(promotedProfile)
+            config.applyProfile(promotedProfile)
+            winner = promotedProfile
+
+            p2pServer = srv
+            activeMode = "p2p"
+            activeProfileId = promotedProfile.id
+            activeBearerToken = config.bearerToken
+            wssConnected = true
+            lastClientCount = 1
+            raceCollapsedAtMonoMs = 0L
+            onClientPresenceChanged(true)
+            updateServer?.stop()
+            updateServer = BridgeUpdateServer(this, bindPort + 1, config.bearerToken) { emitLog(it) }.also { it.start() }
+            stunServer?.stop()
+            stunServer = P2pStunServer(bindPort) { emitLog(it) }.also { it.start() }
+            updateNotification(getString(R.string.notif_p2p_clients, bindPort, 1))
+        }
+        if (alreadyActive) {
+            if (triggerType != null && triggerPayload != null) handlePeerMessage(triggerType, triggerPayload)
+            return
+        }
+        val promoted = winner ?: return
+        emitLog("Passive standby P2P promoted -> ${promoted.displayTitle()} (:${promoted.p2pPort})")
+        sendPeer("phone.welcome", buildPhoneWelcome())
+        sendPeer("phone.telemetry", buildTelemetry())
+        scope.launch { flushPendingSms() }
+        if (triggerType != null && triggerPayload != null) {
+            handlePeerMessage(triggerType, triggerPayload)
+        }
+        scope.launch {
+            delay(150L)
+            runCatching { oldRelay?.disconnect() }
+            runCatching { oldMqtt?.disconnect() }
+            runCatching { oldP2p?.stop(400) }
+        }
+    }
+
+    private fun stopCurrentTransportLocked(preserveRacePause: Boolean = false) {
+        stopOfflineRaceLocked(resetCollapsed = !preserveRacePause)
+        stopStagingRelayLocked(disconnectAsync = isRunning)
         stopProbeP2pLocked()
+        stopPassiveOfflineP2pLocked(stopAsync = isRunning)
         stopNonP2pTransportsLocked()
         p2pRetryJob?.cancel()
         p2pRetryJob = null
@@ -652,7 +1031,7 @@ class BridgeService : Service() {
         raceP2pPair = null
         raceRelayClientTokens.clear()
         raceStartedMonoMs = 0L
-        if (resetCollapsed) raceCollapsedForOutage = false
+        if (resetCollapsed) raceCollapsedAtMonoMs = 0L
         if (relays.isNotEmpty() || mqtt != null || p2p != null) {
             scope.launch {
                 relays.forEach { runCatching { it.disconnect() } }
@@ -662,12 +1041,14 @@ class BridgeService : Service() {
         }
     }
 
-    private fun startOfflineRaceLocked(enabled: List<TransportProfile>) {
+    private fun startOfflineRaceLocked(candidates: List<TransportProfile>) {
         if (!isRunning || raceStartedMonoMs > 0L) return
-        val standby = enabled.filter { it.id != activeProfileId }
+        val standby = candidates.filter { it.id != activeProfileId && !(it.type == "p2p" && activeMode == "p2p") }
         if (standby.isEmpty()) return
         raceStartedMonoMs = monoMs()
+        raceCollapsedAtMonoMs = 0L
         val startedLabels = mutableListOf<String>()
+        var startedExtraTransport = false
         for (prof in standby) {
             when (prof.type) {
                 "cf", "vps" -> {
@@ -721,6 +1102,7 @@ class BridgeService : Service() {
                     raceRelayClients[prof.id] = prof to created
                     created.connect()
                     startedLabels.add(prof.displayTitle())
+                    startedExtraTransport = true
                 }
                 "mqtt" -> {
                     if (mqttClient == null && raceMqttPair == null) {
@@ -757,10 +1139,13 @@ class BridgeService : Service() {
                         raceMqttPair = prof to created
                         created.connect()
                         startedLabels.add(prof.displayTitle())
+                        startedExtraTransport = true
                     }
                 }
                 "p2p" -> {
-                    if (p2pServer == null && probeP2pServer == null && raceP2pPair == null &&
+                    if (passiveP2pServer != null) {
+                        startedLabels.add("${prof.displayTitle()} (standby)")
+                    } else if (p2pServer == null && probeP2pServer == null && raceP2pPair == null &&
                         BridgeConfig.detectTailscaleIp() != null
                     ) {
                         var srv: P2pWsServer? = null
@@ -813,11 +1198,12 @@ class BridgeService : Service() {
                             }.onFailure { emitLog("[Race] P2P start err: ${it.message}") }
                         }
                         startedLabels.add(prof.displayTitle())
+                        startedExtraTransport = true
                     }
                 }
             }
         }
-        if (startedLabels.isEmpty()) {
+        if (!startedExtraTransport) {
             raceStartedMonoMs = 0L
         } else {
             emitLog("Offline race started: standing by on [${startedLabels.joinToString(", ")}]")
@@ -872,7 +1258,9 @@ class BridgeService : Service() {
             raceRelayClientTokens.clear()
             mqttReconnectJob?.cancel(); mqttReconnectJob = null
             p2pRetryJob?.cancel(); p2pRetryJob = null
+            stopStagingRelayLocked()
             stopProbeP2pLocked()
+            stopPassiveOfflineP2pLocked()
 
             relayClient = winRelay
             mqttClient = winMqtt
@@ -889,12 +1277,17 @@ class BridgeService : Service() {
                 lastClientCount = 1
             }
 
-            config.applyProfile(winner)
-            activeMode = winner.type
-            activeProfileId = winner.id
+            val enabledWinner = winner.copy(
+                enabled = true,
+                relayClientToken = winClientTok.ifBlank { winner.relayClientToken }
+            )
+            config.upsertProfile(enabledWinner)
+            config.applyProfile(enabledWinner)
+            activeMode = enabledWinner.type
+            activeProfileId = enabledWinner.id
             activeBearerToken = config.bearerToken
             activeRelayClientToken = winClientTok
-            when (winner.type) {
+            when (enabledWinner.type) {
                 "cf" -> {
                     activeCfWorkerUrl = config.cfWorkerUrl
                     activeCfPhoneToken = config.cfPhoneToken
@@ -905,18 +1298,15 @@ class BridgeService : Service() {
                 }
                 "mqtt" -> activeMqttBrokerUrl = config.mqttBrokerUrl
             }
-            if (winClientTok.isNotBlank() && winner.relayClientToken != winClientTok) {
-                config.upsertProfile(winner.copy(relayClientToken = winClientTok))
-            }
 
             raceStartedMonoMs = 0L
-            raceCollapsedForOutage = false
+            raceCollapsedAtMonoMs = 0L
             wssConnected = true
             lastRelayClientSeenMs = monoMs()
             lastMqttClientSeenMs = monoMs()
             onClientPresenceChanged(true)
-            val notifText = when (winner.type) {
-                "p2p" -> getString(R.string.notif_p2p_clients, winner.p2pPort, 1)
+            val notifText = when (enabledWinner.type) {
+                "p2p" -> getString(R.string.notif_p2p_clients, enabledWinner.p2pPort, 1)
                 "mqtt" -> getString(R.string.notif_relay_online, getString(R.string.mode_mqtt))
                 "vps" -> getString(R.string.notif_relay_online, getString(R.string.mode_vps))
                 else -> getString(R.string.notif_relay_online, getString(R.string.mode_cf))
@@ -940,11 +1330,11 @@ class BridgeService : Service() {
         }
     }
 
-    private fun switchActiveProfile(profile: TransportProfile) {
+    private fun switchActiveProfile(profile: TransportProfile, preserveRacePause: Boolean = false) {
         synchronized(transportLock) {
             if (!isRunning) return
             emitLog("Transport -> ${profile.displayTitle()} (${profile.type})")
-            stopCurrentTransportLocked()
+            stopCurrentTransportLocked(preserveRacePause = preserveRacePause)
             config.applyProfile(profile)
             activeProfileId = profile.id
             startActiveTransportLocked(profile.type)
@@ -988,17 +1378,22 @@ class BridgeService : Service() {
         pcOnline = online
         if (online) {
             clientOfflineSinceMs = 0L
-            raceCollapsedForOutage = false
-            if (raceStartedMonoMs > 0L) {
-                synchronized(transportLock) {
-                    if (raceStartedMonoMs > 0L) {
-                        emitLog("Offline race stopped — active channel ($activeMode) recovered")
-                        stopOfflineRaceLocked(resetCollapsed = true)
-                    }
+            raceCollapsedAtMonoMs = 0L
+            synchronized(transportLock) {
+                if (raceStartedMonoMs > 0L) {
+                    emitLog("Offline race stopped — active channel ($activeMode) recovered")
+                    stopOfflineRaceLocked(resetCollapsed = true)
+                }
+                if (passiveP2pServer != null && activeMode != "p2p") {
+                    emitLog("Passive standby P2P closed — client connected on $activeMode")
+                    stopPassiveOfflineP2pLocked()
                 }
             }
         } else {
             if (clientOfflineSinceMs == 0L) clientOfflineSinceMs = monoMs()
+            synchronized(transportLock) {
+                syncPassiveOfflineP2pLocked()
+            }
         }
     }
 
@@ -1008,6 +1403,9 @@ class BridgeService : Service() {
             var mqttBeaconTick = 0
             var mqttWaitingSinceMs = 0L
             var lastMqttBrokerStepMs = 0L
+            var raceMqttBeaconTick = 0
+            var raceMqttWaitingSinceMs = 0L
+            var lastRaceMqttStepMs = 0L
             while (isActive) {
                 delay(2_000L)
                 if (!isRunning || managedSwitchRollbackJob?.isActive == true || pairExpiryJob?.isActive == true) continue
@@ -1021,9 +1419,13 @@ class BridgeService : Service() {
                 if (pcOnline) {
                     mqttBeaconTick = 0
                     mqttWaitingSinceMs = 0L
+                    raceMqttBeaconTick = 0
+                    raceMqttWaitingSinceMs = 0L
                     maybeProbeBackupServerChannelsAsync()
                     continue
                 }
+                // Keep passive local Tailscale P2P (:8765) listening whenever offline and Tailscale IP + secret exist.
+                synchronized(transportLock) { syncPassiveOfflineP2pLocked() }
                 // While waiting for Client on Tone Relay (E2E), broadcast a telemetry beacon every 4s
                 // and step to the next fallback MQTT broker after 20s to heal EMQX/HiveMQ split-brain.
                 if (activeMode == "mqtt" && wssConnected) {
@@ -1046,52 +1448,92 @@ class BridgeService : Service() {
                     mqttBeaconTick = 0
                     mqttWaitingSinceMs = 0L
                 }
+                // Keep background race Tone Relay visible to a freshly reset Client even across EMQX/HiveMQ brokers.
+                val raceMqtt = synchronized(transportLock) { raceMqttPair?.second }
+                if (raceStartedMonoMs > 0L && raceMqtt?.isConnected == true) {
+                    val monoNowRace = monoMs()
+                    if (raceMqttWaitingSinceMs == 0L) raceMqttWaitingSinceMs = monoNowRace
+                    raceMqttBeaconTick++
+                    if (raceMqttBeaconTick % 3 == 0) {
+                        raceMqtt.send("phone.telemetry", buildTelemetry())
+                    }
+                    if (monoNowRace - raceMqttWaitingSinceMs >= 24_000L &&
+                        (lastRaceMqttStepMs == 0L || monoNowRace - lastRaceMqttStepMs >= 30_000L)
+                    ) {
+                        lastRaceMqttStepMs = monoNowRace
+                        if (raceMqtt.stepFallbackBroker()) {
+                            raceMqttWaitingSinceMs = 0L
+                            emitLog("[Race] Tone Relay: stepping fallback broker")
+                        }
+                    }
+                } else {
+                    raceMqttBeaconTick = 0
+                    raceMqttWaitingSinceMs = 0L
+                }
                 if (BridgeInCallService.currentCall != null) continue
-                val enabled = config.getTransportProfiles().filter { it.enabled && it.isValidForServer() }
-                if (enabled.size <= 1) continue
+                val savedProfiles = config.getTransportProfiles()
+                val enabled = savedProfiles.filter { it.enabled && it.isValidForServer() }
+                val candidates = collectOfflineRaceCandidates(
+                    savedProfiles = savedProfiles,
+                    fallbackE2eKey = config.bearerToken,
+                    mqttBrokerUrl = config.mqttBrokerUrl,
+                    turnUrl = config.turnUrl,
+                    turnUser = config.turnUser,
+                    turnPass = config.turnPass,
+                    p2pPort = config.p2pPort,
+                    tailscaleIp = BridgeConfig.detectTailscaleIp()
+                )
+                val standbyCount = candidates.count {
+                    it.id != activeProfileId && !(it.type == "p2p" && (activeMode == "p2p" || passiveP2pServer != null))
+                }
                 val monoNow = monoMs()
                 if (clientOfflineSinceMs == 0L) clientOfflineSinceMs = monoNow
                 val offlineDurationMs = (monoNow - clientOfflineSinceMs).coerceAtLeast(0L)
                 val raceActive = raceStartedMonoMs > 0L
                 val raceDurationMs = if (raceActive) (monoNow - raceStartedMonoMs).coerceAtLeast(0L) else 0L
+                val raceInIdlePause = raceCollapsedAtMonoMs > 0L
+                val racePausedDurationMs = if (raceInIdlePause) (monoNow - raceCollapsedAtMonoMs).coerceAtLeast(0L) else 0L
                 when (
                     decideOfflineRaceAction(
                         pcOnline = pcOnline,
-                        enabledCount = enabled.size,
+                        standbyCount = standbyCount,
                         offlineDurationMs = offlineDurationMs,
                         raceActive = raceActive,
                         raceDurationMs = raceDurationMs,
-                        raceCollapsed = raceCollapsedForOutage,
+                        raceInIdlePause = raceInIdlePause,
+                        racePausedDurationMs = racePausedDurationMs,
                         forceImmediate = serverTailscaleDropped
                     )
                 ) {
                     OfflineRaceDecision.START_RACE -> {
                         synchronized(transportLock) {
                             if (isRunning && !pcOnline && raceStartedMonoMs == 0L) {
-                                startOfflineRaceLocked(enabled)
+                                startOfflineRaceLocked(candidates)
                             }
                         }
                     }
                     OfflineRaceDecision.COLLAPSE_TO_STANDBY -> {
                         synchronized(transportLock) {
                             if (isRunning && raceStartedMonoMs > 0L) {
-                                emitLog("Offline race collapsed after 3m — battery-saving standby")
+                                emitLog("Offline race paused after 3m — 60s standby before re-arm")
                                 stopOfflineRaceLocked(resetCollapsed = false)
-                                raceCollapsedForOutage = true
+                                raceCollapsedAtMonoMs = monoNow
                             }
                         }
                     }
                     OfflineRaceDecision.FALLBACK_UTC_SLOT -> {
-                        val utcNow = System.currentTimeMillis()
-                        val target = FailoverScheduler.pickFailoverProfile(
-                            enabledProfiles = enabled,
-                            currentProfileId = activeProfileId,
-                            disconnectedSinceMs = utcNow - offlineDurationMs,
-                            nowMs = utcNow
-                        )
-                        if (target != null && target.id != activeProfileId) {
-                            emitLog("Standby failover slot -> ${target.displayTitle()}")
-                            switchActiveProfile(target)
+                        if (enabled.size > 1) {
+                            val utcNow = System.currentTimeMillis()
+                            val target = FailoverScheduler.pickFailoverProfile(
+                                enabledProfiles = enabled,
+                                currentProfileId = activeProfileId,
+                                disconnectedSinceMs = utcNow - offlineDurationMs,
+                                nowMs = utcNow
+                            )
+                            if (target != null && target.id != activeProfileId) {
+                                emitLog("Standby failover slot -> ${target.displayTitle()}")
+                                switchActiveProfile(target, preserveRacePause = true)
+                            }
                         }
                     }
                     OfflineRaceDecision.NONE -> {}
@@ -1222,6 +1664,8 @@ class BridgeService : Service() {
                 val label = if (lastClientCount > 0) "P2P ${newIp ?: "—"}:${config.p2pPort} | clients: $lastClientCount"
                 else "P2P listening ${newIp ?: "IP not found"}:${config.p2pPort}"
                 updateNotification(label)
+            } else if (!pcOnline) {
+                synchronized(transportLock) { syncPassiveOfflineP2pLocked() }
             }
         }
         if ((activeMode == "vps" || activeMode == "cf") && relayClient?.hasActiveSocket() != true && relayClient?.shouldReconnect() == true) {
@@ -1310,6 +1754,7 @@ class BridgeService : Service() {
     }
 
     private fun startP2pServerLocked() {
+        stopPassiveOfflineP2pLocked(stopAsync = false)
         val created = createP2pServer(port = config.p2pPort, token = config.bearerToken)
         p2pServer = created
         scope.launch {
@@ -2207,56 +2652,63 @@ class BridgeService : Service() {
                     else -> null
                 } ?: return
                 if (target.id == activeProfileId && target.type == activeMode) {
-                    sendPeer("transport.switching", JSONObject().put("profile_id", target.id))
+                    val alreadyReady = if (target.type == "p2p") (p2pServer != null && wssConnected) else wssConnected
+                    sendPeer("transport.switching", buildTransportSwitchingPayload(target, ready = alreadyReady, mbb = true))
                     return
                 }
-                if (pendingSwitchTargetId == target.id && (managedSwitchRollbackJob?.isActive == true || probeP2pServer != null)) {
+                if (pendingSwitchTargetId == target.id && (managedSwitchRollbackJob?.isActive == true || probeP2pServer != null || stagingRelay != null)) {
                     if (target.type == "p2p") {
                         val probeSrv = probeP2pServer
                         val tsIp = BridgeConfig.detectTailscaleIp()
                         if (probeSrv != null && pendingSwitchP2pReady && tsIp != null) {
                             sendPeer("transport.p2p_probe_ready", JSONObject().apply {
                                 put("profile_id", target.id)
+                                put("target", target.type)
                                 put("addr", "$tsIp:${probeSrv.port}")
                                 put("p2p_port", probeSrv.port)
                                 put("round", 1)
+                                put("ready", true)
+                                put("mbb", true)
                             })
                         } else {
                             sendPeer("transport.switch_preparing", JSONObject().apply {
                                 put("profile_id", target.id)
+                                put("target", target.type)
                                 put("reason", "waking_tailscale")
                             })
                         }
                     } else {
-                        sendPeer("transport.switching", JSONObject().put("profile_id", target.id))
+                        val curStage = stagingRelay
+                        if (curStage != null && curStage.target.id == target.id && !curStage.ready) {
+                            sendPeer("transport.switch_preparing", JSONObject().apply {
+                                put("profile_id", target.id)
+                                put("target", target.type)
+                                put("reason", "staging_relay")
+                            })
+                        } else {
+                            sendPeer("transport.switching", buildTransportSwitchingPayload(target, ready = true, mbb = true))
+                        }
                     }
                     return
                 }
                 val previous = saved.firstOrNull { it.id == activeProfileId } ?: saved.firstOrNull { it.type == activeMode }
                 config.upsertProfile(target)
-                pendingSwitchTargetId = target.id
-                pendingSwitchP2pReady = false
                 managedSwitchRollbackJob?.cancel()
+                synchronized(transportLock) {
+                    stopStagingRelayLocked()
+                    stopProbeP2pLocked()
+                }
+                pendingSwitchTargetId = target.id
+                pendingSwitchRollbackProfile = null
+                pendingSwitchP2pReady = false
                 if (target.type == "p2p") {
                     managedSwitchRollbackJob = scope.launch {
                         handleManagedSwitchToP2p(target, previous)
                     }
                     return
                 }
-                sendPeer("transport.switching", JSONObject().put("profile_id", target.id))
                 managedSwitchRollbackJob = scope.launch {
-                    delay(400L)
-                    if (!isRunning || pendingSwitchTargetId != target.id) return@launch
-                    pendingSwitchRollbackProfile = previous
-                    switchActiveProfile(target)
-                    delay(FailoverScheduler.MANAGED_SWITCH_ROLLBACK_MS)
-                    val rb = pendingSwitchRollbackProfile
-                    if (rb != null && pendingSwitchTargetId == target.id) {
-                        emitLog("Switch to ${target.displayTitle()} unconfirmed — rolling back to ${rb.displayTitle()}")
-                        pendingSwitchRollbackProfile = null
-                        pendingSwitchTargetId = null
-                        switchActiveProfile(rb)
-                    }
+                    handleManagedSwitchToRelay(target, previous)
                 }
             }
             "transport.p2p_probe_retry_wake" -> {
@@ -2755,6 +3207,7 @@ class BridgeService : Service() {
         val created = synchronized(transportLock) {
             if (!isRunning) return null
             stopProbeP2pLocked()
+            stopPassiveOfflineP2pLocked(stopAsync = false)
             val srv = P2pWsServer(
                 port = bindPort,
                 expectedToken = bindToken,
@@ -2867,16 +3320,20 @@ class BridgeService : Service() {
             probeCleanupJob = null
             probeP2pServer = null
             probeTargetProfile = null
+            stopStagingRelayLocked()
+            stopPassiveOfflineP2pLocked()
             managedSwitchRollbackJob?.cancel()
             managedSwitchRollbackJob = null
             pendingSwitchRollbackProfile = null
             pendingSwitchTargetId = null
             pendingSwitchP2pReady = false
 
+            val enabledTarget = target.copy(enabled = true)
+            config.upsertProfile(enabledTarget)
+            config.applyProfile(enabledTarget)
             p2pServer = srv
-            config.applyProfile(target)
             activeMode = "p2p"
-            activeProfileId = target.id
+            activeProfileId = enabledTarget.id
             activeBearerToken = config.bearerToken
             wssConnected = true
             lastClientCount = 1
@@ -2960,10 +3417,410 @@ class BridgeService : Service() {
         emitLog("P2P probe ready on $tsIp:${probeSrv.port} — waiting for client verification")
         sendPeer("transport.p2p_probe_ready", JSONObject().apply {
             put("profile_id", target.id)
+            put("target", target.type)
             put("addr", "$tsIp:${probeSrv.port}")
             put("p2p_port", probeSrv.port)
             put("round", 1)
+            put("ready", true)
+            put("mbb", true)
         })
+    }
+
+    private suspend fun handleManagedSwitchToRelay(
+        target: TransportProfile,
+        previous: TransportProfile?
+    ) {
+        sendPeer("transport.switch_preparing", JSONObject().apply {
+            put("profile_id", target.id)
+            put("target", target.type)
+            put("reason", "staging_relay")
+        })
+        emitLog("MBB switch -> ${target.displayTitle()} (${target.type}): staging while keeping $activeMode online...")
+
+        val handle = StagingRelayHandle(target = target, previous = previous)
+        val started = synchronized(transportLock) {
+            if (!isRunning || pendingSwitchTargetId != target.id) return@synchronized false
+            stopStagingRelayLocked()
+            stopPassiveOfflineP2pLocked()
+            stagingRelay = handle
+            when (target.type) {
+                "cf", "vps" -> {
+                    val mode = target.type
+                    val label = if (mode == "vps") "VPS" else "Cloudflare"
+                    var c: CfE2eWsClient? = null
+                    val created = CfE2eWsClient(
+                        config = config,
+                        mode = mode,
+                        profile = target,
+                        onControl = { type, p ->
+                            val cur = c ?: return@CfE2eWsClient
+                            val routeActive = synchronized(transportLock) {
+                                when {
+                                    relayClient === cur -> true
+                                    stagingRelay === handle && !handle.cancelled.get() -> false
+                                    else -> return@CfE2eWsClient
+                                }
+                            }
+                            if (routeActive) {
+                                handleActiveRelayControl(mode, label, type, p)
+                                return@CfE2eWsClient
+                            }
+                            when (type) {
+                                "relay.welcome" -> {
+                                    val ct = p.optString("client_token").trim()
+                                    if (ct.isNotBlank()) handle.relayClientToken = ct
+                                    p.optJSONArray("ice_servers")?.let { handle.lastIceServers = it }
+                                    recordServerChannelHealth(mode, true)
+                                    handle.ready = true
+                                    handle.readyDeferred.complete(true to "relay.welcome")
+                                    if (handle.switchingSent.get() && p.optBoolean("pc_online", false)) {
+                                        handle.clientPresenceSeen = true
+                                        handle.clientArrivedDeferred.complete("relay.welcome")
+                                    }
+                                }
+                                "relay.presence" -> {
+                                    if (p.optBoolean("online", false) && handle.switchingSent.get()) {
+                                        handle.clientPresenceSeen = true
+                                        handle.clientArrivedDeferred.complete("relay.presence")
+                                    }
+                                }
+                                "relay.ice" -> p.optJSONArray("ice_servers")?.let { handle.lastIceServers = it }
+                            }
+                        },
+                        onMessage = { type, payload ->
+                            val cur = c ?: return@CfE2eWsClient
+                            val routeActive = synchronized(transportLock) {
+                                when {
+                                    relayClient === cur -> true
+                                    stagingRelay === handle && !handle.cancelled.get() -> {
+                                        if (handle.bufferedMessages.size < 32) {
+                                            handle.bufferedMessages.add(type to payload)
+                                        }
+                                        false
+                                    }
+                                    else -> return@CfE2eWsClient
+                                }
+                            }
+                            if (routeActive) {
+                                handleActiveRelayMessage(type, payload)
+                            } else {
+                                handle.clientVerifiedE2e = true
+                                handle.ready = true
+                                handle.readyDeferred.complete(true to "client_msg")
+                                handle.clientArrivedDeferred.complete(type)
+                            }
+                        },
+                        onStateChange = { connected, detail ->
+                            val cur = c ?: return@CfE2eWsClient
+                            recordServerChannelHealth(mode, connected)
+                            val routeActive = synchronized(transportLock) {
+                                when {
+                                    relayClient === cur -> true
+                                    stagingRelay === handle && !handle.cancelled.get() -> false
+                                    else -> return@CfE2eWsClient
+                                }
+                            }
+                            if (routeActive) {
+                                handleActiveRelayState(mode, label, cur, connected, detail)
+                                return@CfE2eWsClient
+                            }
+                            if (connected) {
+                                emitLog("[MBB] $detail")
+                                scope.launch {
+                                    delay(STAGING_WS_WELCOME_GRACE_MS)
+                                    if (stagingRelay === handle && !handle.cancelled.get() && cur.isConnected && !handle.ready) {
+                                        handle.ready = true
+                                        handle.readyDeferred.complete(true to "wss_open")
+                                    }
+                                }
+                            } else if (!handle.ready) {
+                                handle.readyDeferred.complete(false to detail)
+                            } else {
+                                emitLog("[MBB] Staging $label closed during handoff: $detail")
+                            }
+                        },
+                        onLog = { msg ->
+                            val cur = c
+                            if (cur != null && (relayClient === cur || stagingRelay === handle)) emitLog(msg)
+                        }
+                    )
+                    c = created
+                    handle.relayClient = created
+                    created.connect()
+                    true
+                }
+                "mqtt" -> {
+                    val mqttFailures = AtomicInteger(0)
+                    var c: MqttE2eClient? = null
+                    val created = MqttE2eClient(
+                        role = "server",
+                        secret = target.e2eKey.ifBlank { config.bearerToken },
+                        customBrokerUrl = target.mqttBrokerUrl,
+                        initialBrokerIdx = config.lastWorkingMqttBrokerIdx,
+                        onBrokerConfirmed = { idx -> config.lastWorkingMqttBrokerIdx = idx },
+                        onMessage = { type, payload ->
+                            val cur = c ?: return@MqttE2eClient
+                            val routeActive = synchronized(transportLock) {
+                                when {
+                                    mqttClient === cur -> true
+                                    stagingRelay === handle && !handle.cancelled.get() -> {
+                                        if (handle.bufferedMessages.size < 32) {
+                                            handle.bufferedMessages.add(type to payload)
+                                        }
+                                        false
+                                    }
+                                    else -> return@MqttE2eClient
+                                }
+                            }
+                            if (routeActive) {
+                                handleActiveMqttMessage(type, payload)
+                            } else {
+                                handle.clientVerifiedE2e = true
+                                handle.ready = true
+                                handle.readyDeferred.complete(true to "client_msg")
+                                handle.clientArrivedDeferred.complete(type)
+                            }
+                        },
+                        onStateChange = { connected, detail ->
+                            val cur = c ?: return@MqttE2eClient
+                            val routeActive = synchronized(transportLock) {
+                                when {
+                                    mqttClient === cur -> true
+                                    stagingRelay === handle && !handle.cancelled.get() -> false
+                                    else -> return@MqttE2eClient
+                                }
+                            }
+                            if (routeActive) {
+                                handleActiveMqttState(connected, detail)
+                                return@MqttE2eClient
+                            }
+                            if (connected) {
+                                emitLog("[MBB] $detail")
+                                handle.ready = true
+                                handle.readyDeferred.complete(true to "mqtt_ready")
+                            } else if (!handle.ready) {
+                                if (target.mqttBrokerUrl.isBlank() && mqttFailures.incrementAndGet() == 1 && cur.stepFallbackBroker()) {
+                                    emitLog("[MBB] MQTT broker failed ($detail) — trying fallback broker")
+                                } else {
+                                    handle.readyDeferred.complete(false to detail)
+                                }
+                            } else {
+                                emitLog("[MBB] Staging MQTT closed during handoff: $detail")
+                            }
+                        },
+                        onLog = { msg ->
+                            val cur = c
+                            if (cur != null && (mqttClient === cur || stagingRelay === handle)) emitLog(msg)
+                        }
+                    )
+                    c = created
+                    handle.mqttClient = created
+                    created.connect()
+                    true
+                }
+                else -> {
+                    stagingRelay = null
+                    false
+                }
+            }
+        }
+        if (!started) {
+            synchronized(transportLock) {
+                if (stagingRelay === handle) stopStagingRelayLocked()
+            }
+            if (pendingSwitchTargetId == target.id) {
+                pendingSwitchTargetId = null
+                pendingSwitchRollbackProfile = null
+                sendPeer("transport.switch_failed", buildTransportSwitchFailedPayload(target, "unsupported_target"))
+            }
+            return
+        }
+
+        val (stageOk, stageDetail) = withTimeoutOrNull(STAGING_READY_TIMEOUT_MS) {
+            handle.readyDeferred.await()
+        } ?: (false to "timeout")
+
+        val outcome = decideMbbStageOutcome(
+            isRunning = isRunning,
+            cancelled = handle.cancelled.get() || pendingSwitchTargetId != target.id,
+            stagingReady = stageOk,
+            clientArrivedEarly = handle.clientArrivedDeferred.isCompleted
+        )
+        when (outcome) {
+            MbbStageOutcome.ABORT_SUPERSEDED -> {
+                synchronized(transportLock) {
+                    if (stagingRelay === handle) stopStagingRelayLocked()
+                }
+                return
+            }
+            MbbStageOutcome.FAIL_KEEP_OLD -> {
+                synchronized(transportLock) {
+                    if (stagingRelay === handle) stopStagingRelayLocked()
+                }
+                if (pendingSwitchTargetId == target.id) {
+                    pendingSwitchTargetId = null
+                    pendingSwitchRollbackProfile = null
+                }
+                emitLog("MBB switch -> ${target.displayTitle()} failed ($stageDetail) — staying on $activeMode")
+                sendPeer("transport.switch_failed", buildTransportSwitchFailedPayload(target, stageDetail))
+                return
+            }
+            MbbStageOutcome.PROMOTE_NOW, MbbStageOutcome.WAIT_GRACE_AND_PROMOTE -> {
+                handle.switchingSent.set(true)
+                val ackSent = sendPeer("transport.switching", buildTransportSwitchingPayload(target, ready = true, mbb = true))
+                if (!ackSent && !handle.clientArrivedDeferred.isCompleted) {
+                    synchronized(transportLock) {
+                        if (stagingRelay === handle) stopStagingRelayLocked()
+                    }
+                    if (pendingSwitchTargetId == target.id) {
+                        pendingSwitchTargetId = null
+                        pendingSwitchRollbackProfile = null
+                    }
+                    emitLog("MBB switch -> ${target.displayTitle()} aborted: old transport lost before ACK")
+                    synchronized(transportLock) { syncPassiveOfflineP2pLocked() }
+                    return
+                }
+                emitLog("MBB staging ${target.displayTitle()} ready ($stageDetail) — sent transport.switching over $activeMode")
+                if (target.type == "mqtt") {
+                    scope.launch {
+                        delay(1_000L)
+                        if (stagingRelay === handle && !handle.cancelled.get() && !handle.clientArrivedDeferred.isCompleted) {
+                            handle.mqttClient?.send("phone.telemetry", buildTelemetry())
+                        }
+                    }
+                }
+                if (outcome == MbbStageOutcome.PROMOTE_NOW) {
+                    // Brief flush window so transport.switching leaves the old socket cleanly.
+                    delay(150L)
+                } else {
+                    withTimeoutOrNull(STAGING_HANDOFF_GRACE_MS) {
+                        handle.clientArrivedDeferred.await()
+                    }
+                }
+                if (!isRunning || handle.cancelled.get() || pendingSwitchTargetId != target.id) {
+                    synchronized(transportLock) {
+                        if (stagingRelay === handle) stopStagingRelayLocked()
+                    }
+                    return
+                }
+                val promoted = promoteStagingRelay(handle)
+                if (!promoted) return
+                if (handle.clientVerifiedE2e) return
+                delay(FailoverScheduler.MANAGED_SWITCH_ROLLBACK_MS)
+                val rb = pendingSwitchRollbackProfile
+                if (rb != null && pendingSwitchTargetId == target.id) {
+                    emitLog("Switch to ${target.displayTitle()} unconfirmed — rolling back to ${rb.displayTitle()}")
+                    pendingSwitchRollbackProfile = null
+                    pendingSwitchTargetId = null
+                    switchActiveProfile(rb)
+                }
+            }
+        }
+    }
+
+    private fun promoteStagingRelay(handle: StagingRelayHandle): Boolean {
+        val target = handle.target
+        var oldRelay: CfE2eWsClient? = null
+        var oldMqtt: MqttE2eClient? = null
+        var oldP2p: P2pWsServer? = null
+        var oldUpdate: BridgeUpdateServer? = null
+        var oldStun: P2pStunServer? = null
+        var drained: List<Pair<String, JSONObject>> = emptyList()
+        var promotedConnected = false
+        val confirmedByE2e = handle.clientVerifiedE2e
+        val hasClientPresence = confirmedByE2e || handle.clientPresenceSeen
+        synchronized(transportLock) {
+            if (!isRunning || stagingRelay !== handle || handle.cancelled.get()) return false
+            stagingRelay = null
+            oldRelay = relayClient?.takeIf { it !== handle.relayClient }
+            oldMqtt = mqttClient?.takeIf { it !== handle.mqttClient }
+            oldP2p = p2pServer
+            oldUpdate = updateServer
+            oldStun = stunServer
+            stopOfflineRaceLocked(resetCollapsed = true)
+            stopProbeP2pLocked()
+            stopPassiveOfflineP2pLocked()
+            mqttReconnectJob?.cancel(); mqttReconnectJob = null
+            p2pRetryJob?.cancel(); p2pRetryJob = null
+
+            relayClient = handle.relayClient
+            mqttClient = handle.mqttClient
+            p2pServer = null
+            updateServer = null
+            stunServer = null
+            lastClientCount = 0
+            dynamicIceServers = emptyList()
+
+            val winClientTok = handle.relayClientToken
+            val enabledTarget = target.copy(
+                enabled = true,
+                relayClientToken = winClientTok.ifBlank { target.relayClientToken }
+            )
+            config.upsertProfile(enabledTarget)
+            config.applyProfile(enabledTarget)
+            activeMode = enabledTarget.type
+            activeProfileId = enabledTarget.id
+            activeBearerToken = config.bearerToken
+            activeRelayClientToken = winClientTok
+            when (enabledTarget.type) {
+                "cf" -> {
+                    activeCfWorkerUrl = config.cfWorkerUrl
+                    activeCfPhoneToken = config.cfPhoneToken
+                }
+                "vps" -> {
+                    activeVpsUrl = config.serverBaseUrl
+                    activeVpsPhoneToken = config.vpsPhoneToken
+                }
+                "mqtt" -> activeMqttBrokerUrl = config.mqttBrokerUrl
+            }
+            handle.lastIceServers?.let { parseIceServers(it) }
+            promotedConnected = handle.relayClient?.isConnected == true || handle.mqttClient?.isConnected == true
+            wssConnected = promotedConnected
+            lastRelayClientSeenMs = monoMs()
+            lastMqttClientSeenMs = monoMs()
+            drained = handle.bufferedMessages.toList()
+            handle.bufferedMessages.clear()
+            if (confirmedByE2e) {
+                pendingSwitchRollbackProfile = null
+                pendingSwitchTargetId = null
+                pendingSwitchP2pReady = false
+            } else {
+                pendingSwitchRollbackProfile = handle.previous
+            }
+            onClientPresenceChanged(hasClientPresence)
+            val uiLabel = getString(
+                when (enabledTarget.type) {
+                    "mqtt" -> R.string.mode_mqtt
+                    "vps" -> R.string.mode_vps
+                    else -> R.string.mode_cf
+                }
+            )
+            updateNotification(
+                getString(
+                    if (promotedConnected) R.string.notif_relay_online else R.string.notif_relay_reconnecting,
+                    uiLabel
+                )
+            )
+        }
+        emitLog("Transport -> ${target.displayTitle()} (${target.type}, MBB ${if (confirmedByE2e) "verified" else "promoted"})")
+        if (!promotedConnected) {
+            scheduleMqttReconnect()
+        } else if (drained.isEmpty() && (target.type == "mqtt" || hasClientPresence)) {
+            sendPeer("phone.telemetry", buildTelemetry())
+        }
+        for ((msgType, msgPayload) in drained) {
+            if (target.type == "mqtt") handleActiveMqttMessage(msgType, msgPayload)
+            else handleActiveRelayMessage(msgType, msgPayload)
+        }
+        scope.launch {
+            delay(200L)
+            runCatching { oldRelay?.disconnect() }
+            runCatching { oldMqtt?.disconnect() }
+            runCatching { oldP2p?.stop(400) }
+            runCatching { oldUpdate?.stop() }
+            runCatching { oldStun?.stop() }
+        }
+        return true
     }
 
     private suspend fun handleP2pProbeWakeRetry(target: TransportProfile) {
@@ -3010,9 +3867,12 @@ class BridgeService : Service() {
         emitLog("P2P probe round 2 ready on $tsIp:${probeSrv.port}")
         sendPeer("transport.p2p_probe_ready", JSONObject().apply {
             put("profile_id", target.id)
+            put("target", target.type)
             put("addr", "$tsIp:${probeSrv.port}")
             put("p2p_port", probeSrv.port)
             put("round", 2)
+            put("ready", true)
+            put("mbb", true)
         })
     }
 

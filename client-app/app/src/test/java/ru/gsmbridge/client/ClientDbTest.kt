@@ -799,4 +799,89 @@ class ClientDbTest {
         assertEquals(12, cid1.length)
         assertEquals(cid1, cid2)
     }
+
+    @Test
+    fun clientPrefs_ringingFlagsCfAccountIdAndMonthlyTurnUsageRollover() {
+        ctx.getSharedPreferences("gsm_client_prefs", Context.MODE_PRIVATE).edit().clear().commit()
+        val prefs = ClientPrefs(ctx)
+        assertTrue(prefs.callSoundEnabled)
+        assertTrue(prefs.callVibrateEnabled)
+        assertEquals("", prefs.cfAccountId)
+
+        prefs.callSoundEnabled = false
+        prefs.callVibrateEnabled = false
+        prefs.cfAccountId = " acct-123 "
+        assertFalse(prefs.callSoundEnabled)
+        assertFalse(prefs.callVibrateEnabled)
+        assertEquals("acct-123", prefs.cfAccountId)
+
+        val tz = java.util.TimeZone.getDefault()
+        fun localMs(y: Int, m1: Int, d: Int): Long = java.util.Calendar.getInstance(tz).apply {
+            clear()
+            set(y, m1 - 1, d, 12, 0, 0)
+        }.timeInMillis
+
+        val march10 = localMs(2026, 3, 10)
+        val march14 = localMs(2026, 3, 14)
+        val march15 = localMs(2026, 3, 15)
+
+        assertEquals(0L, prefs.getTurnCycleBytes("turn1", resetDayOfMonth = 15, nowMs = march10))
+        assertEquals(1_000L, prefs.addTurnCycleBytes("turn1", 15, 1_000L, nowMs = march10))
+        assertEquals(2_500L, prefs.addTurnCycleBytes("turn1", 15, 1_500L, nowMs = march14))
+        assertEquals(2_500L, prefs.getTurnCycleBytes("turn1", 15, nowMs = march14))
+
+        // Cycle rolls over automatically on March 15
+        assertEquals(0L, prefs.getTurnCycleBytes("turn1", 15, nowMs = march15))
+        assertEquals(500L, prefs.addTurnCycleBytes("turn1", 15, 500L, nowMs = march15))
+        prefs.resetTurnCycleBytes("turn1", 15, nowMs = march15)
+        assertEquals(0L, prefs.getTurnCycleBytes("turn1", 15, nowMs = march15))
+    }
+
+    @Test
+    fun clientDb_batchDeleteAndMarkReadHelpersAreTransactionalAndTombstone() {
+        db = ClientDb(ctx)
+        val t0 = 1_766_000_000_000L
+        db.upsertSms(JSONObject().put("external_id", "android:1").put("direction", "incoming").put("sim_slot", 0).put("address", "900").put("body", "a").put("ts", t0), isRead = 0)
+        db.upsertSms(JSONObject().put("external_id", "android:2").put("direction", "incoming").put("sim_slot", 0).put("address", "+79991112233").put("body", "b").put("ts", t0 + 1_000L), isRead = 0)
+        db.upsertSms(JSONObject().put("external_id", "android:3").put("direction", "incoming").put("sim_slot", 0).put("address", "MTS").put("body", "c").put("ts", t0 + 2_000L), isRead = 0)
+
+        val readRes = db.markSmsThreadsReadBatch(listOf(0 to "900", 0 to "+79991112233"))
+        assertEquals(2, readRes.size)
+        assertEquals(1, db.countUnreadSms(0))
+
+        db.deleteSmsThreadsBatch(listOf(0 to "900", 0 to "MTS"))
+        assertEquals(1, db.listSmsThreads(0).size)
+        // Tombstoned android:1 must not resurrect
+        assertFalse(db.upsertSms(JSONObject().put("external_id", "android:1").put("direction", "incoming").put("sim_slot", 0).put("address", "900").put("body", "a").put("ts", t0), isRead = 1))
+
+        db.upsertCall(JSONObject().put("call_id", "android:c1").put("direction", "incoming").put("sim_slot", 0).put("remote_number", "+79990001111").put("status", "ended").put("started_at", t0))
+        db.upsertCall(JSONObject().put("call_id", "android:c2").put("direction", "outgoing").put("sim_slot", 0).put("remote_number", "+79990002222").put("status", "ended").put("started_at", t0 + 1_000L))
+        db.deleteCallsBatch(listOf("android:c1", "android:c2"))
+        assertTrue(db.listCallsFiltered().isEmpty())
+
+        db.replaceContacts(
+            JSONArray()
+                .put(JSONObject().put("contact_id", "10").put("phone_norm", "+79990000010").put("phone_display", "+79990000010").put("display_name", "Alice"))
+                .put(JSONObject().put("contact_id", "11").put("phone_norm", "+79990000011").put("phone_display", "+79990000011").put("display_name", "Bob"))
+        )
+        db.deleteContactsBatch(listOf("10", "11"))
+        assertTrue(db.searchContacts("").isEmpty())
+        assertEquals(null, db.lookupContactName("+79990000010"))
+    }
+
+    @Test
+    fun transportProfiles_areImmediatelyVisibleAcrossClientPrefsInstances() {
+        ctx.getSharedPreferences("gsm_client_prefs", Context.MODE_PRIVATE).edit().clear().commit()
+        val uiPrefs = ClientPrefs(ctx)
+        val svcPrefs = ClientPrefs(ctx)
+        val p2p = ru.gsmbridge.shared.TransportProfile(id = "p2p", type = "p2p", enabled = true, priority = 0, addr = "100.81.85.11:8765", e2eKey = "k1")
+        val cf = ru.gsmbridge.shared.TransportProfile(id = "cf", type = "cf", enabled = true, priority = 1, addr = "https://w.workers.dev", relayClientToken = "c1", e2eKey = "k1")
+        val mqtt = ru.gsmbridge.shared.TransportProfile(id = "mqtt", type = "mqtt", enabled = false, priority = 2, e2eKey = "k1")
+        uiPrefs.saveTransportProfiles(listOf(p2p, cf, mqtt))
+        assertEquals(listOf(true, true, false), uiPrefs.getTransportProfiles().map { it.enabled })
+
+        // Service disables p2p and enables mqtt; UI instance must see updated state immediately without stale cache.
+        svcPrefs.saveTransportProfiles(listOf(p2p.copy(enabled = false), cf, mqtt.copy(enabled = true)))
+        assertEquals(listOf(false, true, true), uiPrefs.getTransportProfiles().map { it.enabled })
+    }
 }

@@ -3,7 +3,11 @@ package ru.gsmbridge.shared
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URI
+import java.util.Calendar
 import java.util.Locale
+import java.util.TimeZone
+
+enum class TurnRole { ACTIVE, STANDBY, BACKUP, DISABLED }
 
 /**
  * Reusable TURN server profile shared across Cloudflare and Tone Relay channels.
@@ -15,7 +19,9 @@ data class TurnProfile(
     val url: String = "",
     val user: String = "",
     val pass: String = "",
-    val isBuiltInCf: Boolean = false
+    val isBuiltInCf: Boolean = false,
+    val monthlyLimitGb: Double = 0.0,
+    val resetDayOfMonth: Int = 0
 ) {
     fun displayTitle(builtInTitle: String = BUILT_IN_CF_DEFAULT_NAME): String = when {
         isBuiltInCf -> name.ifBlank { builtInTitle }
@@ -33,6 +39,8 @@ data class TurnProfile(
         if (user.isNotBlank()) put("user", user)
         if (pass.isNotBlank()) put("pass", pass)
         if (isBuiltInCf) put("built_in_cf", true)
+        if (!isBuiltInCf && monthlyLimitGb > 0.0 && monthlyLimitGb.isFinite()) put("monthly_limit_gb", monthlyLimitGb)
+        if (!isBuiltInCf && resetDayOfMonth in 1..31) put("reset_day_of_month", resetDayOfMonth)
     }
 
     companion object {
@@ -66,13 +74,17 @@ data class TurnProfile(
             val builtIn = o.optBoolean("built_in_cf", false) || id == BUILT_IN_CF_ID
             val url = if (builtIn) "" else o.optString("url").trim()
             if (!builtIn && SharedHelpers.sanitizeTurnUrl(url) == null) return null
+            val rawLimit = if (builtIn) 0.0 else o.optDouble("monthly_limit_gb", 0.0)
+            val safeLimit = if (rawLimit.isFinite() && rawLimit > 0.0) rawLimit.coerceIn(0.0, 100_000.0) else 0.0
             return TurnProfile(
                 id = if (builtIn) BUILT_IN_CF_ID else id,
                 name = o.optString("name").trim(),
                 url = url,
                 user = if (builtIn) "" else o.optString("user").trim(),
                 pass = if (builtIn) "" else o.optString("pass").trim(),
-                isBuiltInCf = builtIn
+                isBuiltInCf = builtIn,
+                monthlyLimitGb = safeLimit,
+                resetDayOfMonth = if (builtIn) 0 else o.optInt("reset_day_of_month", 0).coerceIn(0, 31)
             )
         }
 
@@ -172,6 +184,144 @@ data class TurnProfile(
             val next = currentDisabled.toMutableSet()
             if (enabled) next.remove(profileId) else next.add(profileId)
             return next
+        }
+
+        /** Computes the display role (ACTIVE / STANDBY / BACKUP / DISABLED) matching [selectEnabledBatch]. */
+        fun roleForResolved(
+            resolved: List<ResolvedTurnProfile>,
+            profileId: String,
+            batchSize: Int = 2
+        ): TurnRole {
+            val enabledIds = resolved.filter { it.enabled }.map { it.profile.id }
+            val rank = enabledIds.indexOf(profileId)
+            if (rank < 0) return TurnRole.DISABLED
+            val safeBatch = batchSize.coerceAtLeast(1)
+            return when {
+                rank == 0 -> TurnRole.ACTIVE
+                rank < safeBatch -> TurnRole.STANDBY
+                else -> TurnRole.BACKUP
+            }
+        }
+
+        fun todayDayOfMonth(nowMs: Long = System.currentTimeMillis(), timeZone: TimeZone = TimeZone.getDefault()): Int =
+            Calendar.getInstance(timeZone).apply { timeInMillis = nowMs }.get(Calendar.DAY_OF_MONTH)
+
+        fun effectiveResetDay(resetDayOfMonth: Int, fallbackDay: Int = 1): Int =
+            if (resetDayOfMonth in 1..31) resetDayOfMonth else fallbackDay.coerceIn(1, 31)
+
+        /** Parses decimal GB limit accepting both "." and "," (e.g. "0,5" or "0.5"). Blank returns 0.0; invalid returns null. */
+        fun parseLimitGb(raw: String?): Double? {
+            val clean = raw?.trim().orEmpty()
+            if (clean.isEmpty()) return 0.0
+            val parsed = clean.replace(',', '.').toDoubleOrNull() ?: return null
+            if (!parsed.isFinite() || parsed < 0.0 || parsed > 100_000.0) return null
+            return parsed
+        }
+
+        fun formatLimitGb(gb: Double): String {
+            if (!gb.isFinite() || gb <= 0.0) return ""
+            val rounded = kotlin.math.round(gb * 1000.0) / 1000.0
+            val raw = String.format(Locale.US, "%.3f", rounded)
+            return raw.trimEnd('0').trimEnd('.')
+        }
+
+        /**
+         * Returns the active monthly billing-cycle key (`YYYY-MM-DD`) anchored to [resetDayOfMonth].
+         * Short months clamp the day (e.g. day 31 resets on Feb 28/29, Apr 30), guaranteeing an exact
+         * monthly rollover without drift.
+         */
+        fun currentCycleKey(
+            nowMs: Long,
+            resetDayOfMonth: Int,
+            timeZone: TimeZone = TimeZone.getDefault()
+        ): String {
+            val day = effectiveResetDay(resetDayOfMonth)
+            val cal = Calendar.getInstance(timeZone).apply { timeInMillis = nowMs }
+            val maxThisMonth = cal.getActualMaximum(Calendar.DAY_OF_MONTH)
+            val clampedThisMonth = day.coerceAtMost(maxThisMonth)
+            val today = cal.get(Calendar.DAY_OF_MONTH)
+            val startCal = Calendar.getInstance(timeZone).apply {
+                clear()
+                set(Calendar.YEAR, cal.get(Calendar.YEAR))
+                set(Calendar.MONTH, cal.get(Calendar.MONTH))
+                if (today >= clampedThisMonth) {
+                    set(Calendar.DAY_OF_MONTH, clampedThisMonth)
+                } else {
+                    set(Calendar.DAY_OF_MONTH, 1)
+                    add(Calendar.MONTH, -1)
+                    val prevMax = getActualMaximum(Calendar.DAY_OF_MONTH)
+                    set(Calendar.DAY_OF_MONTH, day.coerceAtMost(prevMax))
+                }
+            }
+            return String.format(
+                Locale.US,
+                "%04d-%02d-%02d",
+                startCal.get(Calendar.YEAR),
+                startCal.get(Calendar.MONTH) + 1,
+                startCal.get(Calendar.DAY_OF_MONTH)
+            )
+        }
+
+        /** Returns local midnight epoch millis of the next monthly reset date for [resetDayOfMonth]. */
+        fun nextResetDateMs(
+            nowMs: Long,
+            resetDayOfMonth: Int,
+            timeZone: TimeZone = TimeZone.getDefault()
+        ): Long {
+            val day = effectiveResetDay(resetDayOfMonth)
+            val cal = Calendar.getInstance(timeZone).apply { timeInMillis = nowMs }
+            val maxThisMonth = cal.getActualMaximum(Calendar.DAY_OF_MONTH)
+            val clampedThisMonth = day.coerceAtMost(maxThisMonth)
+            val today = cal.get(Calendar.DAY_OF_MONTH)
+            val nextCal = Calendar.getInstance(timeZone).apply {
+                clear()
+                set(Calendar.YEAR, cal.get(Calendar.YEAR))
+                set(Calendar.MONTH, cal.get(Calendar.MONTH))
+                if (today < clampedThisMonth) {
+                    set(Calendar.DAY_OF_MONTH, clampedThisMonth)
+                } else {
+                    set(Calendar.DAY_OF_MONTH, 1)
+                    add(Calendar.MONTH, 1)
+                    val nextMax = getActualMaximum(Calendar.DAY_OF_MONTH)
+                    set(Calendar.DAY_OF_MONTH, day.coerceAtMost(nextMax))
+                }
+            }
+            return nextCal.timeInMillis
+        }
+
+        /**
+         * Matches a WebRTC `local-candidate` relay [relayUrl] (e.g. `turns:turn.cloudflare.com:443?transport=tcp`)
+         * back to the corresponding [TurnProfile] in [candidates] so calls can show the server name and meter bytes.
+         */
+        fun matchRelayUrl(relayUrl: String?, candidates: List<TurnProfile>): TurnProfile? {
+            val clean = relayUrl?.trim().orEmpty()
+            if (clean.isEmpty()) return null
+            val host = extractHost(clean) ?: return null
+            if (host.endsWith("cloudflare.com", ignoreCase = true)) {
+                candidates.firstOrNull { it.isBuiltInCf }?.let { return it }
+            }
+            val port = extractPort(clean)
+            if (port != null) {
+                candidates.firstOrNull { !it.isBuiltInCf && extractHost(it.url).equals(host, ignoreCase = true) && extractPort(it.url) == port }
+                    ?.let { return it }
+            }
+            return candidates.firstOrNull { !it.isBuiltInCf && extractHost(it.url).equals(host, ignoreCase = true) }
+        }
+
+        internal fun extractHost(rawUrl: String): String? {
+            val clean = rawUrl.trim()
+            if (clean.isEmpty()) return null
+            val normalized = clean.replaceFirst(Regex("^(turns?|stuns?):", RegexOption.IGNORE_CASE), "https://")
+            val uri = runCatching { URI(normalized) }.getOrNull()
+            return uri?.host?.trim()?.takeIf { it.isNotEmpty() }
+        }
+
+        internal fun extractPort(rawUrl: String): Int? {
+            val clean = rawUrl.trim()
+            if (clean.isEmpty()) return null
+            val normalized = clean.replaceFirst(Regex("^(turns?|stuns?):", RegexOption.IGNORE_CASE), "https://")
+            val uri = runCatching { URI(normalized) }.getOrNull()
+            return uri?.port?.takeIf { it in 1..65535 }
         }
 
         /** Migrates a legacy single-TURN triple into the shared library without creating duplicates. */

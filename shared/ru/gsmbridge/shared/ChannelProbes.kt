@@ -14,7 +14,8 @@ data class ChannelProbeResult(
     val detail: String,
     val checkedAtMonoMs: Long = SharedHelpers.monoMs(),
     val authOk: Boolean? = null,
-    val phoneOnline: Boolean? = null
+    val phoneOnline: Boolean? = null,
+    val serverListening: Boolean? = null
 )
 
 /**
@@ -126,10 +127,24 @@ object ChannelProbes {
                                     phoneOnline == false -> "status_waiting"
                                     else -> "status_ok"
                                 }
-                                ChannelProbeResult(ok, rtt, detail, authOk = authOk, phoneOnline = phoneOnline)
+                                ChannelProbeResult(
+                                    ok = ok,
+                                    rttMs = rtt,
+                                    detail = detail,
+                                    authOk = authOk,
+                                    phoneOnline = phoneOnline,
+                                    serverListening = phoneOnline
+                                )
                             }
                             resp.code == 401 || resp.code == 403 -> {
-                                return ChannelProbeResult(false, rtt, "auth_${resp.code}", authOk = false, phoneOnline = null)
+                                return ChannelProbeResult(
+                                    ok = false,
+                                    rttMs = rtt,
+                                    detail = "auth_${resp.code}",
+                                    authOk = false,
+                                    phoneOnline = null,
+                                    serverListening = false
+                                )
                             }
                             resp.code == 404 || resp.code == 405 || resp.code == 426 -> {
                                 fallbackToHealthz = true
@@ -170,7 +185,7 @@ object ChannelProbes {
         return try {
             sock.connect(InetSocketAddress(host, port), timeoutMs)
             val rtt = (SharedHelpers.monoMs() - start).coerceAtLeast(1L)
-            ChannelProbeResult(true, rtt, "open")
+            ChannelProbeResult(true, rtt, "open", serverListening = true)
         } catch (ce: ConnectException) {
             val rtt = (SharedHelpers.monoMs() - start).coerceAtLeast(1L)
             classifyTailscaleConnectException(ce.message, rtt)
@@ -185,9 +200,9 @@ object ChannelProbes {
         val msg = message.orEmpty().lowercase()
         val refusedByPeer = msg.contains("refused") || msg.contains("econnrefused")
         return if (refusedByPeer) {
-            ChannelProbeResult(true, rttMs.coerceAtLeast(1L), "peer_rst")
+            ChannelProbeResult(true, rttMs.coerceAtLeast(1L), "peer_rst", serverListening = false)
         } else {
-            ChannelProbeResult(false, -1L, message?.take(48) ?: "connect_error")
+            ChannelProbeResult(false, -1L, message?.take(48) ?: "connect_error", serverListening = false)
         }
     }
 }

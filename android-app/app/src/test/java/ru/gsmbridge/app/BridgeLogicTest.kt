@@ -373,70 +373,211 @@ class BridgeLogicTest {
     }
 
     @Test
-    fun offlineRaceDecision_lifecycleTriggersCollapsesAndFallsBackCleanly() {
-        // Online or single-channel: never start race
+    fun offlineRaceDecision_dutyCycleRearmsAfterIdlePause() {
+        // Online or no standby channels: never start race
         assertEquals(
             BridgeService.OfflineRaceDecision.NONE,
             BridgeService.decideOfflineRaceAction(
-                pcOnline = true, enabledCount = 3, offlineDurationMs = 20_000L,
-                raceActive = false, raceDurationMs = 0L, raceCollapsed = false, forceImmediate = false
+                pcOnline = true, standbyCount = 2, offlineDurationMs = 20_000L,
+                raceActive = false, raceDurationMs = 0L, raceInIdlePause = false, racePausedDurationMs = 0L, forceImmediate = false
             )
         )
         assertEquals(
             BridgeService.OfflineRaceDecision.NONE,
             BridgeService.decideOfflineRaceAction(
-                pcOnline = false, enabledCount = 1, offlineDurationMs = 20_000L,
-                raceActive = false, raceDurationMs = 0L, raceCollapsed = false, forceImmediate = true
+                pcOnline = false, standbyCount = 0, offlineDurationMs = 20_000L,
+                raceActive = false, raceDurationMs = 0L, raceInIdlePause = false, racePausedDurationMs = 0L, forceImmediate = true
             )
         )
         // Below 6s grace without forceImmediate: wait
         assertEquals(
             BridgeService.OfflineRaceDecision.NONE,
             BridgeService.decideOfflineRaceAction(
-                pcOnline = false, enabledCount = 3, offlineDurationMs = 5_000L,
-                raceActive = false, raceDurationMs = 0L, raceCollapsed = false, forceImmediate = false
+                pcOnline = false, standbyCount = 2, offlineDurationMs = 5_000L,
+                raceActive = false, raceDurationMs = 0L, raceInIdlePause = false, racePausedDurationMs = 0L, forceImmediate = false
             )
         )
-        // Server Tailscale dropped (forceImmediate=true): start race at 0s
+        // Server Tailscale dropped (forceImmediate=true): start race at 0s even with 1 standby channel
         assertEquals(
             BridgeService.OfflineRaceDecision.START_RACE,
             BridgeService.decideOfflineRaceAction(
-                pcOnline = false, enabledCount = 3, offlineDurationMs = 0L,
-                raceActive = false, raceDurationMs = 0L, raceCollapsed = false, forceImmediate = true
+                pcOnline = false, standbyCount = 1, offlineDurationMs = 0L,
+                raceActive = false, raceDurationMs = 0L, raceInIdlePause = false, racePausedDurationMs = 0L, forceImmediate = true
             )
         )
         // Normal offline >= 6s: start race
         assertEquals(
             BridgeService.OfflineRaceDecision.START_RACE,
             BridgeService.decideOfflineRaceAction(
-                pcOnline = false, enabledCount = 3, offlineDurationMs = 6_000L,
-                raceActive = false, raceDurationMs = 0L, raceCollapsed = false, forceImmediate = false
+                pcOnline = false, standbyCount = 2, offlineDurationMs = 6_000L,
+                raceActive = false, raceDurationMs = 0L, raceInIdlePause = false, racePausedDurationMs = 0L, forceImmediate = false
             )
         )
-        // While race active < 3m: hold steady
+        // While race active < 180s: hold steady
         assertEquals(
             BridgeService.OfflineRaceDecision.NONE,
             BridgeService.decideOfflineRaceAction(
-                pcOnline = false, enabledCount = 3, offlineDurationMs = 90_000L,
-                raceActive = true, raceDurationMs = 84_000L, raceCollapsed = false, forceImmediate = false
+                pcOnline = false, standbyCount = 2, offlineDurationMs = 90_000L,
+                raceActive = true, raceDurationMs = 179_999L, raceInIdlePause = false, racePausedDurationMs = 0L, forceImmediate = false
             )
         )
-        // Race active >= 3m: collapse to battery-saving standby
+        // Race active >= 180s: collapse to 60s standby pause
         assertEquals(
             BridgeService.OfflineRaceDecision.COLLAPSE_TO_STANDBY,
             BridgeService.decideOfflineRaceAction(
-                pcOnline = false, enabledCount = 3, offlineDurationMs = 190_000L,
-                raceActive = true, raceDurationMs = 180_000L, raceCollapsed = false, forceImmediate = false
+                pcOnline = false, standbyCount = 2, offlineDurationMs = 190_000L,
+                raceActive = true, raceDurationMs = 180_000L, raceInIdlePause = false, racePausedDurationMs = 0L, forceImmediate = false
             )
         )
-        // After collapse: fall back to single-active canonical UTC slots
+        // During 60s quiet pause (< 60s): fall back to UTC slot
         assertEquals(
             BridgeService.OfflineRaceDecision.FALLBACK_UTC_SLOT,
             BridgeService.decideOfflineRaceAction(
-                pcOnline = false, enabledCount = 3, offlineDurationMs = 210_000L,
-                raceActive = false, raceDurationMs = 0L, raceCollapsed = true, forceImmediate = false
+                pcOnline = false, standbyCount = 2, offlineDurationMs = 210_000L,
+                raceActive = false, raceDurationMs = 0L, raceInIdlePause = true, racePausedDurationMs = 59_999L, forceImmediate = false
             )
         )
+        // After 60s quiet pause: re-arm parallel race (never permanently locked out)
+        assertEquals(
+            BridgeService.OfflineRaceDecision.START_RACE,
+            BridgeService.decideOfflineRaceAction(
+                pcOnline = false, standbyCount = 2, offlineDurationMs = 250_000L,
+                raceActive = false, raceDurationMs = 0L, raceInIdlePause = true, racePausedDurationMs = 60_000L, forceImmediate = false
+            )
+        )
+        // During quiet pause, forceImmediate (Tailscale drop) re-arms immediately
+        assertEquals(
+            BridgeService.OfflineRaceDecision.START_RACE,
+            BridgeService.decideOfflineRaceAction(
+                pcOnline = false, standbyCount = 1, offlineDurationMs = 200_000L,
+                raceActive = false, raceDurationMs = 0L, raceInIdlePause = true, racePausedDurationMs = 5_000L, forceImmediate = true
+            )
+        )
+    }
+
+    @Test
+    fun collectOfflineRaceCandidates_includesDisabledChannelsAndAutoMqttAndP2p() {
+        val cfOnly = listOf(
+            ru.gsmbridge.shared.TransportProfile(
+                id = "cf", type = "cf", enabled = true, priority = 0,
+                addr = "https://w.example", relayPhoneToken = "pt", e2eKey = "k1"
+            ),
+            ru.gsmbridge.shared.TransportProfile(
+                id = "vps", type = "vps", enabled = false, priority = 1,
+                addr = "https://v.example", relayPhoneToken = "vpt", e2eKey = ""
+            ),
+            ru.gsmbridge.shared.TransportProfile(
+                id = "broken_cf", type = "cf", enabled = true, priority = 2,
+                addr = "https://bad.example", relayPhoneToken = "", e2eKey = "k1"
+            )
+        )
+        val withTs = BridgeService.collectOfflineRaceCandidates(
+            savedProfiles = cfOnly,
+            fallbackE2eKey = "k1",
+            mqttBrokerUrl = "",
+            turnUrl = "",
+            turnUser = "",
+            turnPass = "",
+            p2pPort = 8765,
+            tailscaleIp = "100.64.0.9"
+        )
+        assertEquals(listOf("cf", "vps", "mqtt", "p2p"), withTs.map { it.id })
+        assertEquals("100.64.0.9:8765", withTs.first { it.type == "p2p" }.addr)
+        assertEquals("k1", withTs.first { it.type == "vps" }.e2eKey)
+
+        // Without Tailscale IP, omits p2p but still includes mqtt Tone Relay
+        val noTs = BridgeService.collectOfflineRaceCandidates(
+            savedProfiles = cfOnly,
+            fallbackE2eKey = "k1",
+            mqttBrokerUrl = "",
+            turnUrl = "",
+            turnUser = "",
+            turnPass = "",
+            p2pPort = 8765,
+            tailscaleIp = null
+        )
+        assertEquals(listOf("cf", "vps", "mqtt"), noTs.map { it.id })
+    }
+
+    @Test
+    fun shouldRunPassiveOfflineP2p_guardsOnlineActiveModeSwitchesAndSecrets() {
+        // Offline on CF with Tailscale IP and valid secret -> run passive standby P2P
+        assertTrue(
+            BridgeService.shouldRunPassiveOfflineP2p(
+                isRunning = true, pcOnline = false, activeMode = "cf",
+                hasManagedSwitch = false, hasProbeP2p = false, hasRaceP2p = false,
+                hasTailscaleIp = true, hasValidSecret = true, inCall = false
+            )
+        )
+        // Offline on MQTT -> also run passive standby P2P
+        assertTrue(
+            BridgeService.shouldRunPassiveOfflineP2p(
+                isRunning = true, pcOnline = false, activeMode = "mqtt",
+                hasManagedSwitch = false, hasProbeP2p = false, hasRaceP2p = false,
+                hasTailscaleIp = true, hasValidSecret = true, inCall = false
+            )
+        )
+        // Connected client on relay -> close passive P2P
+        assertFalse(
+            BridgeService.shouldRunPassiveOfflineP2p(
+                isRunning = true, pcOnline = true, activeMode = "cf",
+                hasManagedSwitch = false, hasProbeP2p = false, hasRaceP2p = false,
+                hasTailscaleIp = true, hasValidSecret = true, inCall = false
+            )
+        )
+        // Already active P2P -> no duplicate passive listener
+        assertFalse(
+            BridgeService.shouldRunPassiveOfflineP2p(
+                isRunning = true, pcOnline = false, activeMode = "p2p",
+                hasManagedSwitch = false, hasProbeP2p = false, hasRaceP2p = false,
+                hasTailscaleIp = true, hasValidSecret = true, inCall = false
+            )
+        )
+        // Managed switch / P2P probe / race P2P / no Tailscale IP / blank secret / active call -> false
+        assertFalse(BridgeService.shouldRunPassiveOfflineP2p(true, false, "cf", true, false, false, true, true, false))
+        assertFalse(BridgeService.shouldRunPassiveOfflineP2p(true, false, "cf", false, true, false, true, true, false))
+        assertFalse(BridgeService.shouldRunPassiveOfflineP2p(true, false, "cf", false, false, true, true, true, false))
+        assertFalse(BridgeService.shouldRunPassiveOfflineP2p(true, false, "cf", false, false, false, false, true, false))
+        assertFalse(BridgeService.shouldRunPassiveOfflineP2p(true, false, "cf", false, false, false, true, false, false))
+        assertFalse(BridgeService.shouldRunPassiveOfflineP2p(true, false, "cf", false, false, false, true, true, true))
+        assertFalse(BridgeService.shouldRunPassiveOfflineP2p(false, false, "cf", false, false, false, true, true, false))
+    }
+
+    @Test
+    fun mbbStageOutcomeAndPayloads_handleReadyFailureAndCancellation() {
+        assertEquals(
+            BridgeService.MbbStageOutcome.WAIT_GRACE_AND_PROMOTE,
+            BridgeService.decideMbbStageOutcome(isRunning = true, cancelled = false, stagingReady = true, clientArrivedEarly = false)
+        )
+        assertEquals(
+            BridgeService.MbbStageOutcome.PROMOTE_NOW,
+            BridgeService.decideMbbStageOutcome(isRunning = true, cancelled = false, stagingReady = true, clientArrivedEarly = true)
+        )
+        assertEquals(
+            BridgeService.MbbStageOutcome.FAIL_KEEP_OLD,
+            BridgeService.decideMbbStageOutcome(isRunning = true, cancelled = false, stagingReady = false, clientArrivedEarly = false)
+        )
+        assertEquals(
+            BridgeService.MbbStageOutcome.ABORT_SUPERSEDED,
+            BridgeService.decideMbbStageOutcome(isRunning = true, cancelled = true, stagingReady = true, clientArrivedEarly = false)
+        )
+        assertEquals(
+            BridgeService.MbbStageOutcome.ABORT_SUPERSEDED,
+            BridgeService.decideMbbStageOutcome(isRunning = false, cancelled = false, stagingReady = true, clientArrivedEarly = false)
+        )
+
+        val cf = ru.gsmbridge.shared.TransportProfile(id = "cf_main", type = "cf", addr = "https://w.example", relayPhoneToken = "pt", e2eKey = "k")
+        val switching = BridgeService.buildTransportSwitchingPayload(cf, ready = true, mbb = true)
+        assertEquals("cf_main", switching.getString("profile_id"))
+        assertEquals("cf", switching.getString("target"))
+        assertTrue(switching.getBoolean("ready"))
+        assertTrue(switching.getBoolean("mbb"))
+
+        val failed = BridgeService.buildTransportSwitchFailedPayload(cf, "timeout")
+        assertEquals("cf", failed.getString("target"))
+        assertEquals("cf_main", failed.getString("profile_id"))
+        assertEquals("timeout", failed.getString("reason"))
+        assertEquals("staging_failed", BridgeService.buildTransportSwitchFailedPayload(cf, "").getString("reason"))
     }
 
     @Test
@@ -456,22 +597,22 @@ class BridgeLogicTest {
         )
         assertEquals("cf", pick1?.id)
 
-        // While on cf for <7s, stays on cf (never fights Auto-Priority!)
+        // While on cf for <14s, stays on cf (never fights Auto-Priority!)
         val pick2 = ru.gsmbridge.shared.FailoverScheduler.selectClientOfflineSweepProfile(
             enabledProfiles = all,
             currentProfileId = "cf",
             attemptStartedMs = 10_000L,
-            nowMs = 14_000L,
+            nowMs = 20_000L,
             skippedTypes = setOf("p2p")
         )
         assertEquals("cf", pick2?.id)
 
-        // After 7s on cf, rotates to mqtt (never back to skipped p2p)
+        // After 14s on cf, rotates to mqtt (never back to skipped p2p)
         val pick3 = ru.gsmbridge.shared.FailoverScheduler.selectClientOfflineSweepProfile(
             enabledProfiles = all,
             currentProfileId = "cf",
             attemptStartedMs = 10_000L,
-            nowMs = 17_500L,
+            nowMs = 24_500L,
             skippedTypes = setOf("p2p")
         )
         assertEquals("mqtt", pick3?.id)

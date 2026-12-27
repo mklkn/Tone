@@ -43,6 +43,37 @@ internal object ClientDialogs {
         )
     }
 
+    fun showSmsThreadActions(
+        activity: AppCompatActivity,
+        title: String,
+        subtitle: String?,
+        hasUnread: Boolean,
+        onOpen: () -> Unit,
+        onMarkRead: () -> Unit,
+        onCopy: () -> Unit,
+        onSelectMultiple: () -> Unit,
+        onDelete: () -> Unit
+    ): AlertDialog {
+        val entries = mutableListOf<Pair<String, () -> Unit>>()
+        entries.add(activity.getString(R.string.sms_thread_action_open) to onOpen)
+        if (hasUnread) {
+            entries.add(activity.getString(R.string.sms_thread_action_mark_read) to onMarkRead)
+        }
+        entries.add(activity.getString(R.string.sms_thread_action_copy) to onCopy)
+        entries.add(activity.getString(R.string.action_select_multiple) to onSelectMultiple)
+        val deleteIdx = entries.size
+        entries.add(activity.getString(R.string.sms_thread_action_delete) to onDelete)
+        val header = if (!subtitle.isNullOrBlank() && subtitle != title) "$title · $subtitle" else title
+        return showActionMenu(
+            context = activity,
+            title = header,
+            items = entries.map { it.first },
+            destructiveIndices = setOf(deleteIdx)
+        ) { which ->
+            entries.getOrNull(which)?.second?.invoke()
+        }
+    }
+
     fun showHistoryActions(
         activity: AppCompatActivity,
         prefs: ClientPrefs,
@@ -52,6 +83,7 @@ internal object ClientDialogs {
         openSmsThread: (Int, String) -> Unit,
         onContactChanged: () -> Unit,
         onHistoryChanged: () -> Unit,
+        onSelectMultiple: () -> Unit = {},
         onDialogShown: ((AlertDialog) -> Unit)? = null
     ) {
         val remote = item.optString("remote_number")
@@ -70,12 +102,13 @@ internal object ClientDialogs {
                     activity.getString(R.string.history_action_sms, slot + 1),
                     contactActionLabel,
                     activity.getString(R.string.history_action_copy),
+                    activity.getString(R.string.action_select_multiple),
                     activity.getString(R.string.history_action_delete)
                 )
                 val title = existing?.optString("display_name")?.takeIf { it.isNotBlank() }
                     ?: ClientLogic.optCleanString(item, "contact_name")
                     ?: remote
-                val menuDlg = showActionMenu(activity, title, actions, destructiveIndices = setOf(4)) { which ->
+                val menuDlg = showActionMenu(activity, title, actions, destructiveIndices = setOf(5)) { which ->
                     when (which) {
                         0 -> {
                             if (ClientService.isToneRelayCallBlocked(prefs)) {
@@ -115,7 +148,8 @@ internal object ClientDialogs {
                             cm.setPrimaryClip(ClipData.newPlainText("Phone", remote))
                             Toast.makeText(activity, activity.getString(R.string.toast_copied_val, remote), Toast.LENGTH_SHORT).show()
                         }
-                        4 -> {
+                        4 -> onSelectMultiple()
+                        5 -> {
                             runDb(activity, dbExec) {
                                 db.deleteCall(callId)
                                 activity.runOnUiThread {
@@ -208,6 +242,7 @@ internal object ClientDialogs {
         item: JSONObject,
         openSmsThread: (Int, String) -> Unit,
         onContactChanged: () -> Unit,
+        onSelectMultiple: () -> Unit = {},
         onDialogShown: ((AlertDialog) -> Unit)? = null
     ) {
         val cid = item.optString("contact_id")
@@ -217,9 +252,10 @@ internal object ClientDialogs {
             activity.getString(R.string.contact_action_call),
             activity.getString(R.string.contact_action_sms),
             activity.getString(R.string.contact_action_edit),
+            activity.getString(R.string.action_select_multiple),
             activity.getString(R.string.contact_action_delete)
         )
-        val menuDlg = showActionMenu(activity, name.ifBlank { num }, actions, destructiveIndices = setOf(3)) { which ->
+        val menuDlg = showActionMenu(activity, name.ifBlank { num }, actions, destructiveIndices = setOf(4)) { which ->
             when (which) {
                 0 -> {
                     val slot = ClientLogic.resolveSelectedSim(prefs.defaultSimSlot, prefs.activeSimSlots)
@@ -243,7 +279,8 @@ internal object ClientDialogs {
                     )
                     onDialogShown?.invoke(dlg)
                 }
-                3 -> {
+                3 -> onSelectMultiple()
+                4 -> {
                     val dlg = AlertDialog.Builder(activity)
                         .setTitle(activity.getString(R.string.contact_delete_title))
                         .setMessage(activity.getString(R.string.contact_delete_msg, name, num))

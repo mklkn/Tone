@@ -39,9 +39,11 @@ COTURN_URLS = [
     if u.strip()
 ] or list(DEFAULT_STUN_URLS)
 COTURN_SECRET = os.getenv("BRIDGE_COTURN_STATIC_AUTH_SECRET", "").strip()
-COTURN_TTL = int(os.getenv("BRIDGE_COTURN_TTL_SECONDS", "3600"))
-PHONE_HEARTBEAT_TIMEOUT_S = int(os.getenv("BRIDGE_HEARTBEAT_TIMEOUT_S", "50"))
+COTURN_TTL = int((os.getenv("BRIDGE_COTURN_TTL_SECONDS", "3600") or "3600").strip() or "3600")
+PHONE_HEARTBEAT_TIMEOUT_S = int((os.getenv("BRIDGE_HEARTBEAT_TIMEOUT_S", "50") or "50").strip() or "50")
 SEND_TIMEOUT_S = 5.0
+MAX_CLIENTS = 16
+CLIENT_QUEUE_MAXSIZE = 64
 MAX_WS_MSG_BYTES = 262_144
 MAX_PAIR_MSG_BYTES = 16_384
 PAIR_TTL_S = 300
@@ -51,6 +53,13 @@ SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 
 def ctrl_msg(msg_type: str, payload: dict[str, Any]) -> str:
     return json.dumps({"type": msg_type, "payload": payload}, ensure_ascii=False)
+
+
+async def _safe_close(ws: WebSocket, code: int, reason: str = "", timeout: float = 2.0) -> None:
+    try:
+        await asyncio.wait_for(ws.close(code=code, reason=reason), timeout=timeout)
+    except Exception:
+        pass
 
 
 def generate_ice_servers(role: str) -> list[dict[str, Any]]:
@@ -92,12 +101,85 @@ class PairSession:
     used: bool = False
 
 
+@dataclass
+class ClientConn:
+    cid: str
+    ws: WebSocket
+    queue: asyncio.Queue[str]
+    sender_task: asyncio.Task[None] | None = None
+
+
 class RelayHub:
     def __init__(self) -> None:
         self.phone_ws: WebSocket | None = None
         self.phone_last_seen: float = 0.0
-        self.clients: dict[str, WebSocket] = {}
+        self.clients: dict[str, ClientConn] = {}
         self.pair_session: PairSession | None = None
+        self._bg_tasks: set[asyncio.Task[Any]] = set()
+
+    def _track_bg_task(self, coro: Any) -> asyncio.Task[Any]:
+        task = asyncio.create_task(coro)
+        self._bg_tasks.add(task)
+        task.add_done_callback(self._bg_tasks.discard)
+        return task
+
+    def add_client(self, cid: str, ws: WebSocket) -> ClientConn:
+        entry = ClientConn(cid=cid, ws=ws, queue=asyncio.Queue(maxsize=CLIENT_QUEUE_MAXSIZE))
+        self.clients[cid] = entry
+        entry.sender_task = asyncio.create_task(self._client_sender_loop(entry))
+        return entry
+
+    def _detach_client(self, entry: ClientConn, cancel_sender: bool) -> bool:
+        removed = self.clients.get(entry.cid) is entry
+        if removed:
+            self.clients.pop(entry.cid, None)
+        if cancel_sender and entry.sender_task is not None and not entry.sender_task.done():
+            entry.sender_task.cancel()
+        return removed
+
+    async def remove_client(self, entry: ClientConn) -> bool:
+        removed = self._detach_client(entry, cancel_sender=False)
+        if removed and entry.sender_task is not None and not entry.sender_task.done():
+            entry.sender_task.cancel()
+        if entry.sender_task is not None:
+            try:
+                await entry.sender_task
+            except (asyncio.CancelledError, Exception):
+                pass
+        return removed
+
+    async def _client_sender_loop(self, entry: ClientConn) -> None:
+        try:
+            while True:
+                raw = await entry.queue.get()
+                await asyncio.wait_for(entry.ws.send_text(raw), timeout=SEND_TIMEOUT_S)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.warning("evicting slow or broken client cid=%s", entry.cid)
+            evicted = self._detach_client(entry, cancel_sender=False)
+            await _safe_close(entry.ws, 1011, "send_timeout")
+            if evicted:
+                await self.notify_phone_presence()
+
+    async def _evict_overflowed_clients(self, overflowed: list[ClientConn]) -> None:
+        evicted = False
+        for entry in overflowed:
+            if self._detach_client(entry, cancel_sender=True):
+                evicted = True
+                self._track_bg_task(_safe_close(entry.ws, 1008, "slow_consumer"))
+        if evicted:
+            await self.notify_phone_presence()
+
+    async def enqueue_client(self, entry: ClientConn, raw: str) -> bool:
+        if self.clients.get(entry.cid) is not entry:
+            return False
+        try:
+            entry.queue.put_nowait(raw)
+            return True
+        except asyncio.QueueFull:
+            await self._evict_overflowed_clients([entry])
+            return False
 
     async def send_phone_raw(self, raw: str) -> bool:
         ws = self.phone_ws
@@ -107,40 +189,23 @@ class RelayHub:
             await asyncio.wait_for(ws.send_text(raw), timeout=SEND_TIMEOUT_S)
             return True
         except Exception:
-            try:
-                await asyncio.wait_for(ws.close(code=1011), timeout=2.0)
-            except Exception:
-                pass
+            await _safe_close(ws, 1011)
             if self.phone_ws is ws:
                 self.phone_ws = None
                 await self.notify_clients_presence(False)
             return False
 
     async def broadcast_clients_raw(self, raw: str) -> None:
-        items = list(self.clients.items())
-        if not items:
+        if not self.clients:
             return
-
-        async def _send_one(cid: str, ws: WebSocket) -> tuple[str, WebSocket] | None:
+        overflowed: list[ClientConn] = []
+        for entry in list(self.clients.values()):
             try:
-                await asyncio.wait_for(ws.send_text(raw), timeout=SEND_TIMEOUT_S)
-                return None
-            except Exception:
-                try:
-                    await asyncio.wait_for(ws.close(code=1011), timeout=2.0)
-                except Exception:
-                    pass
-                return (cid, ws)
-
-        results = await asyncio.gather(*(_send_one(cid, ws) for cid, ws in items))
-        dead = [r for r in results if r is not None]
-        removed = False
-        for cid, ws in dead:
-            if self.clients.get(cid) is ws:
-                self.clients.pop(cid, None)
-                removed = True
-        if removed:
-            await self.notify_phone_presence()
+                entry.queue.put_nowait(raw)
+            except asyncio.QueueFull:
+                overflowed.append(entry)
+        if overflowed:
+            await self._evict_overflowed_clients(overflowed)
 
     async def notify_phone_presence(self) -> None:
         await self.send_phone_raw(
@@ -150,6 +215,50 @@ class RelayHub:
     async def notify_clients_presence(self, online: bool) -> None:
         await self.broadcast_clients_raw(ctrl_msg("relay.presence", {"online": online}))
 
+    async def close_all(self, code: int = 1001, reason: str = "shutdown") -> None:
+        sockets: list[WebSocket] = []
+        if self.phone_ws is not None:
+            sockets.append(self.phone_ws)
+            self.phone_ws = None
+
+        client_entries = list(self.clients.values())
+        self.clients.clear()
+        sender_tasks: list[asyncio.Task[None]] = []
+        for entry in client_entries:
+            sockets.append(entry.ws)
+            if entry.sender_task is not None:
+                if not entry.sender_task.done():
+                    entry.sender_task.cancel()
+                sender_tasks.append(entry.sender_task)
+
+        ps = self.pair_session
+        self.pair_session = None
+        if ps is not None:
+            if ps.client_ws is not None:
+                sockets.append(ps.client_ws)
+                ps.client_ws = None
+            if ps.server_ws is not None:
+                sockets.append(ps.server_ws)
+
+        for t in sender_tasks:
+            try:
+                await t
+            except (asyncio.CancelledError, Exception):
+                pass
+
+        if sockets:
+            await asyncio.gather(*(_safe_close(ws, code, reason) for ws in sockets))
+
+        bg_tasks = list(self._bg_tasks)
+        for t in bg_tasks:
+            if not t.done():
+                t.cancel()
+        for t in bg_tasks:
+            try:
+                await t
+            except (asyncio.CancelledError, Exception):
+                pass
+
 
 hub = RelayHub()
 
@@ -157,14 +266,11 @@ hub = RelayHub()
 async def heartbeat_watchdog() -> None:
     while True:
         await asyncio.sleep(10)
-        now = time.time()
+        now = time.monotonic()
         timed_out = hub.phone_ws
         if timed_out is not None and (now - hub.phone_last_seen) > PHONE_HEARTBEAT_TIMEOUT_S:
             logger.warning("phone heartbeat timed out")
-            try:
-                await timed_out.close(code=4408)
-            except Exception:
-                pass
+            await _safe_close(timed_out, 4408, "heartbeat_timeout")
             if hub.phone_ws is timed_out:
                 hub.phone_ws = None
                 await hub.notify_clients_presence(False)
@@ -173,10 +279,7 @@ async def heartbeat_watchdog() -> None:
         if ps is not None and now >= ps.expires_at:
             for pws in (ps.client_ws, ps.server_ws):
                 if pws is not None:
-                    try:
-                        await pws.close(code=1000)
-                    except Exception:
-                        pass
+                    await _safe_close(pws, 1000, "expired")
             ps.client_ws = None
             if hub.pair_session is ps:
                 hub.pair_session = None
@@ -188,7 +291,7 @@ def _configured_bind_host() -> str:
             return sys.argv[i + 1]
         if arg.startswith("--host="):
             return arg.split("=", 1)[1]
-    return os.getenv("BRIDGE_HOST") or os.getenv("HOST", "127.0.0.1")
+    return (os.getenv("BRIDGE_HOST") or os.getenv("HOST") or "127.0.0.1").strip() or "127.0.0.1"
 
 
 def enforce_non_loopback_secrets(bind_host: str | None = None) -> None:
@@ -225,6 +328,11 @@ async def lifespan(_app: FastAPI):
         yield
     finally:
         task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        await hub.close_all(code=1001)
 
 
 app = FastAPI(
@@ -265,10 +373,10 @@ def _is_relay_ping(raw: str) -> bool:
 async def _reject_ws(ws: WebSocket, code: int, reason: str = "") -> None:
     """Accept then immediately close so Uvicorn sends the real WS close code instead of HTTP 403."""
     try:
-        await ws.accept()
-        await ws.close(code=code, reason=reason)
+        await asyncio.wait_for(ws.accept(), timeout=2.0)
     except Exception:
-        pass
+        return
+    await _safe_close(ws, code, reason)
 
 
 @app.websocket("/ws/bridge/phone")
@@ -278,40 +386,54 @@ async def ws_phone(ws: WebSocket) -> None:
         return
 
     await ws.accept()
+    client_count = len(hub.clients)
+    try:
+        await asyncio.wait_for(
+            ws.send_text(
+                ctrl_msg(
+                    "relay.welcome",
+                    {
+                        "phone_online": True,
+                        "pc_online": client_count > 0,
+                        "client_count": client_count,
+                        "client_token": WEB_TOKEN,
+                        "ice_servers": generate_ice_servers("phone"),
+                    },
+                )
+            ),
+            timeout=SEND_TIMEOUT_S,
+        )
+    except Exception:
+        await _safe_close(ws, 1011)
+        return
+
     prev_phone = hub.phone_ws
     hub.phone_ws = ws
-    hub.phone_last_seen = time.time()
+    hub.phone_last_seen = time.monotonic()
     try:
         if prev_phone is not None and prev_phone is not ws:
-            try:
-                await prev_phone.close(code=4000)
-            except Exception:
-                pass
+            await _safe_close(prev_phone, 4000, "replaced")
 
-        await ws.send_text(
-            ctrl_msg(
-                "relay.welcome",
-                {
-                    "phone_online": True,
-                    "pc_online": bool(hub.clients),
-                    "client_count": len(hub.clients),
-                    "client_token": WEB_TOKEN,
-                    "ice_servers": generate_ice_servers("phone"),
-                },
-            )
-        )
+        if len(hub.clients) != client_count:
+            await hub.notify_phone_presence()
         await hub.notify_clients_presence(True)
         logger.info("phone connected")
 
         while True:
             raw = await ws.receive_text()
-            if len(raw.encode("utf-8")) > MAX_WS_MSG_BYTES:
+            if len(raw) > MAX_WS_MSG_BYTES or len(raw.encode("utf-8")) > MAX_WS_MSG_BYTES:
                 continue
-            hub.phone_last_seen = time.time()
+            hub.phone_last_seen = time.monotonic()
             if _is_relay_ping(raw):
                 continue
             if _is_ice_request(raw):
-                await ws.send_text(ctrl_msg("relay.ice", {"ice_servers": generate_ice_servers("phone")}))
+                try:
+                    await asyncio.wait_for(
+                        ws.send_text(ctrl_msg("relay.ice", {"ice_servers": generate_ice_servers("phone")})),
+                        timeout=SEND_TIMEOUT_S,
+                    )
+                except Exception:
+                    break
                 continue
             if raw.lstrip().startswith("{"):
                 continue
@@ -332,28 +454,49 @@ async def ws_client(ws: WebSocket) -> None:
         await _reject_ws(ws, 4401, "unauthorized")
         return
 
+    if len(hub.clients) >= MAX_CLIENTS:
+        await _reject_ws(ws, 4029, "too_many_clients")
+        return
+
     await ws.accept()
-    cid = str(uuid.uuid4())
-    hub.clients[cid] = ws
+    phone_online = hub.phone_ws is not None
     try:
-        await ws.send_text(
-            ctrl_msg(
-                "relay.welcome",
-                {
-                    "phone_online": hub.phone_ws is not None,
-                    "ice_servers": generate_ice_servers("client"),
-                },
-            )
+        await asyncio.wait_for(
+            ws.send_text(
+                ctrl_msg(
+                    "relay.welcome",
+                    {
+                        "phone_online": phone_online,
+                        "ice_servers": generate_ice_servers("client"),
+                    },
+                )
+            ),
+            timeout=SEND_TIMEOUT_S,
         )
+    except Exception:
+        await _safe_close(ws, 1011)
+        return
+
+    if len(hub.clients) >= MAX_CLIENTS:
+        await _safe_close(ws, 4029, "too_many_clients")
+        return
+
+    cid = str(uuid.uuid4())
+    entry = hub.add_client(cid, ws)
+    try:
+        if (hub.phone_ws is not None) != phone_online:
+            await hub.enqueue_client(entry, ctrl_msg("relay.presence", {"online": hub.phone_ws is not None}))
         await hub.notify_phone_presence()
         logger.info("client connected count=%d", len(hub.clients))
 
         while True:
             raw = await ws.receive_text()
-            if len(raw.encode("utf-8")) > MAX_WS_MSG_BYTES:
+            if len(raw) > MAX_WS_MSG_BYTES or len(raw.encode("utf-8")) > MAX_WS_MSG_BYTES:
                 continue
             if _is_ice_request(raw):
-                await ws.send_text(ctrl_msg("relay.ice", {"ice_servers": generate_ice_servers("client")}))
+                ice_msg = ctrl_msg("relay.ice", {"ice_servers": generate_ice_servers("client")})
+                if not await hub.enqueue_client(entry, ice_msg):
+                    break
                 continue
             if raw.lstrip().startswith("{"):
                 continue
@@ -361,7 +504,7 @@ async def ws_client(ws: WebSocket) -> None:
     except (WebSocketDisconnect, KeyError, RuntimeError):
         pass
     finally:
-        if hub.clients.pop(cid, None) is not None:
+        if await hub.remove_client(entry):
             await hub.notify_phone_presence()
             logger.info("client disconnected count=%d", len(hub.clients))
 
@@ -383,7 +526,7 @@ async def ws_pair(ws: WebSocket) -> None:
         prev = hub.pair_session
         session = PairSession(
             room=room,
-            expires_at=time.time() + PAIR_TTL_S,
+            expires_at=time.monotonic() + PAIR_TTL_S,
             server_ws=ws,
             client_ws=None,
             used=False,
@@ -393,33 +536,21 @@ async def ws_pair(ws: WebSocket) -> None:
             if prev is not None:
                 for old_ws in (prev.client_ws, prev.server_ws):
                     if old_ws is not None and old_ws is not ws:
-                        try:
-                            await old_ws.close(code=4000)
-                        except Exception:
-                            pass
+                        await _safe_close(old_ws, 4000, "replaced")
             while True:
-                remaining = session.expires_at - time.time()
+                remaining = session.expires_at - time.monotonic()
                 if remaining <= 0:
-                    try:
-                        await ws.close(code=1000)
-                    except Exception:
-                        pass
+                    await _safe_close(ws, 1000, "expired")
                     break
                 try:
                     raw = await asyncio.wait_for(ws.receive_text(), timeout=max(0.1, remaining))
                 except asyncio.TimeoutError:
-                    try:
-                        await ws.close(code=1000)
-                    except Exception:
-                        pass
+                    await _safe_close(ws, 1000, "expired")
                     break
-                if time.time() >= session.expires_at:
-                    try:
-                        await ws.close(code=1000)
-                    except Exception:
-                        pass
+                if time.monotonic() >= session.expires_at:
+                    await _safe_close(ws, 1000, "expired")
                     break
-                if len(raw.encode("utf-8")) > MAX_PAIR_MSG_BYTES:
+                if len(raw) > MAX_PAIR_MSG_BYTES or len(raw.encode("utf-8")) > MAX_PAIR_MSG_BYTES:
                     continue
                 target = session.client_ws
                 if target is not None:
@@ -431,10 +562,7 @@ async def ws_pair(ws: WebSocket) -> None:
             pass
         finally:
             if session.client_ws is not None:
-                try:
-                    await session.client_ws.close(code=1000)
-                except Exception:
-                    pass
+                await _safe_close(session.client_ws, 1000, "pair_closed")
                 session.client_ws = None
             if hub.pair_session is session:
                 hub.pair_session = None
@@ -442,7 +570,7 @@ async def ws_pair(ws: WebSocket) -> None:
 
     # role == "client"
     session = hub.pair_session
-    now = time.time()
+    now = time.monotonic()
     if (
         session is None
         or session.room != room
@@ -460,37 +588,25 @@ async def ws_pair(ws: WebSocket) -> None:
     except Exception:
         session.used = False
         raise
-    if hub.pair_session is not session or time.time() >= session.expires_at:
-        try:
-            await ws.close(code=4410, reason="pair_unavailable")
-        except Exception:
-            pass
+    if hub.pair_session is not session or time.monotonic() >= session.expires_at:
+        await _safe_close(ws, 4410, "pair_unavailable")
         return
     session.client_ws = ws
     try:
         while True:
-            remaining = session.expires_at - time.time()
+            remaining = session.expires_at - time.monotonic()
             if remaining <= 0:
-                try:
-                    await ws.close(code=1000)
-                except Exception:
-                    pass
+                await _safe_close(ws, 1000, "expired")
                 break
             try:
                 raw = await asyncio.wait_for(ws.receive_text(), timeout=max(0.1, remaining))
             except asyncio.TimeoutError:
-                try:
-                    await ws.close(code=1000)
-                except Exception:
-                    pass
+                await _safe_close(ws, 1000, "expired")
                 break
-            if time.time() >= session.expires_at:
-                try:
-                    await ws.close(code=1000)
-                except Exception:
-                    pass
+            if time.monotonic() >= session.expires_at:
+                await _safe_close(ws, 1000, "expired")
                 break
-            if len(raw.encode("utf-8")) > MAX_PAIR_MSG_BYTES:
+            if len(raw) > MAX_PAIR_MSG_BYTES or len(raw.encode("utf-8")) > MAX_PAIR_MSG_BYTES:
                 continue
             try:
                 await asyncio.wait_for(session.server_ws.send_text(raw), timeout=SEND_TIMEOUT_S)
@@ -506,11 +622,11 @@ async def ws_pair(ws: WebSocket) -> None:
 if __name__ == "__main__":
     import uvicorn
 
-    bind_host = os.getenv("BRIDGE_HOST") or os.getenv("HOST", "127.0.0.1")
-    bind_port = int(os.getenv("BRIDGE_PORT") or os.getenv("PORT", "8080"))
+    bind_host = (os.getenv("BRIDGE_HOST") or os.getenv("HOST") or "127.0.0.1").strip() or "127.0.0.1"
+    bind_port = int((os.getenv("BRIDGE_PORT") or os.getenv("PORT") or "8080").strip() or "8080")
     enforce_non_loopback_secrets(bind_host)
     uvicorn.run(
-        "relay:app",
+        app,
         host=bind_host,
         port=bind_port,
         reload=False,

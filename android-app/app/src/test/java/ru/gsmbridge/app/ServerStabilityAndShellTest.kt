@@ -47,6 +47,7 @@ class ServerStabilityAndShellTest {
     @Test
     fun buildUniversalWhitelistScript_includesDozeAppOpsStandbyPhantomAndOomAdj() {
         val script = ServerStabilityHelper.buildUniversalWhitelistScript()
+        assertTrue(script.contains("id -u"))
         assertTrue(script.contains("dumpsys deviceidle whitelist +ru.gsmbridge.app"))
         assertTrue(script.contains("dumpsys deviceidle whitelist +com.tailscale.ipn"))
         assertTrue(script.contains("cmd appops set ru.gsmbridge.app RUN_IN_BACKGROUND allow"))
@@ -113,9 +114,11 @@ class ServerStabilityAndShellTest {
 
         val restartSvc = ServerStabilityHelper.buildRestartServerServiceScript()
         assertTrue(restartSvc.contains("id -u"))
-        assertTrue(restartSvc.contains("am force-stop ru.gsmbridge.app"))
+        assertFalse("Restart must not use am force-stop (cancels watchdog alarms)", restartSvc.contains("am force-stop"))
+        assertTrue(restartSvc.contains("kill -9"))
+        assertTrue(restartSvc.contains("pidof ru.gsmbridge.app"))
         assertTrue(restartSvc.contains("am start-foreground-service --user 0 -n ru.gsmbridge.app/.BridgeService"))
-        assertTrue(restartSvc.indexOf("force-stop") < restartSvc.indexOf("start-foreground-service"))
+        assertTrue(restartSvc.indexOf("kill -9") < restartSvc.indexOf("start-foreground-service"))
         assertFalse(restartSvc.contains("then;"))
         assertFalse(restartSvc.contains("do;"))
     }
@@ -123,6 +126,7 @@ class ServerStabilityAndShellTest {
     @Test
     fun alwaysOnVpnAndMagiskBootHook_scriptsAreSafeAndValid() {
         val vpnOn = ServerStabilityHelper.buildAlwaysOnVpnScript()
+        assertTrue(vpnOn.contains("pm path com.tailscale.ipn"))
         assertTrue(vpnOn.contains("always_on_vpn_app com.tailscale.ipn"))
         assertTrue(vpnOn.contains("always_on_vpn_lockdown 0"))
         assertFalse(vpnOn.contains("always_on_vpn_lockdown 1"))
@@ -214,6 +218,10 @@ class ServerStabilityAndShellTest {
         assertEquals(TailscaleWatchdog.Action.NONE, wd.evaluate(1_673_000L, hasInternet = true, hasTailscaleIp = false))
         assertEquals(TailscaleWatchdog.Action.NONE, wd.evaluate(1_692_999L, hasInternet = true, hasTailscaleIp = false))
         assertEquals(TailscaleWatchdog.Action.SOFT_RECONNECT, wd.evaluate(1_693_000L, hasInternet = true, hasTailscaleIp = false))
+
+        // Backward clock jump does not stall watchdog permanently
+        assertEquals(TailscaleWatchdog.Action.NONE, wd.evaluate(500_000L, hasInternet = true, hasTailscaleIp = false))
+        assertEquals(TailscaleWatchdog.Action.SOFT_RECONNECT, wd.evaluate(520_000L, hasInternet = true, hasTailscaleIp = false))
     }
 
     @Test
@@ -225,7 +233,7 @@ class ServerStabilityAndShellTest {
         assertEquals(45, runner.clampTimeoutSec(45))
         assertEquals(120, runner.clampTimeoutSec(999))
 
-        assertEquals(listOf("/system/bin/sh", "-c", "id"), runner.buildCommandArgv("id", useRoot = false))
+        assertEquals(listOf("/system/bin/sh", "-c", "echo __TONE_PID__\$\$; id"), runner.buildCommandArgv("id", useRoot = false))
         assertEquals(listOf("su", "-c", "echo __TONE_PID__\$\$; id"), runner.buildCommandArgv("id", useRoot = true))
     }
 

@@ -16,7 +16,7 @@
     <string name="audio_missing_perms">! Magisk priv-app missing — tap to fix</string>
     <string name="mode_row_fmt">Mode: %1$s</string>
     <string name="btn_change">Change</string>
-    <string name="tailscale_hint">Tailscale is off. Enable it to get a private P2P address.</string>
+    <string name="tailscale_hint">Tailscale is off. Enable it to get a private Tailscale address.</string>
     <string name="btn_open_tailscale">Open Tailscale</string>
     <string name="toast_tailscale_not_installed">Tailscale app is not installed</string>
     <string name="btn_start">Start server</string>
@@ -35,19 +35,19 @@
     <string name="mode_mqtt">Tone Relay</string>
     <string name="mode_vps">VPS</string>
     <string name="mode_hint_p2p">Most reliable direct WireGuard link with local port 8766 OTA.</string>
-    <string name="mode_hint_cf">Free personal E2E relay deployed from your phone browser (no PC needed).</string>
-    <string name="mode_hint_mqtt">SMS &amp; server control work immediately via encrypted WSS. 4G/LTE voice calls require a TURN server (Advanced below). Public EMQX/HiveMQ brokers have no SLA and observe connection IP/metadata.</string>
+    <string name="mode_hint_cf">Free personal E2E relay + TURN (4G/5G). 2-step auto-deploy from Tone Client (no PC or GitHub).</string>
+    <string name="mode_hint_mqtt">Easiest first connection: SMS &amp; server control work immediately via 1 QR code (no Tailscale or PC needed). Then add Cloudflare or Tailscale from Tone Client in 1 tap. Voice calls require a TURN server (configured in Tone Client TURN profiles or Advanced below). Public EMQX/HiveMQ brokers have no SLA and observe connection IP/metadata.</string>
     <string name="mode_hint_vps">Connect through your own headless FastAPI WSS+E2E relay.</string>
     <string name="hint_vps_url">VPS URL (https://example.com)</string>
     <string name="hint_vps_phone_token">VPS phone token (PHONE_TOKEN)</string>
     <string name="hint_cf_worker_url">Cloudflare Worker URL (https://…)</string>
     <string name="hint_cf_phone_token">Worker secret (PHONE_TOKEN)</string>
-    <string name="btn_cf_gen_token">1. Generate secret</string>
-    <string name="btn_cf_deploy">2. Open Deploy to Cloudflare</string>
-    <string name="cf_step3_hint">3. Paste Worker URL and tap \"Save &amp; apply\"</string>
+    <string name="btn_cf_gen_token">Generate secret (PHONE_TOKEN)</string>
+    <string name="btn_cf_deploy">Cloudflare Workers</string>
+    <string name="cf_step3_hint">Manual setup: paste Worker URL and PHONE_TOKEN, then tap \"Save &amp; apply\"</string>
     <string name="btn_cf_help">Guide ?</string>
     <string name="hint_mqtt_broker">WSS broker (empty = EMQX + HiveMQ fallback)</string>
-    <string name="hint_turn_url">TURN (opt., for strict 4G): turn:host:3478</string>
+    <string name="hint_turn_url">TURN (for voice calls): turn:host:3478 or turns:host:5349</string>
     <string name="hint_turn_user">TURN user</string>
     <string name="hint_turn_pass">TURN password</string>
     <string name="btn_advanced_token">Advanced: manual access token</string>
@@ -92,8 +92,8 @@
     <string name="btn_refresh_qr">Refresh QR</string>
     <string name="btn_rotate_key">Rotate key</string>
     <string name="cf_help_title">Cloudflare setup (no PC)</string>
-    <string name="cf_help_msg">1. Tap \"1. Generate secret\" — PHONE_TOKEN is filled in and copied to clipboard.\n\n2. Tap \"2. Open Deploy to Cloudflare\" and sign in to a free Cloudflare account.\n\n3. On \"Set up your application → Clone a repository\", the URL is already filled in — tap \"Deploy\".\n\n4. Connect GitHub (if not linked yet), pick a repository name (you can select Private), and click \"Create and Deploy\" (~30–60s).\n\n5. In Worker → Settings → Variables and Secrets → Add, create a Secret:\n• PHONE_TOKEN = paste the copied secret → Deploy / Save.\n• (Opt., for 4G) Realtime → TURN Server → Create TURN key → add TURN_KEY_ID and TURN_KEY_API_TOKEN.\n• CLIENT_TOKEN is not needed — the Worker generates it automatically.\n\n6. Paste your Worker URL (https://tone-cf-relay.….workers.dev) in step 3 → tap \"Save &amp; apply\" → \"Start server\" → \"Show QR code\" → scan in Tone Client.</string>
-    <string name="toast_cf_token_copied">PHONE_TOKEN created and copied — paste it into Cloudflare</string>
+    <string name="cf_help_msg">The easiest way is automatic deploy directly from Tone Client (Settings → Connection → Cloudflare) — no GitHub or PC required:\n\n1. First connect via Tone Relay or Tailscale, then in Tone Client tap \"1. Get Cloudflare API token\" — permissions are pre-selected: Account → Workers Scripts: Edit, Account Settings: Read, and Realtime Admin (or Realtime): Edit (verify Realtime is listed for 4G/5G TURN) with \"All accounts\". Scroll down → \"Continue to summary\" → \"Create Token\" → \"Copy\".\n\n2. Paste the token in Tone Client and tap \"2. Deploy &amp; add to backup\" — it deploys tone-cf-relay, configures PHONE_TOKEN + TURN, and sends the channel straight to this server. The API token is stored encrypted on the client device (can be removed anytime via \"Clear saved token\" or revoked in Cloudflare).\n\nFor manual setup on this server: paste your Worker URL and PHONE_TOKEN below → tap \"Save &amp; apply\" → \"Start server\" → \"Show QR code (5 min)\".</string>
+    <string name="toast_cf_token_copied">PHONE_TOKEN created and copied — add it as a Worker secret in Cloudflare</string>
     <string name="toast_browser_unavailable">Could not open browser</string>
     <string name="toast_tailscale_missing">Tailscale IP not found — enable Tailscale</string>
     <string name="toast_copied">Copied!</string>
@@ -113,7 +113,7 @@
     <string name="pair_note_mqtt">One-time QR (Tone Relay E2E).\nPermanent key is not in the QR — it expires after 1 scan.</string>
     <string name="pair_note_cf">One-time QR (Cloudflare E2E + TURN).\nPermanent key is not in the QR — it expires after 1 scan.</string>
     <string name="pair_note_vps">One-time QR (VPS E2E).\nPermanent key is not in the QR — it expires after 1 scan.</string>
-    <string name="pair_note_p2p">One-time QR (P2P Tailscale, %1$s).\nPermanent key is not in the QR — it expires after 1 scan.</string>
+    <string name="pair_note_p2p">One-time QR (Tailscale, %1$s).\nPermanent key is not in the QR — it expires after 1 scan.</string>
     <string name="pair_timer_left">One-time QR valid for %1$d:%2$02d</string>
     <string name="pair_timer_expired">QR expired — tap \"Refresh QR\"</string>
     <string name="pair_redeemed">✓ Client paired — one-time QR expired!</string>
@@ -128,8 +128,8 @@
     <!-- Setup wizard -->
     <string name="setup_title">Tone Server Setup</string>
     <string name="setup_desc">Enable all items below so the OS keeps the server alive 24/7. Completed items turn green.</string>
-    <string name="setup_perms_todo">Grant permissions (phone, SMS, mic, notifications)</string>
-    <string name="setup_perms_done">Permissions (phone, SMS, mic, notifications) — granted</string>
+    <string name="setup_perms_todo">Grant permissions (phone, contacts, SMS, mic, notifications)</string>
+    <string name="setup_perms_done">Permissions (phone, contacts, SMS, mic, notifications) — granted</string>
     <string name="setup_autostart_aosp_done">AOSP background mode — no OEM autostart needed</string>
     <string name="setup_autostart_aosp_todo">AOSP background mode</string>
     <string name="setup_autostart_oem_done">Autostart (%1$s) — opened</string>
@@ -146,14 +146,7 @@
     <!-- About & Licenses -->
     <string name="author_credit">Developer: mklkn</string>
     <string name="btn_licenses">Licenses &amp; terms</string>
-    <string name="btn_manage_profiles">Connection profiles &amp; failover</string>
     <string name="sw_oem_killer_named">Disable %1$s</string>
-    <string name="profiles_title">Connection profiles</string>
-    <string name="profiles_primary_badge">Primary</string>
-    <string name="profiles_set_primary">Make primary</string>
-    <string name="profiles_enable">Enable for failover</string>
-    <string name="profiles_disable">Disable for failover</string>
-    <string name="profiles_delete">Delete profile</string>
     <string name="mqtt_advanced_collapsed">Advanced (custom broker / TURN) ▾</string>
     <string name="mqtt_advanced_expanded">Advanced (custom broker / TURN) ▴</string>
     <string name="server_backup_fmt">Backup: %1$s ✓</string>
@@ -162,4 +155,11 @@
     <string name="charge_status_discharge" formatted="false">mode: discharge to 60%</string>
     <string name="charge_status_charging" formatted="false">mode: charging to 80%</string>
     <string name="charge_status_idle">mode: USB bypass</string>
+
+    <!-- Foreground service notifications -->
+    <string name="notif_p2p_listening">Tailscale listening %1$s:%2$d</string>
+    <string name="notif_p2p_clients">Tailscale :%1$d · clients: %2$d</string>
+    <string name="notif_relay_online">%1$s (E2E) online</string>
+    <string name="notif_relay_reconnecting">%1$s: reconnecting…</string>
+    <string name="notif_relay_connecting">%1$s (E2E) connecting…</string>
 </resources>

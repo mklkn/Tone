@@ -710,7 +710,93 @@ class ClientDbTest {
         assertEquals(1, items.size)
         assertEquals(listOf("android:10", "android:11", "android:12"), items[0].ids)
         assertEquals(2000L, items[0].upToTs)
-        db.deletePendingSmsRead(items[0].simSlot, items[0].threadKey)
+        // Deleting with an older upToTs must preserve the newer queued read
+        db.deletePendingSmsRead(items[0].simSlot, items[0].threadKey, upToTs = 1000L)
+        assertEquals(1, db.listPendingSmsReads().size)
+        db.deletePendingSmsRead(items[0].simSlot, items[0].threadKey, upToTs = 2000L)
         assertTrue(db.listPendingSmsReads().isEmpty())
+    }
+
+    @Test
+    fun upgradeFromV3ToV6_backfillsThreadKeyAndCreatesUnreadPartialIndex() {
+        val v3 = object : SQLiteOpenHelper(ctx, "gsm_client.db", null, 3) {
+            override fun onCreate(s: SQLiteDatabase) {
+                s.execSQL(
+                    """
+                    CREATE TABLE calls (
+                        call_id TEXT PRIMARY KEY, direction TEXT NOT NULL, sim_slot INTEGER NOT NULL,
+                        remote_number TEXT NOT NULL, contact_name TEXT, status TEXT NOT NULL,
+                        started_at INTEGER NOT NULL, duration_sec INTEGER NOT NULL DEFAULT 0
+                    )
+                    """.trimIndent()
+                )
+                s.execSQL(
+                    """
+                    CREATE TABLE sms (
+                        external_id TEXT PRIMARY KEY, direction TEXT NOT NULL, sim_slot INTEGER NOT NULL,
+                        address TEXT NOT NULL, body TEXT NOT NULL, status TEXT NOT NULL,
+                        is_read INTEGER NOT NULL DEFAULT 1, ts INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                s.execSQL("CREATE INDEX idx_sms_sim_addr_ts ON sms(sim_slot, address, ts DESC)")
+                s.execSQL(
+                    """
+                    CREATE TABLE ussd (
+                        request_id TEXT PRIMARY KEY, sim_slot INTEGER NOT NULL, code TEXT NOT NULL,
+                        status TEXT NOT NULL, response TEXT, created_at INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                s.execSQL(
+                    """
+                    CREATE TABLE contacts (
+                        contact_id TEXT NOT NULL, phone_norm TEXT NOT NULL, phone_display TEXT NOT NULL,
+                        display_name TEXT NOT NULL, is_local INTEGER NOT NULL DEFAULT 0,
+                        PRIMARY KEY (contact_id, phone_norm)
+                    )
+                    """.trimIndent()
+                )
+                s.execSQL("CREATE TABLE deleted_remote_contacts (contact_id TEXT PRIMARY KEY)")
+                s.execSQL(
+                    "INSERT INTO sms (external_id, direction, sim_slot, address, body, status, is_read, ts) VALUES ('android:1', 'incoming', 0, '+7 (999) 111-22-33', 'hello', 'received', 0, 1766000000000)"
+                )
+            }
+
+            override fun onUpgrade(s: SQLiteDatabase, oldV: Int, newV: Int) {}
+        }
+        v3.writableDatabase.close()
+        v3.close()
+
+        db = ClientDb(ctx)
+        assertEquals(1, db.countUnreadSms(0))
+        val threads = db.listSmsThreads(0)
+        assertEquals(1, threads.size)
+        assertEquals("9991112233", threads[0].getString("thread_key"))
+
+        val indexes = mutableSetOf<String>()
+        db.readableDatabase.rawQuery("SELECT name FROM sqlite_master WHERE type='index'", null).use { c ->
+            while (c.moveToNext()) indexes.add(c.getString(0))
+        }
+        assertTrue(indexes.contains("idx_sms_unread"))
+        assertFalse(indexes.contains("idx_sms_sim_addr_ts"))
+    }
+
+    @Test
+    fun clientPrefs_clearsLegacyRelayPhoneTokensAndPersistsClientInstanceId() {
+        val rawSp = ctx.getSharedPreferences("gsm_client_prefs", Context.MODE_PRIVATE)
+        rawSp.edit()
+            .clear()
+            .putString("cf_phone_token", "legacy-cf-secret")
+            .putString("vps_phone_token", "legacy-vps-secret")
+            .commit()
+        val prefs = ClientPrefs(ctx)
+        prefs.clearLegacyRelayPhoneTokens()
+        assertFalse(rawSp.contains("cf_phone_token"))
+        assertFalse(rawSp.contains("vps_phone_token"))
+        val cid1 = prefs.clientInstanceId
+        val cid2 = prefs.clientInstanceId
+        assertEquals(12, cid1.length)
+        assertEquals(cid1, cid2)
     }
 }

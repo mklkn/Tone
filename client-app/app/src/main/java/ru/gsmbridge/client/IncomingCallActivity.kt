@@ -93,7 +93,7 @@ class IncomingCallActivity : AppCompatActivity() {
         }
 
         btnAnswer.setOnClickListener {
-            if (ClientLogic.isToneRelayCallBlocked(prefs.connectionMode, prefs.turnUrl)) {
+            if (ClientService.isToneRelayCallBlocked(prefs)) {
                 Toast.makeText(this, getString(R.string.toast_tone_relay_no_turn), Toast.LENGTH_LONG).show()
                 return@setOnClickListener
             }
@@ -185,9 +185,9 @@ class IncomingCallActivity : AppCompatActivity() {
         } else {
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
-        val blockedNoTurn = ClientLogic.isToneRelayCallBlocked(prefs.connectionMode, prefs.turnUrl)
+        val blockedNoTurn = ClientService.isToneRelayCallBlocked(prefs)
         btnAnswer.visibility = if (isIncomingRinging) View.VISIBLE else View.GONE
-        btnAnswer.isEnabled = isIncomingRinging && !blockedNoTurn
+        btnAnswer.isEnabled = isIncomingRinging
         btnAnswer.alpha = if (isIncomingRinging && blockedNoTurn) 0.35f else 1f
         llActive.visibility = if (isIncomingRinging) View.GONE else View.VISIBLE
         btnMuteRedmi.visibility = if (isIncomingRinging) View.GONE else View.VISIBLE
@@ -195,10 +195,11 @@ class IncomingCallActivity : AppCompatActivity() {
 
         val effectiveState = snap.effectiveState()
         val answeredOnServer = st == "active" && !ClientService.webrtcInitiatedByThisClient
-        tvState.text = if (answeredOnServer) {
-            getString(R.string.call_state_answered_on_server)
-        } else {
-            ClientService.formatCallState(this, effectiveState, snap.effectiveConnectedBaseMs())
+        val connectingHint = ClientService.callConnectingHint
+        tvState.text = when {
+            answeredOnServer -> getString(R.string.call_state_answered_on_server)
+            isConnecting && connectingHint.isNotBlank() -> connectingHint
+            else -> ClientService.formatCallState(this, effectiveState, snap.effectiveConnectedBaseMs())
         }
         val muted = snap.muted
         btnMute.setIconResource(if (muted) R.drawable.ic_mic_off else R.drawable.ic_mic)

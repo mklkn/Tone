@@ -15,6 +15,7 @@ import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.button.MaterialButton
@@ -57,7 +58,7 @@ class SmsThreadActivity : AppCompatActivity() {
         findViewById<ImageButton>(R.id.btnThreadBack).setOnClickListener { finish() }
         findViewById<ImageButton>(R.id.btnThreadCall).setOnClickListener {
             if (!ClientLogic.isDialablePhone(address)) return@setOnClickListener
-            if (ClientLogic.isToneRelayCallBlocked(prefs.connectionMode, prefs.turnUrl)) {
+            if (ClientService.isToneRelayCallBlocked(prefs)) {
                 Toast.makeText(this, getString(R.string.toast_tone_relay_no_turn), Toast.LENGTH_LONG).show()
                 return@setOnClickListener
             }
@@ -87,7 +88,8 @@ class SmsThreadActivity : AppCompatActivity() {
         msgAdapter = MsgAdapter { msg ->
             val body = msg.optString("body")
             val actions = listOf(getString(R.string.sms_copy_text), getString(R.string.sms_delete_msg))
-            ClientDialogs.showActionMenu(
+            activeDialog?.dismiss()
+            val menuDlg = ClientDialogs.showActionMenu(
                 context = this,
                 title = getString(R.string.sms_msg_title),
                 items = actions,
@@ -104,6 +106,8 @@ class SmsThreadActivity : AppCompatActivity() {
                     }
                 }
             }
+            activeDialog = menuDlg
+            menuDlg.setOnDismissListener { if (activeDialog === menuDlg) activeDialog = null }
         }
         rv.adapter = msgAdapter
 
@@ -111,11 +115,12 @@ class SmsThreadActivity : AppCompatActivity() {
         findViewById<ImageButton>(R.id.btnReplySend).setOnClickListener {
             val text = etReply.text.toString().trim()
             if (text.isNotEmpty() && address.isNotEmpty()) {
-                if (!ClientService.connected || !ClientService.phoneOnline) {
+                val svc = ClientService.instance
+                if (svc == null || !ClientService.connected || !ClientService.phoneOnline) {
                     Toast.makeText(this, getString(R.string.toast_server_offline), Toast.LENGTH_SHORT).show()
                     return@setOnClickListener
                 }
-                ClientService.instance?.sendSms(address, text, simSlot)
+                svc.sendSms(address, text, simSlot)
                 etReply.setText("")
                 pendingScrollToBottom = true
                 reload()
@@ -212,10 +217,24 @@ class SmsThreadActivity : AppCompatActivity() {
     ) : RecyclerView.Adapter<MsgAdapter.VH>() {
 
         private var data: List<JSONObject> = emptyList()
+        private var keys: List<String> = emptyList()
+        private var snapshots: List<String> = emptyList()
 
         fun update(items: List<JSONObject>) {
+            val newKeys = items.map { it.optString("external_id").ifBlank { "${it.optLong("ts")}:${it.optString("direction")}" } }
+            val newSnaps = items.map { it.toString() }
+            val oldKeys = keys
+            val oldSnaps = snapshots
+            val diff = DiffUtil.calculateDiff(object : DiffUtil.Callback() {
+                override fun getOldListSize(): Int = oldKeys.size
+                override fun getNewListSize(): Int = newKeys.size
+                override fun areItemsTheSame(o: Int, n: Int): Boolean = oldKeys[o] == newKeys[n]
+                override fun areContentsTheSame(o: Int, n: Int): Boolean = oldSnaps[o] == newSnaps[n]
+            })
             data = items
-            notifyDataSetChanged()
+            keys = newKeys
+            snapshots = newSnaps
+            diff.dispatchUpdatesTo(this)
         }
 
         inner class VH(

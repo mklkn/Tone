@@ -116,7 +116,7 @@ object SetupUi {
         dangerTextColor: Int,
         destructiveIndices: Set<Int> = emptySet(),
         onSelect: (Int) -> Unit
-    ) {
+    ): AlertDialog {
         val d = context.resources.displayMetrics.density
         val padH = (20 * d).toInt()
         val gap = (10 * d).toInt()
@@ -162,5 +162,6 @@ object SetupUi {
             box.addView(btn)
         }
         dlg.show()
+        return dlg
     }
 }

@@ -32,7 +32,7 @@ class P2pWsServer(
 
     init {
         isReuseAddr = true
-        connectionLostTimeout = 10
+        connectionLostTimeout = 5
     }
 
     override fun onStart() {
@@ -76,7 +76,10 @@ class P2pWsServer(
             val type = obj.optString("type", "")
             val payload = obj.optJSONObject("payload") ?: JSONObject()
             if (type == "ping") {
-                conn.send(wrap("pong", JSONObject()))
+                val pong = JSONObject()
+                val probeId = payload.optString("probe_id")
+                if (probeId.isNotBlank()) pong.put("probe_id", probeId)
+                conn.send(wrap("pong", pong))
             } else if (type.isNotEmpty()) {
                 onClientMessage(type, payload)
             }

@@ -33,7 +33,16 @@ class MockWebSocketPair {
 
 class MockStorage {
   constructor() { this.map = new Map(); this.alarm = null; }
-  async get(k) { return this.map.get(k); }
+  async get(k) {
+    if (Array.isArray(k)) {
+      const out = new Map();
+      for (const key of k) {
+        if (this.map.has(key)) out.set(key, this.map.get(key));
+      }
+      return out;
+    }
+    return this.map.get(k);
+  }
   async put(k, v) {
     if (typeof k === "object") {
       for (const [ek, ev] of Object.entries(k)) this.map.set(ek, ev);
@@ -44,6 +53,7 @@ class MockStorage {
   async delete(k) { this.map.delete(k); }
   async deleteAll() { this.map.clear(); }
   async setAlarm(ts) { this.alarm = ts; }
+  async deleteAlarm() { this.alarm = null; }
 }
 
 class MockCtx {
@@ -80,8 +90,12 @@ const raw = fs.readFileSync(srcPath, "utf8")
 
 let turnFetchCount = 0;
 let lastTurnFetchOpts = null;
+let turnFetchFailOnce = false;
+let turnFetchDelayMs = 0;
 const context = {
   console,
+  setTimeout,
+  clearTimeout,
   AbortSignal,
   crypto: globalThis.crypto,
   TextEncoder,
@@ -93,6 +107,15 @@ const context = {
   fetch: async (url, opts) => {
     turnFetchCount++;
     lastTurnFetchOpts = opts;
+    if (turnFetchDelayMs > 0) {
+      const d = turnFetchDelayMs;
+      turnFetchDelayMs = 0;
+      await new Promise((r) => setTimeout(r, d));
+    }
+    if (turnFetchFailOnce) {
+      turnFetchFailOnce = false;
+      return { ok: false, status: 500, json: async () => ({}) };
+    }
     const match = String(url).match(/\/keys\/([^/]+)\//);
     const keyTag = match ? decodeURIComponent(match[1]) : "u";
     return {
@@ -242,6 +265,12 @@ const env = makeEnv();
   const pairDo = env.RELAY_DO.get("pair")._entry.inst;
   await pairDo.webSocketMessage(okCli.webSocket.peer, "ENC_CLAIM");
   assert.equal(okSrv.webSocket.peer.sent[0], "ENC_CLAIM");
+  // Delayed alarm with future expiresAt must NOT close active pair session
+  await pairDo.alarm();
+  assert.equal(okSrv.webSocket.peer.closed, null);
+  assert.ok(env.RELAY_DO.get("pair")._entry.ctx.storage.alarm > Date.now());
+  // Once expired, alarm closes both pair sockets and clears storage
+  await env.RELAY_DO.get("pair")._entry.ctx.storage.put("expiresAt", Date.now() - 1);
   await pairDo.alarm();
   assert.equal(okSrv.webSocket.peer.closed.code, 1000);
 }
@@ -432,6 +461,251 @@ const env = makeEnv();
   await mainDo.webSocketClose(phoneWs, 3001, "custom");
   assert.deepEqual(phoneWs.closed, { code: 3001, reason: "custom" });
   assert.equal(phoneWs.readyState, 3);
+}
+
+// 10. ?rotate=1 skips redundant ice_servers/presence bloat and cleanly replaces old client socket
+{
+  const rEnv = makeEnv();
+  const rPhone = await worker.fetch(new Request("https://w.example/ws/bridge/phone", {
+    headers: { Upgrade: "websocket", Authorization: `Bearer ${phoneTok}` },
+  }), rEnv);
+  const rClient = await worker.fetch(new Request("https://w.example/ws/bridge/web", {
+    headers: { Upgrade: "websocket", "X-Web-Token": clientTok },
+  }), rEnv);
+  const phoneWs1 = rPhone.webSocket.peer;
+  const clientWs1 = rClient.webSocket.peer;
+  const clientBefore = clientWs1.sent.length;
+  const phoneBefore = phoneWs1.sent.length;
+
+  // Phone seamless rotation (?rotate=1): omits ice_servers & client_token, no redundant presence to client
+  const rPhoneRot = await worker.fetch(new Request("https://w.example/ws/bridge/phone?rotate=1", {
+    headers: { Upgrade: "websocket", Authorization: `Bearer ${phoneTok}` },
+  }), rEnv);
+  assert.equal(rPhoneRot.status, 101);
+  const phoneRotWelcome = JSON.parse(rPhoneRot.webSocket.peer.sent[0]);
+  assert.equal(phoneRotWelcome.payload.ice_servers, undefined);
+  assert.equal(phoneRotWelcome.payload.client_token, undefined);
+  assert.equal(phoneWs1.closed.code, 4000);
+  assert.equal(clientWs1.sent.length, clientBefore);
+
+  // Client seamless rotation (?rotate=1): omits ice_servers, closes old client with 4000, no redundant presence to phone
+  const phoneWs2 = rPhoneRot.webSocket.peer;
+  const phone2Before = phoneWs2.sent.length;
+  const rClientRot = await worker.fetch(new Request("https://w.example/ws/bridge/web?rotate=1", {
+    headers: { Upgrade: "websocket", "X-Web-Token": clientTok },
+  }), rEnv);
+  assert.equal(rClientRot.status, 101);
+  const clientRotWelcome = JSON.parse(rClientRot.webSocket.peer.sent[0]);
+  assert.equal(clientRotWelcome.payload.ice_servers, undefined);
+  assert.equal(clientRotWelcome.payload.phone_online, true);
+  assert.equal(clientWs1.closed.code, 4000);
+  assert.equal(phoneWs2.sent.length, phone2Before);
+  assert.equal(phoneWs1.sent.length, phoneBefore);
+}
+
+// 11. Authenticated HTTP GET /ice returns cached Cloudflare Realtime TURN for both phone and client tokens
+{
+  const iEnv = makeEnv();
+  const unauth = await worker.fetch(new Request("https://w.example/ice"), iEnv);
+  assert.equal(unauth.status, 401);
+
+  const badCli = await worker.fetch(new Request("https://w.example/ice", {
+    headers: { "X-Web-Token": "wrong-token" },
+  }), iEnv);
+  assert.equal(badCli.status, 401);
+
+  const okPhone = await worker.fetch(new Request("https://w.example/ice", {
+    headers: { Authorization: `Bearer ${phoneTok}` },
+  }), iEnv);
+  assert.equal(okPhone.status, 200);
+  const phoneJson = await okPhone.json();
+  assert.equal(phoneJson.ok, true);
+  assert.equal(phoneJson.ice_servers[0].username, "u-tk1");
+
+  const okCli = await worker.fetch(new Request("https://w.example/ice", {
+    headers: { "X-Web-Token": clientTok },
+  }), iEnv);
+  assert.equal(okCli.status, 200);
+  assert.equal(okCli.headers.get("cache-control"), "no-store");
+  const cliJson = await okCli.json();
+  assert.equal(cliJson.ok, true);
+  assert.equal(cliJson.ice_servers[0].username, "u-tk1");
+}
+
+// 12. Multi-client ?rotate=1&cid= only replaces matching client, leaving other clients open
+{
+  const mEnv = makeEnv();
+  await worker.fetch(new Request("https://w.example/ws/bridge/phone", {
+    headers: { Upgrade: "websocket", Authorization: `Bearer ${phoneTok}` },
+  }), mEnv);
+  const c1 = await worker.fetch(new Request("https://w.example/ws/bridge/web?cid=devA", {
+    headers: { Upgrade: "websocket", "X-Web-Token": clientTok },
+  }), mEnv);
+  const c2 = await worker.fetch(new Request("https://w.example/ws/bridge/web?cid=devB", {
+    headers: { Upgrade: "websocket", "X-Web-Token": clientTok },
+  }), mEnv);
+  const c1Rot = await worker.fetch(new Request("https://w.example/ws/bridge/web?rotate=1&cid=devA", {
+    headers: { Upgrade: "websocket", "X-Web-Token": clientTok },
+  }), mEnv);
+  assert.equal(c1Rot.status, 101);
+  assert.equal(c1.webSocket.peer.closed?.code, 4000);
+  assert.equal(c2.webSocket.peer.closed, null);
+}
+
+// 13. TURN 500 negative-caches for 60s and rotating TURN_KEY_API_TOKEN invalidates ice_cache
+{
+  const nEnv = makeEnv();
+  const mainEntry = nEnv.RELAY_DO.get("main")._entry;
+  turnFetchFailOnce = true;
+  const count0 = turnFetchCount;
+  const fallback = await mainEntry.inst.getCachedIceServers();
+  assert.equal(fallback[0].urls[0], "stun:stun.cloudflare.com:3478");
+  assert.equal(turnFetchCount, count0 + 1);
+  // Negative cache avoids immediate retry storm
+  const cachedFallback = await mainEntry.inst.getCachedIceServers();
+  assert.equal(cachedFallback[0].urls[0], "stun:stun.cloudflare.com:3478");
+  assert.equal(turnFetchCount, count0 + 1);
+  // Rotating TURN_KEY_API_TOKEN invalidates cache immediately
+  nEnv.TURN_KEY_API_TOKEN = "ta2";
+  const fresh = await mainEntry.inst.getCachedIceServers();
+  assert.equal(fresh[0].username, "u-tk1");
+  assert.equal(turnFetchCount, count0 + 2);
+}
+
+// 14. Binary frames are dropped on main room; webSocketError closes with 1011 and updates presence
+{
+  const bEnv = makeEnv();
+  const rPhone = await worker.fetch(new Request("https://w.example/ws/bridge/phone", {
+    headers: { Upgrade: "websocket", Authorization: `Bearer ${phoneTok}` },
+  }), bEnv);
+  const rClient = await worker.fetch(new Request("https://w.example/ws/bridge/web", {
+    headers: { Upgrade: "websocket", "X-Web-Token": clientTok },
+  }), bEnv);
+  const phoneWs = rPhone.webSocket.peer;
+  const clientWs = rClient.webSocket.peer;
+  const mainDo = bEnv.RELAY_DO.get("main")._entry.inst;
+  const before = clientWs.sent.length;
+  await mainDo.webSocketMessage(phoneWs, new Uint8Array([1, 2, 3, 4]));
+  assert.equal(clientWs.sent.length, before);
+  await mainDo.webSocketError(phoneWs);
+  assert.equal(phoneWs.closed?.code, 1011);
+  assert.equal(JSON.parse(clientWs.sent[clientWs.sent.length - 1]).payload.online, false);
+}
+
+// 15. Concurrent phone upgrade supersedes slow stale upgrade with 409
+{
+  const sEnv = makeEnv();
+  turnFetchDelayMs = 40;
+  const slowP = worker.fetch(new Request("https://w.example/ws/bridge/phone", {
+    headers: { Upgrade: "websocket", Authorization: `Bearer ${phoneTok}` },
+  }), sEnv);
+  const fastP = worker.fetch(new Request("https://w.example/ws/bridge/phone?rotate=1", {
+    headers: { Upgrade: "websocket", Authorization: `Bearer ${phoneTok}` },
+  }), sEnv);
+  const [slowRes, fastRes] = await Promise.all([slowP, fastP]);
+  assert.equal(fastRes.status, 101);
+  assert.equal(slowRes.status, 409);
+  assert.equal(fastRes.webSocket.peer.closed, null);
+}
+
+// 16. Zero-PC /ice works with auto-generated client_token
+{
+  const zPhoneTok = "zero-pc-ice-secret";
+  const zDos = new Map();
+  const zEnv = {
+    PHONE_TOKEN: zPhoneTok,
+    RELAY_DO: {
+      idFromName: (name) => name,
+      get: (name) => {
+        if (!zDos.has(name)) {
+          const ctx = new MockCtx();
+          zDos.set(name, { ctx, inst: new ToneRelayDO(ctx, zEnv) });
+        }
+        const entry = zDos.get(name);
+        return { fetch: (req) => entry.inst.fetch(req), _entry: entry };
+      },
+    },
+  };
+  const rPhone = await worker.fetch(new Request("https://w.example/ws/bridge/phone", {
+    headers: { Upgrade: "websocket", Authorization: `Bearer ${zPhoneTok}` },
+  }), zEnv);
+  const autoTok = JSON.parse(rPhone.webSocket.peer.sent[0]).payload.client_token;
+  const iceResp = await worker.fetch(new Request("https://w.example/ice", {
+    headers: { "X-Web-Token": autoTok },
+  }), zEnv);
+  assert.equal(iceResp.status, 200);
+  assert.equal(iceResp.headers.get("cache-control"), "no-store");
+}
+
+// 17. Authenticated HTTP GET /status verifies token, DO access, and real phone_online state
+{
+  const stEnv = makeEnv();
+  const unauth = await worker.fetch(new Request("https://w.example/status"), stEnv);
+  assert.equal(unauth.status, 401);
+
+  const badTok = await worker.fetch(new Request("https://w.example/status", {
+    headers: { "X-Web-Token": "wrong-token" },
+  }), stEnv);
+  assert.equal(badTok.status, 401);
+
+  const offlineRes = await worker.fetch(new Request("https://w.example/status", {
+    headers: { "X-Web-Token": clientTok },
+  }), stEnv);
+  assert.equal(offlineRes.status, 200);
+  assert.equal(offlineRes.headers.get("cache-control"), "no-store");
+  assert.deepEqual(await offlineRes.json(), {
+    ok: true,
+    mode: "cf-e2e-relay",
+    auth: true,
+    phone_online: false,
+  });
+
+  const rPhone = await worker.fetch(new Request("https://w.example/ws/bridge/phone", {
+    headers: { Upgrade: "websocket", Authorization: `Bearer ${phoneTok}` },
+  }), stEnv);
+  assert.equal(rPhone.status, 101);
+
+  const onlineRes = await worker.fetch(new Request("https://w.example/status", {
+    headers: { Authorization: `Bearer ${clientTok}` },
+  }), stEnv);
+  assert.equal(onlineRes.status, 200);
+  assert.deepEqual(await onlineRes.json(), {
+    ok: true,
+    mode: "cf-e2e-relay",
+    auth: true,
+    phone_online: true,
+  });
+
+  // Zero-PC /status works with auto-generated DO client_token and rejects wrong tokens
+  const zPhoneTok = "zero-pc-status-secret";
+  const zDos = new Map();
+  const zEnv = {
+    PHONE_TOKEN: zPhoneTok,
+    RELAY_DO: {
+      idFromName: (name) => name,
+      get: (name) => {
+        if (!zDos.has(name)) {
+          const ctx = new MockCtx();
+          zDos.set(name, { ctx, inst: new ToneRelayDO(ctx, zEnv) });
+        }
+        const entry = zDos.get(name);
+        return { fetch: (req) => entry.inst.fetch(req), _entry: entry };
+      },
+    },
+  };
+  const zrPhone = await worker.fetch(new Request("https://w.example/ws/bridge/phone", {
+    headers: { Upgrade: "websocket", Authorization: `Bearer ${zPhoneTok}` },
+  }), zEnv);
+  const autoTok = JSON.parse(zrPhone.webSocket.peer.sent[0]).payload.client_token;
+  const zBad = await worker.fetch(new Request("https://w.example/status", {
+    headers: { "X-Web-Token": "wrong" },
+  }), zEnv);
+  assert.equal(zBad.status, 401);
+  const zOk = await worker.fetch(new Request("https://w.example/status", {
+    headers: { "X-Web-Token": autoTok },
+  }), zEnv);
+  assert.equal(zOk.status, 200);
+  assert.equal((await zOk.json()).phone_online, true);
 }
 
 console.log("ALL CF-RELAY SMOKE TESTS PASSED!");

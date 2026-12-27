@@ -83,7 +83,7 @@ internal object DonationDialog {
         return if (clean.length <= edge * 2 + 3) clean else "${clean.take(edge)}...${clean.takeLast(edge)}"
     }
 
-    fun show(context: Context) {
+    fun show(context: Context): AlertDialog {
         val d = context.resources.displayMetrics.density
         val pad = (16 * d).toInt()
         val scroll = ScrollView(context)
@@ -97,7 +97,7 @@ internal object DonationDialog {
             container.addView(buildGroup(context, group, d))
         }
 
-        AlertDialog.Builder(context)
+        return AlertDialog.Builder(context)
             .setTitle(context.getString(R.string.donation_title))
             .setView(scroll)
             .setPositiveButton(context.getString(R.string.btn_close), null)

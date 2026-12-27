@@ -26,17 +26,17 @@
         <package android:name="com.tailscale.ipn" />
     </queries>
 
-    <!-- Cleartext is required for dynamic Tailscale 100.64.0.0/10 P2P WS & port 8766 OTA; relays/GitHub enforce HTTPS/WSS in code. -->
+    <!-- Cleartext is scoped via network_security_config (allowed only for dynamic Tailscale P2P/OTA; HTTPS enforced for cloud/GitHub). -->
     <application
         android:name=".ClientApp"
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
-        android:label="Tone Client"
+        android:label="@string/app_name"
+        android:networkSecurityConfig="@xml/network_security_config"
         android:supportsRtl="true"
-        android:theme="@style/Theme.GsmClient"
-        android:usesCleartextTraffic="true">
+        android:theme="@style/Theme.GsmClient">
 
         <activity
             android:name=".MainActivity"

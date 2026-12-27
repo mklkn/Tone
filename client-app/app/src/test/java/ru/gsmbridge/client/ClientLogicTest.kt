@@ -27,10 +27,10 @@ class ClientLogicTest {
 
     @Test
     fun formatOnlineNotification_formatsBatteryAndCharge() {
-        assertEquals("Онлайн", ClientLogic.formatOnlineNotification(null, false))
-        assertEquals("Онлайн", ClientLogic.formatOnlineNotification(-1, true))
-        assertEquals("Онлайн | 74%", ClientLogic.formatOnlineNotification(74, false))
-        assertEquals("Онлайн | 74% ⚡", ClientLogic.formatOnlineNotification(74, true))
+        assertEquals("🟢", ClientLogic.formatOnlineNotification(null, false))
+        assertEquals("🟢", ClientLogic.formatOnlineNotification(-1, true))
+        assertEquals("🟢 74%", ClientLogic.formatOnlineNotification(74, false))
+        assertEquals("🟢 74% ⚡", ClientLogic.formatOnlineNotification(74, true))
     }
 
     @Test
@@ -43,49 +43,16 @@ class ClientLogicTest {
     }
 
     @Test
-    fun isDuplicateSyncedSms_matchesOutgoingWithin60sWindow() {
-        val t0 = 1_766_000_000_000L
-        assertTrue(
-            ClientLogic.isDuplicateSyncedSms(
-                "client:abc", "outgoing", 1, "+79991112233", "Привет", t0,
-                "android:42", "outgoing", 1, "+79991112233", "Привет", t0 + 15_000L
-            )
-        )
-        assertTrue(
-            ClientLogic.isDuplicateSyncedSms(
-                "client:abc", "outgoing", 1, "+7 999 111-22-33", "Привет", t0,
-                "android:42", "outgoing", 1, "+79991112233", "Привет", t0 + 15_000L
-            )
-        )
-        // Outside 60s window -> keep both
-        assertFalse(
-            ClientLogic.isDuplicateSyncedSms(
-                "client:abc", "outgoing", 1, "+79991112233", "Привет", t0,
-                "android:42", "outgoing", 1, "+79991112233", "Привет", t0 + 120_000L
-            )
-        )
-        // Different SIM -> keep both
-        assertFalse(
-            ClientLogic.isDuplicateSyncedSms(
-                "client:abc", "outgoing", 0, "+79991112233", "Привет", t0,
-                "android:42", "outgoing", 1, "+79991112233", "Привет", t0 + 1_000L
-            )
-        )
-        // Different body -> keep both
-        assertFalse(
-            ClientLogic.isDuplicateSyncedSms(
-                "client:abc", "outgoing", 1, "+79991112233", "Привет", t0,
-                "android:42", "outgoing", 1, "+79991112233", "Пока", t0 + 1_000L
-            )
-        )
-    }
-
-    @Test
     fun extractOtpCode_extractsAndAvoidsFalsePositives() {
         assertEquals("482910", ClientLogic.extractOtpCode("Никому не сообщайте код подтверждения: 482910"))
         assertEquals("7319", ClientLogic.extractOtpCode("Your verification code is 7319."))
         assertEquals("559012", ClientLogic.extractOtpCode("559012 — ваш код для входа"))
         assertEquals("9042", ClientLogic.extractOtpCode("OTP 9042"))
+        // 3DS bank SMS with amount before OTP must skip amount and still extract OTP
+        assertEquals("839201", ClientLogic.extractOtpCode("Код подтверждения операции 1500р: 839201"))
+        assertEquals("441902", ClientLogic.extractOtpCode("Покупка *4512 на 1500 руб. Пароль: 441902"))
+        // Phone number fragments must not be mistaken for OTP
+        assertNull(ClientLogic.extractOtpCode("Поддержка: 8-800-555-3535, код ошибки нет"))
         assertNull(ClientLogic.extractOtpCode("Встретимся в 2026 году"))
         assertNull(ClientLogic.extractOtpCode("Звоните по номеру +79991234567 или 1234"))
         assertNull(ClientLogic.extractOtpCode("Списано 1500 и остаток 4200 руб."))
@@ -158,8 +125,11 @@ class ClientLogicTest {
     }
 
     @Test
-    fun backoffDelayMs_isFixedFiveSeconds() {
-        assertEquals(5_000L, ClientLogic.backoffDelayMs())
+    fun backoffDelayMs_progressesFastForTransientDrops() {
+        assertEquals(500L, ClientLogic.backoffDelayMs(0))
+        assertEquals(1_500L, ClientLogic.backoffDelayMs(1))
+        assertEquals(4_000L, ClientLogic.backoffDelayMs(2))
+        assertEquals(4_000L, ClientLogic.backoffDelayMs(5))
     }
 
     @Test
@@ -242,26 +212,14 @@ class ClientLogicTest {
     }
 
     @Test
-    fun isDuplicateSyncedSms_deduplicatesLiveIncomingAgainstAndroid() {
-        val t0 = 1_766_000_000_000L
-        assertTrue(
-            ClientLogic.isDuplicateSyncedSms(
-                "live:uuid-1", "incoming", 0, "900", "Код 1234", t0,
-                "android:77", "incoming", 0, "900", "Код 1234", t0 + 8_000L
-            )
-        )
-        assertFalse(
-            ClientLogic.isDuplicateSyncedSms(
-                "live:uuid-1", "incoming", 0, "900", "Код 1234", t0,
-                "android:77", "incoming", 1, "900", "Код 1234", t0 + 8_000L
-            )
-        )
-        assertFalse(
-            ClientLogic.isDuplicateSyncedSms(
-                "client:uuid-2", "incoming", 0, "900", "Код 1234", t0,
-                "android:77", "incoming", 0, "900", "Код 1234", t0 + 1_000L
-            )
-        )
+    fun findReleaseAsset_acceptsUppercaseSha256AndRejectsInvalidDigest() {
+        val upper = "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF"
+        val assets = """[
+            {"name":"tone-client.apk","browser_download_url":"https://example.com/c.apk","digest":"SHA256:$upper"},
+            {"name":"tone-server.apk","browser_download_url":"https://example.com/s.apk","digest":"sha256:not-a-valid-hex"}
+        ]"""
+        assertEquals(upper.lowercase(), ClientLogic.findReleaseAsset(assets, "tone-client")?.sha256)
+        assertNull(ClientLogic.findReleaseAsset(assets, "tone-server")?.sha256)
     }
 
     @Test
@@ -292,6 +250,9 @@ class ClientLogicTest {
 
             val badZip = makeZip("random.zip", "readme.txt", "nope".toByteArray())
             assertTrue(runCatching { AppUpdater.extractServerApkAndSha256(badZip, outApk) }.isFailure)
+
+            // Oversized raw APK must be rejected when maxBytes is exceeded
+            assertTrue(runCatching { AppUpdater.extractServerApkAndSha256(apkFile, outApk, maxBytes = 10L) }.isFailure)
         } finally {
             dir.deleteRecursively()
         }
@@ -444,16 +405,47 @@ class ClientLogicTest {
     }
 
     @Test
-    fun resolveSyncedUiMode_followsFailoverAndRespectsManualSelection() {
-        // Service switches from p2p to mqtt (failover) -> UI updates to mqtt
-        assertEquals("mqtt", ClientLogic.resolveSyncedUiMode("p2p", "p2p", "mqtt"))
-        // Telemetry tick with same service mode -> no-op
-        assertNull(ClientLogic.resolveSyncedUiMode("mqtt", "mqtt", "mqtt"))
-        // User manually selected p2p in UI (before saving) while service is on mqtt -> preserve manual selection
-        assertNull(ClientLogic.resolveSyncedUiMode("p2p", "mqtt", "mqtt"))
-        assertNull(ClientLogic.resolveSyncedUiMode("p2p", "mqtt", "vps"))
-        // Service fails back to p2p when UI is synced with mqtt -> UI follows back to p2p
-        assertEquals("p2p", ClientLogic.resolveSyncedUiMode("mqtt", "mqtt", "p2p"))
+    fun sharedHelpers_sanitizeTurnUrl_promotePrimary_andProbeHttpHealth_work() {
+        assertNull(ru.gsmbridge.shared.SharedHelpers.sanitizeTurnUrl("stun:stun.example.com:3478"))
+        assertNull(ru.gsmbridge.shared.SharedHelpers.sanitizeTurnUrl("turn://host.example.com:3478"))
+        assertEquals("turn:host.example.com:3478", ru.gsmbridge.shared.SharedHelpers.sanitizeTurnUrl("turn:host.example.com:3478"))
+        assertEquals("turns:host.example.com:5349?transport=tcp", ru.gsmbridge.shared.SharedHelpers.sanitizeTurnUrl("turns:host.example.com:5349?transport=tcp"))
+
+        val p2p = ru.gsmbridge.shared.TransportProfile(id = "p2p", type = "p2p", priority = 5, addr = "100.64.0.1:8765", e2eKey = "k")
+        val cf = ru.gsmbridge.shared.TransportProfile(id = "cf", type = "cf", priority = 2, addr = "https://w.dev", relayClientToken = "c", e2eKey = "k")
+        val mqtt = ru.gsmbridge.shared.TransportProfile(id = "mqtt", type = "mqtt", priority = 9, e2eKey = "k")
+        val promoted = ru.gsmbridge.shared.TransportProfile.promotePrimary(listOf(mqtt, p2p, cf), mqtt)
+        assertEquals(listOf("mqtt", "cf", "p2p"), promoted.map { it.id })
+        assertEquals(listOf(0, 1, 2), promoted.map { it.priority })
+
+        // probeHttpHealth must handle ws:// /path URLs cleanly and hit /healthz
+        val ss = java.net.ServerSocket(0, 2, java.net.InetAddress.getByName("127.0.0.1"))
+        val t = Thread {
+            ss.soTimeout = 3_000
+            runCatching {
+                ss.accept().use { sock ->
+                    val ins = sock.getInputStream()
+                    val buf = ByteArray(1024)
+                    val n = ins.read(buf)
+                    val req = if (n > 0) String(buf, 0, n) else ""
+                    val resp = if (req.startsWith("GET /healthz ")) {
+                        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                    } else {
+                        "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    }
+                    sock.getOutputStream().write(resp.toByteArray())
+                    sock.getOutputStream().flush()
+                }
+            }
+        }.apply { start() }
+        try {
+            val res = ru.gsmbridge.shared.ChannelProbes.probeHttpHealth("ws://127.0.0.1:${ss.localPort}/ws/bridge/web", timeoutMs = 2_000)
+            assertTrue("Expected healthz ok=true, got $res", res.ok)
+            assertEquals("ok", res.detail)
+        } finally {
+            ss.close()
+            t.join(2_000)
+        }
     }
 
     @Test
@@ -495,10 +487,32 @@ class ClientLogicTest {
 
     @Test
     fun preConnectTimeoutMs_givesRelayModesMoreTimeThanP2p() {
-        assertEquals(5_000L, ClientLogic.preConnectTimeoutMs("p2p"))
-        assertEquals(12_000L, ClientLogic.preConnectTimeoutMs("mqtt"))
-        assertEquals(12_000L, ClientLogic.preConnectTimeoutMs("cf"))
-        assertEquals(12_000L, ClientLogic.preConnectTimeoutMs("vps"))
+        assertEquals(10_000L, ClientLogic.preConnectTimeoutMs("p2p"))
+        assertEquals(15_000L, ClientLogic.preConnectTimeoutMs("mqtt"))
+        assertEquals(15_000L, ClientLogic.preConnectTimeoutMs("cf"))
+        assertEquals(15_000L, ClientLogic.preConnectTimeoutMs("vps"))
+    }
+
+    @Test
+    fun summarizeIceCandidate_masksIpsAndClassifiesScopes() {
+        assertEquals(
+            "srflx udp 100.x",
+            ru.gsmbridge.shared.SharedHelpers.summarizeIceCandidate(
+                "candidate:1 1 UDP 1694498815 100.103.214.60 51820 typ srflx raddr 0.0.0.0 rport 0"
+            )
+        )
+        assertEquals(
+            "host udp lan",
+            ru.gsmbridge.shared.SharedHelpers.summarizeIceCandidate(
+                "candidate:2 1 UDP 2122260223 192.168.1.42 44321 typ host"
+            )
+        )
+        assertEquals(
+            "relay udp pub",
+            ru.gsmbridge.shared.SharedHelpers.summarizeIceCandidate(
+                "candidate:3 1 UDP 16777215 198.51.100.9 3478 typ relay"
+            )
+        )
     }
 
     @Test
@@ -657,6 +671,28 @@ class ClientLogicTest {
         assertEquals("64% ⚡", ClientLogic.formatBatteryBadge(64, isCharging = true, chargeLimitActive = true, chargePaused = false))
         assertEquals("74%", ClientLogic.formatBatteryBadge(74, isCharging = false, chargeLimitActive = false, chargePaused = false))
         assertEquals("Онлайн | 76% ♻️", ClientLogic.formatOnlineNotification(76, false, "Онлайн", chargeLimitActive = true, chargePaused = true))
+        assertEquals(
+            "🟢 Tailscale | 66% ⚡ | Wi-Fi",
+            ClientLogic.formatOnlineNotification(
+                batteryPct = 66,
+                isCharging = true,
+                onlineLabel = "🟢",
+                channelName = "Tailscale",
+                netType = "Wi-Fi"
+            )
+        )
+        assertEquals(
+            "🟢 Cloudflare | 72% ♻️ | 4G",
+            ClientLogic.formatOnlineNotification(
+                batteryPct = 72,
+                isCharging = false,
+                onlineLabel = "🟢",
+                chargeLimitActive = true,
+                chargePaused = true,
+                channelName = "Cloudflare",
+                netType = "4G"
+            )
+        )
     }
 
     @Test
@@ -772,5 +808,308 @@ class ClientLogicTest {
         assertEquals("Tone Relay", ru.gsmbridge.shared.TransportProfile.shortTitle("mqtt"))
         assertEquals("Cloudflare", ru.gsmbridge.shared.TransportProfile.shortTitle("cf"))
         assertEquals("VPS", ru.gsmbridge.shared.TransportProfile.shortTitle("vps"))
+    }
+
+    @Test
+    fun shouldUseLiteSync_skipsFullDumpOnRelaySwitchWhenAlreadySynced() {
+        assertFalse(ClientLogic.shouldUseLiteSync("p2p", hasFullSyncInSession = true, hasLocalSyncedData = true, isManualSync = false))
+        assertFalse(ClientLogic.shouldUseLiteSync("cf", hasFullSyncInSession = false, hasLocalSyncedData = false, isManualSync = false))
+        assertTrue(ClientLogic.shouldUseLiteSync("cf", hasFullSyncInSession = true, hasLocalSyncedData = false, isManualSync = false))
+        assertTrue(ClientLogic.shouldUseLiteSync("cf", hasFullSyncInSession = false, hasLocalSyncedData = true, isManualSync = false))
+        assertTrue(ClientLogic.shouldUseLiteSync("mqtt", hasFullSyncInSession = false, hasLocalSyncedData = true, isManualSync = false))
+        assertFalse(ClientLogic.shouldUseLiteSync("cf", hasFullSyncInSession = true, hasLocalSyncedData = true, isManualSync = true))
+        assertFalse(ClientLogic.shouldUseLiteSync("mqtt", hasFullSyncInSession = true, hasLocalSyncedData = true, isManualSync = true))
+    }
+
+    @Test
+    fun evaluatePeerHeartbeat_pingsAndTimesOutDeadPeersOnP2pAndRelays() {
+        val t0 = 100_000L
+        assertEquals(
+            ClientLogic.PeerHeartbeatAction.NONE,
+            ClientLogic.evaluatePeerHeartbeat("p2p", true, true, t0, 0L, t0 + 5_000L)
+        )
+        assertEquals(
+            ClientLogic.PeerHeartbeatAction.SEND_PING,
+            ClientLogic.evaluatePeerHeartbeat("p2p", true, true, t0, 0L, t0 + 6_000L)
+        )
+        assertEquals(
+            ClientLogic.PeerHeartbeatAction.TIMEOUT,
+            ClientLogic.evaluatePeerHeartbeat("p2p", true, true, t0, t0 + 6_000L, t0 + 10_000L)
+        )
+        assertEquals(
+            ClientLogic.PeerHeartbeatAction.NONE,
+            ClientLogic.evaluatePeerHeartbeat("cf", true, true, t0, 0L, t0 + 17_000L)
+        )
+        assertEquals(
+            ClientLogic.PeerHeartbeatAction.SEND_PING,
+            ClientLogic.evaluatePeerHeartbeat("cf", true, true, t0, 0L, t0 + 18_000L)
+        )
+        assertEquals(
+            ClientLogic.PeerHeartbeatAction.NONE,
+            ClientLogic.evaluatePeerHeartbeat("cf", true, true, t0, t0 + 18_000L, t0 + 24_000L)
+        )
+        assertEquals(
+            ClientLogic.PeerHeartbeatAction.SEND_PING,
+            ClientLogic.evaluatePeerHeartbeat("cf", true, true, t0, t0 + 18_000L, t0 + 28_000L)
+        )
+        assertEquals(
+            ClientLogic.PeerHeartbeatAction.TIMEOUT,
+            ClientLogic.evaluatePeerHeartbeat("cf", true, true, t0, t0 + 28_000L, t0 + 32_000L)
+        )
+        assertEquals(
+            ClientLogic.PeerHeartbeatAction.NONE,
+            ClientLogic.evaluatePeerHeartbeat("mqtt", true, true, t0, t0 + 28_000L, t0 + 33_000L)
+        )
+        assertEquals(
+            ClientLogic.PeerHeartbeatAction.TIMEOUT,
+            ClientLogic.evaluatePeerHeartbeat("mqtt", true, true, t0, t0 + 28_000L, t0 + 35_000L)
+        )
+    }
+
+    @Test
+    fun shouldRotateCfSocket_gatesByModeThresholdAndCooldown() {
+        val t0 = 200_000L
+        assertFalse(ClientLogic.shouldRotateCfSocket("p2p", 10_000L, 4_500L, 0L, 0L, t0))
+        assertFalse(ClientLogic.shouldRotateCfSocket("vps", 10_000L, 4_500L, 0L, 0L, t0))
+        assertFalse(ClientLogic.shouldRotateCfSocket("cf", 4_499L, 4_500L, 0L, 0L, t0))
+        assertTrue(ClientLogic.shouldRotateCfSocket("cf", 4_500L, 4_500L, 0L, 0L, t0))
+        assertFalse(ClientLogic.shouldRotateCfSocket("cf", 9_000L, 4_500L, t0 - 200L, 0L, t0))
+        assertFalse(ClientLogic.shouldRotateCfSocket("cf", 9_000L, 4_500L, 0L, t0 - 2_000L, t0))
+        assertTrue(ClientLogic.shouldRotateCfSocket("cf", 9_000L, 4_500L, t0 - 800L, t0 - 6_000L, t0))
+        // Age-based rotation at 45s even when idle (<4 KB)
+        assertFalse(ClientLogic.shouldRotateCfSocket("cf", 200L, 4_000L, 0L, 0L, t0, socketOpenedMonoMs = t0 - 30_000L))
+        assertTrue(ClientLogic.shouldRotateCfSocket("cf", 200L, 4_000L, 0L, 0L, t0, socketOpenedMonoMs = t0 - 45_000L))
+        // Call-setup freeze suppresses routine rotation under 12 KB hard cap, but still rotates >= 12 KB
+        assertFalse(ClientLogic.shouldRotateCfSocket("cf", 6_500L, 4_000L, 0L, 0L, t0, freezeUntilMonoMs = t0 + 10_000L))
+        assertTrue(ClientLogic.shouldRotateCfSocket("cf", 12_000L, 4_000L, 0L, 0L, t0, freezeUntilMonoMs = t0 + 10_000L))
+    }
+
+    @Test
+    fun orderChannelsForUi_preservesPriorityOrderAndOptionalPendingPin() {
+        val profiles = listOf(
+            ru.gsmbridge.shared.TransportProfile(id = "cf", type = "cf", enabled = false, priority = 0, addr = "https://a.workers.dev", relayClientToken = "c", e2eKey = "k"),
+            ru.gsmbridge.shared.TransportProfile(id = "p2p", type = "p2p", enabled = true, priority = 1, addr = "100.64.1.2:8765", e2eKey = "k"),
+            ru.gsmbridge.shared.TransportProfile(id = "mqtt", type = "mqtt", enabled = true, priority = 2, e2eKey = "k")
+        )
+        // Disabled #1 stays at #1 instead of being demoted
+        val idleOrder = ClientLogic.orderChannelsForUi(profiles, pendingSwitchType = null)
+        assertEquals(listOf("cf", "p2p", "mqtt", "vps"), idleOrder.map { it.first })
+
+        // Explicit drag/connect pins pending switch to top
+        val pinnedOrder = ClientLogic.orderChannelsForUi(profiles, pendingSwitchType = "p2p", pinPendingToTop = true)
+        assertEquals(listOf("p2p", "cf", "mqtt", "vps"), pinnedOrder.map { it.first })
+
+        // Disabling #1 keeps #1 in place while #2 connects
+        val inPlaceOrder = ClientLogic.orderChannelsForUi(profiles, pendingSwitchType = "p2p", pinPendingToTop = false)
+        assertEquals(listOf("cf", "p2p", "mqtt", "vps"), inPlaceOrder.map { it.first })
+    }
+
+    @Test
+    fun applyChannelToggle_keepsDisabledChannelInPlaceAndResolvesNextEnabled() {
+        val profiles = listOf(
+            ru.gsmbridge.shared.TransportProfile(id = "p2p", type = "p2p", enabled = true, priority = 0, addr = "100.64.1.2:8765", e2eKey = "k"),
+            ru.gsmbridge.shared.TransportProfile(id = "cf", type = "cf", enabled = true, priority = 1, addr = "https://a.workers.dev", relayClientToken = "c", e2eKey = "k"),
+            ru.gsmbridge.shared.TransportProfile(id = "mqtt", type = "mqtt", enabled = false, priority = 2, e2eKey = "k")
+        )
+        val afterDisableP2p = ClientLogic.applyChannelToggle(profiles, "p2p", nowEnabled = false)
+        assertTrue(afterDisableP2p != null)
+        // p2p remains at index 0 (priority 0) with enabled=false, while cf becomes the first enabled channel
+        assertEquals(listOf("p2p", "cf", "mqtt"), afterDisableP2p!!.map { it.type })
+        assertFalse(afterDisableP2p[0].enabled)
+        assertEquals("cf", afterDisableP2p.first { it.enabled }.type)
+
+        // Re-enabling p2p restores it as the highest-priority enabled channel without changing order
+        val afterReEnable = ClientLogic.applyChannelToggle(afterDisableP2p, "p2p", nowEnabled = true)!!
+        assertEquals(listOf("p2p", "cf", "mqtt"), afterReEnable.map { it.type })
+        assertEquals("p2p", afterReEnable.first { it.enabled }.type)
+
+        // Cannot disable the last remaining enabled channel
+        assertNull(ClientLogic.applyChannelToggle(afterDisableP2p, "cf", nowEnabled = false))
+    }
+
+    @Test
+    fun formatCallMetrics_combinesChannelPathRttLossAndBitrate() {
+        assertEquals(
+            "Cloudflare · TURN · 82 ms · 0.5% · 28 kbps",
+            ClientLogic.formatCallMetrics("Cloudflare", "TURN", 82, 0.5, 28)
+        )
+        assertEquals(
+            "Tailscale · P2P · 14 ms",
+            ClientLogic.formatCallMetrics("Tailscale", "P2P", 14, null, null)
+        )
+    }
+
+    @Test
+    fun evaluateAutoPriority_penalizesNoTurnAppliesHysteresisAndPreservesDisabledSlots() {
+        val p2p = ru.gsmbridge.shared.TransportProfile(id = "p2p", type = "p2p", enabled = true, priority = 0, addr = "100.64.1.2:8765", e2eKey = "k")
+        val cf = ru.gsmbridge.shared.TransportProfile(id = "cf", type = "cf", enabled = true, priority = 1, addr = "https://a.workers.dev", relayClientToken = "c", e2eKey = "k")
+        val mqttNoTurn = ru.gsmbridge.shared.TransportProfile(id = "mqtt", type = "mqtt", enabled = true, priority = 2, e2eKey = "k")
+        val vpsDisabled = ru.gsmbridge.shared.TransportProfile(id = "vps", type = "vps", enabled = false, priority = 3, addr = "https://v.example", relayClientToken = "c", e2eKey = "k")
+
+        // When on no-TURN Tone Relay and Cloudflare+TURN is reachable, Auto-Priority promotes Cloudflare and switches
+        val probes1 = mapOf(
+            "p2p" to ru.gsmbridge.shared.ChannelProbeResult(false, -1L, "timeout"),
+            "cf" to ru.gsmbridge.shared.ChannelProbeResult(true, 95L, "http_200"),
+            "mqtt" to ru.gsmbridge.shared.ChannelProbeResult(true, 80L, "mqtt_ok")
+        )
+        val dec1 = ClientLogic.evaluateAutoPriority(
+            profiles = listOf(mqttNoTurn.copy(priority = 0), vpsDisabled.copy(priority = 1), cf.copy(priority = 2), p2p.copy(priority = 3)),
+            probes = probes1,
+            activeMode = "mqtt",
+            phoneOnline = true,
+            cfHasTurn = true
+        )
+        // Disabled VPS remains untouched at index 1; enabled slots sort [cf, mqtt, p2p]
+        assertEquals(listOf("cf", "vps", "mqtt", "p2p"), dec1.orderedProfiles.map { it.type })
+        assertEquals("cf", dec1.shouldSwitchTo?.type)
+
+        // Anti-flap hysteresis: healthy Cloudflare (60 + 70 = 130) vs Tailscale (0 + 60 = 60, diff=70 < 100) does NOT flap
+        val probes2 = mapOf(
+            "p2p" to ru.gsmbridge.shared.ChannelProbeResult(true, 60L, "tcp_ok"),
+            "cf" to ru.gsmbridge.shared.ChannelProbeResult(true, 70L, "http_200"),
+            "mqtt" to ru.gsmbridge.shared.ChannelProbeResult(true, 90L, "mqtt_ok")
+        )
+        val decNoFlap = ClientLogic.evaluateAutoPriority(
+            profiles = listOf(cf.copy(priority = 0), p2p.copy(priority = 1), mqttNoTurn.copy(priority = 2)),
+            probes = probes2,
+            activeMode = "cf",
+            phoneOnline = true,
+            cfHasTurn = true
+        )
+        assertNull(decNoFlap.shouldSwitchTo)
+        // Hysteresis keeps current active channel pinned at #0 so FailoverController does not treat it as backup
+        assertEquals("cf", decNoFlap.orderedProfiles.first().type)
+
+        // Untested channel (probe == null) must never outrank a healthy reachable channel
+        val untestedP2pScore = ClientLogic.scoreChannelForAutoPriority(p2p, probe = null, cfHasTurn = true)
+        val healthyCfScore = ClientLogic.scoreChannelForAutoPriority(cf, probe = probes2["cf"], cfHasTurn = true)
+        assertTrue("Expected untested ($untestedP2pScore) > healthy ($healthyCfScore)", untestedP2pScore > healthyCfScore)
+
+        // Passive drop penalty: 2 recent drops on CF (+500) makes Tailscale win decisively -> switches
+        val decDrops = ClientLogic.evaluateAutoPriority(
+            profiles = listOf(cf.copy(priority = 0), p2p.copy(priority = 1), mqttNoTurn.copy(priority = 2)),
+            probes = probes2,
+            activeMode = "cf",
+            phoneOnline = true,
+            cfHasTurn = true,
+            recentDropsByType = mapOf("cf" to 2)
+        )
+        assertEquals("p2p", decDrops.shouldSwitchTo?.type)
+
+        // Shared Cloudflare TURN unlocked for Tone Relay boosts Tone Relay from SMS-only (1000) to voice tier (150)
+        val mqttVoiceScore = ClientLogic.scoreChannelForAutoPriority(
+            profile = mqttNoTurn,
+            probe = ru.gsmbridge.shared.ChannelProbeResult(true, 80L, "mqtt_ok"),
+            cfHasTurn = true,
+            mqttHasTurn = true
+        )
+        val mqttSmsOnlyScore = ClientLogic.scoreChannelForAutoPriority(
+            profile = mqttNoTurn,
+            probe = ru.gsmbridge.shared.ChannelProbeResult(true, 80L, "mqtt_ok"),
+            cfHasTurn = true,
+            mqttHasTurn = false
+        )
+        assertTrue("Expected voice-capable MQTT ($mqttVoiceScore) << SMS-only ($mqttSmsOnlyScore)", mqttVoiceScore < mqttSmsOnlyScore - 500)
+    }
+
+    @Test
+    fun appUpdater_statusAutoHideAndReopenClearBehavior() {
+        try {
+            val activeState = OtaUiState(active = true, percent = 50, status = "Uploading", target = OtaTarget.SERVER_LOCAL)
+            assertFalse(activeState.isExpired(1_000_000L))
+            AppUpdater.otaUiState = activeState
+            assertFalse(AppUpdater.clearFinishedOtaStatusIfIdle(serverWaiting = false))
+            assertEquals("Uploading", AppUpdater.otaUiState.status)
+
+            val doneState = OtaUiState(active = false, status = "Installed", expiresAtMonoMs = 500_000L)
+            assertFalse(doneState.isExpired(499_999L))
+            assertTrue(doneState.isExpired(500_000L))
+            AppUpdater.otaUiState = doneState
+            assertFalse(AppUpdater.clearFinishedOtaStatusIfIdle(serverWaiting = true))
+            assertTrue(AppUpdater.clearFinishedOtaStatusIfIdle(serverWaiting = false))
+            assertEquals("", AppUpdater.otaUiState.status)
+        } finally {
+            AppUpdater.otaUiState = OtaUiState()
+        }
+    }
+
+    @Test
+    fun formatSmsThreadTime_andCallTime_followSmartRelativeRules() {
+        val now = java.util.Calendar.getInstance().apply {
+            set(2026, java.util.Calendar.DECEMBER, 27, 18, 30, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        val todayTs = (now.clone() as java.util.Calendar).apply {
+            set(java.util.Calendar.HOUR_OF_DAY, 16)
+            set(java.util.Calendar.MINUTE, 5)
+        }.timeInMillis
+        val yesterdayTs = (now.clone() as java.util.Calendar).apply {
+            add(java.util.Calendar.DAY_OF_YEAR, -1)
+            set(java.util.Calendar.HOUR_OF_DAY, 15)
+            set(java.util.Calendar.MINUTE, 43)
+        }.timeInMillis
+        val sameYearTs = (now.clone() as java.util.Calendar).apply {
+            set(java.util.Calendar.MONTH, java.util.Calendar.OCTOBER)
+            set(java.util.Calendar.DAY_OF_MONTH, 9)
+        }.timeInMillis
+        val prevYearTs = (now.clone() as java.util.Calendar).apply {
+            set(java.util.Calendar.YEAR, 2025)
+            set(java.util.Calendar.MONTH, java.util.Calendar.DECEMBER)
+            set(java.util.Calendar.DAY_OF_MONTH, 25)
+        }.timeInMillis
+
+        assertEquals("16:05", ClientLogic.formatCallTime(todayTs, java.util.Locale("ru")))
+        assertEquals("16:05", ClientLogic.formatSmsThreadTime(todayTs, now.timeInMillis, "Вчера", java.util.Locale("ru")))
+        assertEquals("Вчера", ClientLogic.formatSmsThreadTime(yesterdayTs, now.timeInMillis, "Вчера", java.util.Locale("ru")))
+        assertEquals("Yesterday", ClientLogic.formatSmsThreadTime(yesterdayTs, now.timeInMillis, "Yesterday", java.util.Locale.US))
+
+        val ruSameYear = ClientLogic.formatSmsThreadTime(sameYearTs, now.timeInMillis, "Вчера", java.util.Locale("ru"))
+        assertTrue("Expected '9 окт' without trailing dot, got '$ruSameYear'", ruSameYear.startsWith("9 ") && !ruSameYear.endsWith("."))
+        assertEquals("Oct 9", ClientLogic.formatSmsThreadTime(sameYearTs, now.timeInMillis, "Yesterday", java.util.Locale.US))
+        assertEquals("25.12.25", ClientLogic.formatSmsThreadTime(prevYearTs, now.timeInMillis, "Вчера", java.util.Locale("ru")))
+    }
+
+    @Test
+    fun evaluateAutoPriority_penalizesCooldownAndServerUnreachableChannels() {
+        val cf = ru.gsmbridge.shared.TransportProfile(id = "cf", type = "cf", enabled = true, priority = 0, addr = "https://a.workers.dev", relayClientToken = "c", e2eKey = "k")
+        val mqtt = ru.gsmbridge.shared.TransportProfile(id = "mqtt", type = "mqtt", enabled = true, priority = 1, e2eKey = "k")
+        val probes = mapOf(
+            "cf" to ru.gsmbridge.shared.ChannelProbeResult(true, 60L, "ok"),
+            "mqtt" to ru.gsmbridge.shared.ChannelProbeResult(true, 180L, "mqtt_ok")
+        )
+        // Case 2A: CF pings green via /healthz, but is in cooldown (WSS/phone_online failure) -> stays on mqtt & never switches to cf
+        val decCooldown = ClientLogic.evaluateAutoPriority(
+            profiles = listOf(cf, mqtt),
+            probes = probes,
+            activeMode = "mqtt",
+            phoneOnline = true,
+            cfHasTurn = true,
+            cooldownTypes = setOf("cf")
+        )
+        assertNull(decCooldown.shouldSwitchTo)
+        assertEquals("mqtt", decCooldown.orderedProfiles.first().type)
+
+        // Case 2B: CF pings green from client, but Tone Server reports cf=false -> switches away from cf to mqtt
+        val decServerUnreachable = ClientLogic.evaluateAutoPriority(
+            profiles = listOf(cf, mqtt),
+            probes = probes,
+            activeMode = "cf",
+            phoneOnline = false,
+            cfHasTurn = true,
+            serverChannelHealth = mapOf("cf" to false)
+        )
+        assertEquals("mqtt", decServerUnreachable.shouldSwitchTo?.type)
+        assertEquals("mqtt", decServerUnreachable.orderedProfiles.first().type)
+    }
+
+    @Test
+    fun pairQrShared_emitsStructuredErrorCodesWithoutStaleVersionText() {
+        val outdated = ru.gsmbridge.shared.PairQrShared.parseJson("""{"v":1,"m":"p2p"}""").exceptionOrNull()
+        assertTrue(outdated is ru.gsmbridge.shared.PairQrShared.ParseException)
+        assertEquals(
+            ru.gsmbridge.shared.PairQrShared.ErrorCode.OUTDATED_QR,
+            (outdated as ru.gsmbridge.shared.PairQrShared.ParseException).code
+        )
+        assertFalse(outdated.message.orEmpty().contains("v0.5.1"))
     }
 }

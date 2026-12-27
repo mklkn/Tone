@@ -106,7 +106,7 @@ class BridgeUpdateServer(
     }
 
     private fun handleClient(sock: Socket) {
-        sock.soTimeout = 120_000
+        sock.soTimeout = 20_000
         sock.use { s ->
             val remoteIp = s.inetAddress?.hostAddress ?: ""
             if (!P2pWsServer.isTailscaleOrLoopback(remoteIp) || !P2pWsServer.isAllowedLocalAddress(s.localAddress)) {
@@ -193,7 +193,7 @@ class BridgeUpdateServer(
             }
             updateOtaStatus("")
             var handedOffToInstaller = false
-            val apkFile = File(otaDir.apply { mkdirs() }, "bridge_update.apk")
+            val apkFile = File(otaDir.apply { mkdirs() }, "bridge_update_${System.currentTimeMillis()}.apk")
             try {
                 runCatching {
                     if (apkFile.exists()) apkFile.delete()
@@ -387,6 +387,109 @@ class BridgeUpdateServer(
         private val installing = AtomicBoolean(false)
         private const val MAX_APK_BYTES = SharedHelpers.MAX_SERVER_APK_BYTES
         private const val ALLOWED_GH_PATH_PREFIX = "/mklkn/tone/releases/download/"
+        @Volatile private var staticCachedManifest: Pair<String, String>? = null
+
+        /** Returns FastCDC manifest JSON for the currently installed Tone Server APK (cached by mtime+size). */
+        fun loadInstalledManifestJson(context: Context): String {
+            val file = runCatching { File(context.applicationInfo.sourceDir) }.getOrNull()
+            if (file == null || !file.isFile || !file.canRead()) {
+                return """{"version":1,"gzip":true,"base_sha256":"","base_size":0,"chunks":[]}"""
+            }
+            val key = "${file.absolutePath}:${file.lastModified()}:${file.length()}"
+            staticCachedManifest?.takeIf { it.first == key }?.let { return it.second }
+            return runCatching {
+                val json = ApkDeltaCodec.serializeManifest(ApkDeltaCodec.indexFile(file))
+                staticCachedManifest = key to json
+                json
+            }.getOrElse {
+                """{"version":1,"gzip":true,"base_sha256":"","base_size":0,"chunks":[]}"""
+            }
+        }
+
+        /**
+         * Verifies and installs a pre-received OTA payload file (FastCDC delta+gzip, gzip, or raw APK)
+         * delivered over WebRTC DataChannel or E2E chunked relay transport.
+         */
+        fun applyAndInstallFromFile(
+            context: Context,
+            payloadFile: File,
+            expectedSha256: String,
+            deltaMode: Boolean,
+            gzipEncoded: Boolean,
+            baseSha256: String,
+            onLog: (String) -> Unit,
+            onResult: (ok: Boolean, detail: String) -> Unit
+        ) {
+            val cleanSha = expectedSha256.trim().lowercase()
+            if (!SHA256_REGEX.matches(cleanSha) || !payloadFile.isFile || payloadFile.length() <= 0L) {
+                runCatching { payloadFile.delete() }
+                onResult(false, "invalid_sha256_or_payload")
+                return
+            }
+            if (!installing.compareAndSet(false, true)) {
+                runCatching { payloadFile.delete() }
+                onResult(false, "update_in_progress")
+                return
+            }
+            updateOtaStatus("")
+            Thread({
+                var handedOff = false
+                val otaDir = File(context.cacheDir, "ota").apply { mkdirs() }
+                val apkFile = File(otaDir, "bridge_update_${System.currentTimeMillis()}.apk")
+                try {
+                    runCatching {
+                        if (apkFile.exists()) apkFile.delete()
+                        showOtaNotification(context, "Verifying update…", progress = -1)
+                        val baseApk = if (deltaMode) {
+                            val src = runCatching { File(context.applicationInfo.sourceDir) }.getOrNull()
+                            if (src == null || !src.isFile || !src.canRead()) error("base_unavailable")
+                            if (baseSha256.isNotBlank()) {
+                                val manifest = ApkDeltaCodec.parseManifest(loadInstalledManifestJson(context))
+                                if (manifest == null || !manifest.baseSha256.equals(baseSha256.trim(), ignoreCase = true)) {
+                                    error("base_changed")
+                                }
+                            }
+                            src
+                        } else null
+                        val md = MessageDigest.getInstance("SHA-256")
+                        payloadFile.inputStream().buffered(64 * 1024).use { input ->
+                            when {
+                                baseApk != null -> ApkDeltaCodec.applyDelta(
+                                    baseFile = baseApk,
+                                    deltaInput = input,
+                                    gzipCompressed = gzipEncoded,
+                                    outFile = apkFile,
+                                    maxBytes = MAX_APK_BYTES,
+                                    digest = md
+                                )
+                                gzipEncoded -> GZIPInputStream(input, 64 * 1024).use { gz ->
+                                    SharedHelpers.copyBounded(gz, apkFile, MAX_APK_BYTES, digest = md)
+                                }
+                                else -> SharedHelpers.copyBounded(input, apkFile, MAX_APK_BYTES, digest = md)
+                            }
+                        }
+                        val actualSha = md.digest().joinToString("") { "%02x".format(it) }
+                        if (actualSha != cleanSha) error("sha256_mismatch")
+                        val checkErr = verifyPackageAndSignature(context, apkFile)
+                        if (checkErr != null) error(checkErr)
+                        onLog("Relay OTA verified (SHA-256 + signature OK), running pm install...")
+                        handedOff = true
+                        onResult(true, "installing")
+                        runPmInstallAsync(context, apkFile, delayMs = 600L, onLog = onLog)
+                    }.onFailure { err ->
+                        runCatching { apkFile.delete() }
+                        val detail = (err.message ?: "server_error").take(120)
+                        updateOtaStatus("exit=1: $detail")
+                        onLog("Relay OTA err: $detail")
+                        showOtaNotification(context, "OTA failed: $detail", progress = null, ongoing = false)
+                        onResult(false, detail)
+                    }
+                } finally {
+                    runCatching { payloadFile.delete() }
+                    if (!handedOff) installing.set(false)
+                }
+            }, "tone-relay-ota-apply").start()
+        }
 
         private fun updateOtaStatus(status: String) {
             synchronized(otaStatusLock) {
@@ -469,7 +572,7 @@ class BridgeUpdateServer(
                 var handedOff = false
                 val dir = File(context.cacheDir, "ota").apply { mkdirs() }
                 val rawFile = File(dir, "gh_download.bin")
-                val apkFile = File(dir, "bridge_update.apk")
+                val apkFile = File(dir, "bridge_update_${System.currentTimeMillis()}.apk")
                 try {
                     runCatching {
                         if (rawFile.exists()) rawFile.delete()

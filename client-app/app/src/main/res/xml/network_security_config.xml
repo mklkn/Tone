@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Cleartext is only needed for dynamic Tailscale 100.64.0.0/10 P2P WS & port 8766 OTA. -->
+    <base-config cleartextTrafficPermitted="true" />
+    <!-- Enforce HTTPS/WSS on cloud relays, Cloudflare API, and GitHub release endpoints. -->
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="true">workers.dev</domain>
+        <domain includeSubdomains="true">cloudflare.com</domain>
+        <domain includeSubdomains="true">github.com</domain>
+        <domain includeSubdomains="true">githubusercontent.com</domain>
+    </domain-config>
+</network-security-config>

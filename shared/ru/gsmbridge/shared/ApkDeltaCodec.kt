@@ -217,7 +217,8 @@ object ApkDeltaCodec {
         digest: MessageDigest?
     ): Long {
         val baseLen = baseFile.length()
-        val dis = DataInputStream(BufferedInputStream(unwrapped, 64 * 1024))
+        val src = if (unwrapped is GZIPInputStream) unwrapped else BufferedInputStream(unwrapped, 64 * 1024)
+        val dis = DataInputStream(src)
         val magic = dis.readInt()
         if (magic != MAGIC) error("invalid_delta_magic")
 

@@ -46,8 +46,8 @@ android {
         applicationId = "ru.gsmbridge.client"
         minSdk = 29
         targetSdk = 34
-        versionCode = 24
-        versionName = "1.0.4"
+        versionCode = 25
+        versionName = "1.1.0"
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
@@ -78,7 +78,22 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+            val allowDebugRelease = (findProperty("allowDebugReleaseSigning")?.toString()?.equals("true", ignoreCase = true) == true)
+            signingConfig = signingConfigs.findByName("release")
+                ?: if (allowDebugRelease) signingConfigs.getByName("debug") else null
+        }
+    }
+
+    afterEvaluate {
+        val allowDebugRelease = (findProperty("allowDebugReleaseSigning")?.toString()?.equals("true", ignoreCase = true) == true)
+        tasks.matching { it.name.contains("Release", ignoreCase = true) && (it.name.startsWith("assemble") || it.name.startsWith("bundle") || it.name.startsWith("package")) }.configureEach {
+            doFirst {
+                if (!hasReleaseKey && !allowDebugRelease) {
+                    throw GradleException(
+                        "Release signing key is missing. Configure TONE_KEYSTORE_* / keystore.properties or pass -PallowDebugReleaseSigning=true explicitly."
+                    )
+                }
+            }
         }
     }
 
@@ -93,6 +108,7 @@ android {
 
     sourceSets {
         getByName("main").java.srcDir(rootProject.file("../shared"))
+        getByName("main").assets.srcDir(layout.buildDirectory.dir("generated/assets/cfWorker"))
     }
 
     testOptions {
@@ -114,4 +130,14 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
     testImplementation("org.robolectric:robolectric:4.13")
+}
+
+val syncCfWorkerAsset by tasks.registering(Copy::class) {
+    from(File(repoRootDir, "cf-relay/src/index.js"))
+    into(layout.buildDirectory.dir("generated/assets/cfWorker"))
+    rename { "cf-relay-worker.js" }
+}
+
+tasks.named("preBuild") {
+    dependsOn(syncCfWorkerAsset)
 }

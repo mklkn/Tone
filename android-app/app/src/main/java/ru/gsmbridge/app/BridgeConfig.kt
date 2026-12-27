@@ -4,6 +4,7 @@ import android.content.Context
 import org.json.JSONArray
 import ru.gsmbridge.shared.SharedHelpers
 import ru.gsmbridge.shared.TransportProfile
+import ru.gsmbridge.shared.TurnProfile
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.security.SecureRandom
@@ -13,7 +14,13 @@ class BridgeConfig(context: Context) {
     private val prefs = context.getSharedPreferences("gsm_bridge_prefs", Context.MODE_PRIVATE)
 
     var mode: String
-        get() = prefs.getString("mode", "p2p") ?: "p2p" // "p2p", "mqtt", "cf" or "vps"
+        get() {
+            val saved = prefs.getString("mode", null)
+            if (!saved.isNullOrBlank()) return saved
+            val resolved = resolveDefaultMode(null, detectTailscaleIp())
+            prefs.edit().putString("mode", resolved).apply()
+            return resolved
+        }
         set(value) = prefs.edit().putString("mode", value).apply()
 
     var cfWorkerUrl: String
@@ -97,6 +104,14 @@ class BridgeConfig(context: Context) {
         get() = prefs.getString("last_charge_target_state", null)?.takeIf { it.isNotBlank() }
         set(value) = prefs.edit().putString("last_charge_target_state", value.orEmpty()).apply()
 
+    var chargeLimitBootCount: Int
+        get() = prefs.getInt("charge_limit_boot_count", -1)
+        set(value) = prefs.edit().putInt("charge_limit_boot_count", value).apply()
+
+    var clientSupportsSmsAck: Boolean
+        get() = prefs.getBoolean("client_supports_sms_ack", false)
+        set(value) = prefs.edit().putBoolean("client_supports_sms_ack", value).apply()
+
     // Opt-in OEM background killer toggle (e.g. MIUI PowerKeeper / Huawei PowerGenie)
     var oemKillerDisabled: Boolean
         get() = prefs.getBoolean("oem_killer_disabled", false)
@@ -106,6 +121,40 @@ class BridgeConfig(context: Context) {
     var activeProfileId: String
         get() = prefs.getString("active_profile_id", "")?.trim().orEmpty()
         set(value) = prefs.edit().putString("active_profile_id", value.trim()).apply()
+
+    // Remembers last working public MQTT broker index (EMQX/HiveMQ) across reconnects
+    var lastWorkingMqttBrokerIdx: Int
+        get() = prefs.getInt("last_working_mqtt_broker_idx", 0).coerceAtLeast(0)
+        set(value) = prefs.edit().putInt("last_working_mqtt_broker_idx", value.coerceAtLeast(0)).apply()
+
+    // Cached Cloudflare Realtime ephemeral ICE JSON (24h TTL) shared across CF and Tone Relay
+    var cfIceServersJson: String
+        get() = prefs.getString("cf_ice_servers_json", "")?.trim().orEmpty()
+        set(value) = prefs.edit().putString("cf_ice_servers_json", value.trim()).apply()
+
+    var cfIceUpdatedAtMs: Long
+        get() = prefs.getLong("cf_ice_updated_at_ms", 0L)
+        set(value) = prefs.edit().putLong("cf_ice_updated_at_ms", value).apply()
+
+    fun getTurnProfiles(): List<TurnProfile> {
+        val raw = prefs.getString("turn_profiles_json", null)
+        if (raw != null) return TurnProfile.decodeList(raw)
+        var migrated = emptyList<TurnProfile>()
+        for (p in getTransportProfiles()) {
+            if (p.turnUrl.isNotBlank()) {
+                migrated = TurnProfile.migrateLegacyTurn(migrated, p.turnUrl, p.turnUser, p.turnPass, defaultName = "TURN (${p.displayTitle()})")
+            }
+        }
+        if (turnUrl.isNotBlank()) {
+            migrated = TurnProfile.migrateLegacyTurn(migrated, turnUrl, turnUser, turnPass, defaultName = "TURN")
+        }
+        if (migrated.isNotEmpty()) saveTurnProfiles(migrated)
+        return migrated
+    }
+
+    fun saveTurnProfiles(profiles: List<TurnProfile>) {
+        prefs.edit().putString("turn_profiles_json", TurnProfile.encodeList(profiles)).apply()
+    }
 
     /** Returns ordered list of saved transport profiles, seeding from legacy fields if needed. */
     fun getTransportProfiles(): List<TransportProfile> {
@@ -163,7 +212,9 @@ class BridgeConfig(context: Context) {
             mqttBrokerUrl = if (currentType == "mqtt") mqttBrokerUrl else existing?.mqttBrokerUrl.orEmpty(),
             turnUrl = if (currentType == "mqtt") turnUrl else existing?.turnUrl.orEmpty(),
             turnUser = if (currentType == "mqtt") turnUser else existing?.turnUser.orEmpty(),
-            turnPass = if (currentType == "mqtt") turnPass else existing?.turnPass.orEmpty()
+            turnPass = if (currentType == "mqtt") turnPass else existing?.turnPass.orEmpty(),
+            turnOrder = existing?.turnOrder ?: emptyList(),
+            disabledTurnIds = existing?.disabledTurnIds ?: emptySet()
         )
         val merged = if (makeCurrentPrimary) {
             TransportProfile.promotePrimary(list, updated)
@@ -301,6 +352,7 @@ class BridgeConfig(context: Context) {
     }
 
     fun migrateLegacyVpsTokenIfNeeded() {
+        if (prefs.getBoolean("vps_token_migrated_v1", false)) return
         if (mode == "vps" && vpsPhoneToken.isBlank() && serverBaseUrl.isNotBlank()) {
             val legacy = prefs.getString("bearer_token", "")?.trim().orEmpty()
             if (legacy.isNotBlank()) {
@@ -308,11 +360,8 @@ class BridgeConfig(context: Context) {
                 bearerToken = generateToken()
             }
         }
+        prefs.edit().putBoolean("vps_token_migrated_v1", true).apply()
     }
-
-    fun wsUrl(): String = SharedHelpers.buildRelayWsUrl(serverBaseUrl, "/ws/bridge/phone")
-
-    fun vpsWsUrl(path: String): String = SharedHelpers.buildRelayWsUrl(serverBaseUrl, path)
 
     fun cfWsUrl(path: String): String = SharedHelpers.buildRelayWsUrl(cfWorkerUrl, path)
 
@@ -338,6 +387,13 @@ class BridgeConfig(context: Context) {
             .distinct()
             .sortedByDescending { it.substringAfter(':').toLongOrNull() ?: 0L }
             .take(maxSize)
+
+        /** Smart fresh-install default: Tone Relay when Tailscale is absent so 1-QR onboarding works immediately. */
+        internal fun resolveDefaultMode(savedMode: String?, tailscaleIp: String?): String {
+            val clean = savedMode?.trim().orEmpty()
+            if (clean.isNotEmpty()) return clean
+            return if (tailscaleIp.isNullOrBlank()) "mqtt" else "p2p"
+        }
 
         fun generateToken(): String {
             val bytes = ByteArray(32)

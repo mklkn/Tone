@@ -331,6 +331,11 @@ class DiagEchoBridge private constructor(
     @Synchronized
     private fun ensureFactory(): PeerConnectionFactory {
         factory?.let { return it }
+        PeerConnectionFactory.initialize(
+            PeerConnectionFactory.InitializationOptions.builder(context)
+                .setEnableInternalTracer(false)
+                .createInitializationOptions()
+        )
         val createdApm = ExternalAudioProcessingFactory()
         createdApm.setCapturePostProcessing(object : ExternalAudioProcessingFactory.AudioProcessing {
             @Volatile private var rateHz = 16_000
@@ -425,6 +430,7 @@ class DiagEchoBridge private constructor(
             val rtcConfig = PeerConnection.RTCConfiguration(iceServers).apply {
                 sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
                 continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
+                enableIceGatheringOnAnyAddressPorts = true
             }
             val createdConnRef = AtomicReference<PeerConnection?>(null)
             val conn = createdFactory.createPeerConnection(rtcConfig, object : PeerConnection.Observer {
@@ -448,7 +454,9 @@ class DiagEchoBridge private constructor(
                 override fun onIceConnectionReceivingChange(b: Boolean) {}
                 override fun onIceGatheringChange(s: PeerConnection.IceGatheringState?) {}
                 override fun onIceCandidate(c: IceCandidate?) {
-                    if (c == null || activeCallId != callId) return
+                    val createdConn = createdConnRef.get()
+                    if (c == null || activeCallId != callId || (createdConn != null && pc !== createdConn)) return
+                    onLog("Diag WebRTC ICE cand: ${SharedHelpers.summarizeIceCandidate(c.sdp)}")
                     sendSignal("webrtc.ice", JSONObject().apply {
                         put("call_id", callId)
                         put("candidate", c.sdp)
@@ -472,6 +480,7 @@ class DiagEchoBridge private constructor(
                     val createdConn = createdConnRef.get()
                     val attached = synchronized(this@DiagEchoBridge) {
                         if (activeCallId != callId || (createdConn != null && pc !== createdConn)) return@synchronized false
+                        remoteSink?.let { prev -> runCatching { remoteTrack?.removeSink(prev) } }
                         remoteTrack = tr
                         remoteSink = sink
                         runCatching { tr.addSink(sink) }

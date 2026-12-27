@@ -49,8 +49,9 @@ Tone incorporates or bundles the following third-party software, libraries, icon
 
 ## Icons & Visual Assets
 
-- **Material Design Icons** — Apache-2.0 (https://github.com/google/material-design-icons)
+- **Google Material Symbols Rounded & Material Design Icons** — Apache-2.0 (https://fonts.google.com/icons, https://github.com/google/material-design-icons)
 - **Feather / Lucide outline icons** — MIT / ISC License (https://feathericons.com/, https://lucide.dev/)
+- **GitHub Mark & Simple Icons** — CC0-1.0 / Trademark Notice (https://simpleicons.org/). The GitHub Invertocat mark vector is sourced via Simple Icons (CC0-1.0). GitHub and the Invertocat logo are trademarks of GitHub, Inc., used strictly for nominative identification of GitHub Releases updates with no affiliation or endorsement.
 
 ### Cryptocurrency & Network Logos (Nominative Use)
 - **Bitcoin (BTC) logo** — CC0 / Public Domain

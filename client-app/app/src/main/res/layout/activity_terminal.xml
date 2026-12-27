@@ -10,11 +10,13 @@
     <!-- Top bar -->
     <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="60dp"
+        android:layout_height="wrap_content"
+        android:minHeight="60dp"
         android:background="@color/surface"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingHorizontal="8dp">
+        android:paddingHorizontal="8dp"
+        android:paddingVertical="6dp">
 
         <ImageButton
             android:id="@+id/btnTermBack"
@@ -61,8 +63,8 @@
 
         <ImageButton
             android:id="@+id/btnTermCopy"
-            android:layout_width="44dp"
-            android:layout_height="44dp"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
             android:background="?attr/selectableItemBackgroundBorderless"
             android:contentDescription="@string/terminal_copy"
             android:src="@drawable/ic_copy"
@@ -70,8 +72,8 @@
 
         <ImageButton
             android:id="@+id/btnTermClear"
-            android:layout_width="44dp"
-            android:layout_height="44dp"
+            android:layout_width="48dp"
+            android:layout_height="48dp"
             android:background="?attr/selectableItemBackgroundBorderless"
             android:contentDescription="@string/terminal_clear"
             android:src="@drawable/ic_delete"

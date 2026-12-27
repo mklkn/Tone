@@ -128,7 +128,7 @@ class DualSimManager(private val context: Context) {
             val ss: SignalStrength? = runCatching { subTm.signalStrength }.getOrNull()
             val level = ss?.level ?: -1
             val dbm = if (Build.VERSION.SDK_INT >= 29) {
-                ss?.cellSignalStrengths?.firstOrNull()?.dbm
+                ss?.cellSignalStrengths?.firstOrNull()?.dbm?.takeIf { it in -150..-1 }
             } else null
             arr.put(JSONObject().apply {
                 put("sim_slot", sub.simSlotIndex)

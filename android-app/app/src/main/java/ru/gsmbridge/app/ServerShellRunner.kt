@@ -10,7 +10,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 class ServerShellRunner(
     private val maxOutputBytes: Int = 256 * 1024,
-    private val chunkBytes: Int = 8 * 1024,
+    private val chunkBytes: Int = 2 * 1024,
     private val flushIntervalMs: Long = 150L,
     private val defaultTimeoutSec: Int = 30,
     private val maxTimeoutSec: Int = 120,
@@ -19,10 +19,20 @@ class ServerShellRunner(
         val script = "kill_tree() { for c in \$(pgrep -P \"\$1\" 2>/dev/null); do kill_tree \"\$c\"; done; kill -9 \"\$1\" 2>/dev/null; }; " +
             "kill_tree $pid; pkill -9 -P $pid 2>/dev/null; kill -9 -$pid $pid 2>/dev/null"
         RootHelper.exec(script, 5)
+    },
+    private val shPidKiller: (Int) -> Unit = { pid ->
+        val script = "kill_tree() { for c in \$(pgrep -P \"\$1\" 2>/dev/null); do kill_tree \"\$c\"; done; kill -9 \"\$1\" 2>/dev/null; }; " +
+            "kill_tree $pid; pkill -9 -P $pid 2>/dev/null; kill -9 -$pid $pid 2>/dev/null"
+        runCatching {
+            val p = ProcessBuilder("/system/bin/sh", "-c", script).redirectErrorStream(true).start()
+            p.waitFor(5, TimeUnit.SECONDS)
+            runCatching { p.destroyForcibly() }
+        }
     }
 ) {
     private class ActiveExec(
         val execId: String,
+        val useRoot: Boolean,
         val emitExitOnce: (code: Int, timedOut: Boolean, truncated: Boolean) -> Unit,
         var process: Process? = null,
         var rootPid: Int? = null,
@@ -43,15 +53,15 @@ class ServerShellRunner(
         if (useRoot) {
             listOf("su", "-c", "echo ${PID_MARKER}\$\$; $command")
         } else {
-            listOf("/system/bin/sh", "-c", command)
+            listOf("/system/bin/sh", "-c", "echo ${PID_MARKER}\$\$; $command")
         }
 
     private fun isCurrentExec(exec: ActiveExec): Boolean =
         synchronized(lock) { activeExec === exec }
 
-    private fun killRootPidAsync(pid: Int) {
+    private fun killPidTreeAsync(pid: Int, useRoot: Boolean) {
         if (pid <= 0) return
-        Thread({ runCatching { rootPidKiller(pid) } }, "tone-shell-kill-$pid").apply {
+        Thread({ runCatching { if (useRoot) rootPidKiller(pid) else shPidKiller(pid) } }, "tone-shell-kill-$pid").apply {
             isDaemon = true
             start()
         }
@@ -72,7 +82,7 @@ class ServerShellRunner(
                 runCatching { onExit(execId, code, isTimedOut, isTruncated) }
             }
         }
-        val exec = ActiveExec(execId = execId, emitExitOnce = emitExitOnce)
+        val exec = ActiveExec(execId = execId, useRoot = useRoot, emitExitOnce = emitExitOnce)
         synchronized(lock) {
             if (activeExec != null) return false
             activeExec = exec
@@ -117,7 +127,7 @@ class ServerShellRunner(
                             val rootPid = synchronized(lock) {
                                 if (activeExec === exec) exec.rootPid else null
                             }
-                            if (rootPid != null) killRootPidAsync(rootPid)
+                            if (rootPid != null) killPidTreeAsync(rootPid, exec.useRoot)
                             runCatching { started.destroy() }
                             runCatching { started.destroyForcibly() }
                             runCatching { started.inputStream.close() }
@@ -192,7 +202,7 @@ class ServerShellRunner(
                     }
                 }
 
-                var awaitingPidLine = useRoot
+                var awaitingPidLine = true
                 var pidScanLines = 0
                 var skippingLongLine = false
                 val pidHeaderBuf = ByteArrayOutputStream(64)
@@ -212,7 +222,7 @@ class ServerShellRunner(
                                 true
                             }
                         }
-                        if (killedMeanwhile) killRootPidAsync(pid)
+                        if (killedMeanwhile) killPidTreeAsync(pid, exec.useRoot)
                         return
                     }
                     appendOutputBytes(raw, 0, raw.size)
@@ -315,24 +325,31 @@ class ServerShellRunner(
     }
 
     fun kill(execId: String? = null): Boolean {
-        val killed = synchronized(lock) {
+        val emitExit: (Int, Boolean, Boolean) -> Unit
+        val rootPid: Int?
+        val useRoot: Boolean
+        val proc: Process?
+        val worker: Thread?
+        synchronized(lock) {
             val current = activeExec ?: return false
             if (execId != null && current.execId != execId) return false
             activeExec = null
-            current
+            emitExit = current.emitExitOnce
+            rootPid = current.rootPid
+            useRoot = current.useRoot
+            proc = current.process
+            worker = current.workerThread
         }
-        val rootPid = killed.rootPid
         if (rootPid != null && rootPid > 0) {
-            killRootPidAsync(rootPid)
+            killPidTreeAsync(rootPid, useRoot)
         }
-        val proc = killed.process
         if (proc != null) {
             runCatching { proc.destroy() }
             runCatching { proc.destroyForcibly() }
             runCatching { proc.inputStream.close() }
         }
-        runCatching { killed.workerThread?.interrupt() }
-        killed.emitExitOnce(-1, false, false)
+        runCatching { worker?.interrupt() }
+        emitExit(-1, false, false)
         return true
     }
 

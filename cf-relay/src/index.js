@@ -8,6 +8,7 @@ const ICE_ERROR_CACHE_MS = 60_000;
 const TURN_TTL_SEC = 86_400;
 const DEFAULT_STUN = [{ urls: ["stun:stun.cloudflare.com:3478"] }];
 const ROOM_HEX_RE = /^[0-9a-f]{32}$/;
+const CLIENT_ID_RE = /^[A-Za-z0-9_-]{1,32}$/;
 const encoder = new TextEncoder();
 
 function hexFromBytes(buf) {
@@ -60,11 +61,10 @@ async function isPhoneAuthorized(request, env) {
   return timingSafeEqualStr(await sha256Hex(token), await sha256Hex(rawPhoneToken));
 }
 
-function jsonResp(obj, status = 200) {
-  return new Response(JSON.stringify(obj), {
-    status,
-    headers: { "content-type": "application/json; charset=utf-8" },
-  });
+function jsonResp(obj, status = 200, extraHeaders = null) {
+  const headers = { "content-type": "application/json; charset=utf-8" };
+  if (extraHeaders) Object.assign(headers, extraHeaders);
+  return new Response(JSON.stringify(obj), { status, headers });
 }
 
 function ctrlMsg(type, payload) {
@@ -135,10 +135,12 @@ export class ToneRelayDO extends DurableObject {
     const now = Date.now();
     const keyId = (this.env.TURN_KEY_ID || "").trim();
     const apiToken = (this.env.TURN_KEY_API_TOKEN || "").trim();
+    const tokenHash = apiToken ? (await sha256Hex(apiToken)).slice(0, 16) : "";
     const cached = await this.ctx.storage.get("ice_cache");
     if (
       cached &&
       cached.keyId === keyId &&
+      cached.tokenHash === tokenHash &&
       cached.expMs > now &&
       Array.isArray(cached.iceServers) &&
       cached.iceServers.length > 0
@@ -150,10 +152,10 @@ export class ToneRelayDO extends DurableObject {
       (Array.isArray(s?.urls) ? s.urls : [s?.urls]).some((u) => typeof u === "string" && (u.startsWith("turn:") || u.startsWith("turns:")))
     );
     if (hasTurn) {
-      await this.ctx.storage.put("ice_cache", { keyId, iceServers, expMs: now + ICE_CACHE_MS });
+      await this.ctx.storage.put("ice_cache", { keyId, tokenHash, iceServers, expMs: now + ICE_CACHE_MS });
     } else if (keyId && apiToken) {
       // Short negative cache so transient TURN API failures don't hammer Cloudflare on every call.
-      await this.ctx.storage.put("ice_cache", { keyId, iceServers, expMs: now + ICE_ERROR_CACHE_MS });
+      await this.ctx.storage.put("ice_cache", { keyId, tokenHash, iceServers, expMs: now + ICE_ERROR_CACHE_MS });
     } else if (cached && typeof this.ctx.storage.delete === "function") {
       await this.ctx.storage.delete("ice_cache");
     }
@@ -161,14 +163,50 @@ export class ToneRelayDO extends DurableObject {
   }
 
   async fetch(request) {
+    const mode = request.headers.get("x-tone-mode") || "main";
+    const role = request.headers.get("x-tone-role") || "";
+    if (mode === "ice") return this.handleIceRequest(role, request);
+    if (mode === "status") return this.handleStatusRequest(role, request);
     if ((request.headers.get("upgrade") || "").toLowerCase() !== "websocket") {
       return jsonResp({ ok: false, error: "websocket_required" }, 426);
     }
-    const mode = request.headers.get("x-tone-mode") || "main";
-    const role = request.headers.get("x-tone-role") || "";
     const room = request.headers.get("x-tone-room") || "";
     if (mode === "pair") return this.handlePairUpgrade(role, room);
     return this.handleMainUpgrade(role, request);
+  }
+
+  async handleStatusRequest(role, request) {
+    const noStore = { "cache-control": "no-store" };
+    if (role !== "phone" && role !== "client") return jsonResp({ ok: false, error: "bad_role" }, 400, noStore);
+    if (role === "client") {
+      const provided = extractClientToken(request);
+      const expectedEnv = (this.env.CLIENT_TOKEN || "").trim();
+      const expected = expectedEnv || (await this.ctx.storage.get("client_token")) || "";
+      if (!provided || !expected || !timingSafeEqualStr(await sha256Hex(provided), await sha256Hex(expected))) {
+        return jsonResp({ ok: false, error: "unauthorized" }, 401, noStore);
+      }
+    }
+    return jsonResp({
+      ok: true,
+      mode: "cf-e2e-relay",
+      auth: true,
+      phone_online: this.openSockets("phone").length > 0,
+    }, 200, noStore);
+  }
+
+  async handleIceRequest(role, request) {
+    const noStore = { "cache-control": "no-store" };
+    if (role !== "phone" && role !== "client") return jsonResp({ ok: false, error: "bad_role" }, 400, noStore);
+    if (role === "client") {
+      const provided = extractClientToken(request);
+      const expectedEnv = (this.env.CLIENT_TOKEN || "").trim();
+      const expected = expectedEnv || (await this.ctx.storage.get("client_token")) || "";
+      if (!provided || !expected || !timingSafeEqualStr(await sha256Hex(provided), await sha256Hex(expected))) {
+        return jsonResp({ ok: false, error: "unauthorized" }, 401, noStore);
+      }
+    }
+    const iceServers = await this.getCachedIceServers();
+    return jsonResp({ ok: true, ice_servers: iceServers }, 200, noStore);
   }
 
   async handleMainUpgrade(role, request) {
@@ -183,12 +221,27 @@ export class ToneRelayDO extends DurableObject {
       }
     }
 
-    const pair = new WebSocketPair();
-    const [client, server] = Object.values(pair);
-    const iceServers = await this.getCachedIceServers();
+    const url = new URL(request.url);
+    const isRotate = url.searchParams.get("rotate") === "1";
+    let seq = 0;
+    if (role === "phone") {
+      seq = (this.phoneUpgradeSeq || 0) + 1;
+      this.phoneUpgradeSeq = seq;
+    }
+
+    const iceServers = isRotate ? null : await this.getCachedIceServers();
 
     if (role === "phone") {
-      const clientToken = await this.getOrCreateClientToken();
+      if (seq !== this.phoneUpgradeSeq) {
+        return new Response("Superseded", { status: 409 });
+      }
+      const clientToken = isRotate ? null : await this.getOrCreateClientToken();
+      if (seq !== this.phoneUpgradeSeq) {
+        return new Response("Superseded", { status: 409 });
+      }
+      const pair = new WebSocketPair();
+      const [client, server] = Object.values(pair);
+      const hadPhones = this.openSockets("phone").length > 0;
       this.ctx.acceptWebSocket(server, ["phone"]);
       for (const old of this.ctx.getWebSockets("phone")) {
         if (old !== server) {
@@ -197,24 +250,47 @@ export class ToneRelayDO extends DurableObject {
       }
       const clients = this.openSockets("client");
       const clientCount = clients.length;
-      safeSend(server, ctrlMsg("relay.welcome", {
+      const welcomePayload = {
         phone_online: true,
         pc_online: clientCount > 0,
         client_count: clientCount,
-        client_token: clientToken,
-        ice_servers: iceServers,
-      }));
-      for (const c of clients) {
-        safeSend(c, ctrlMsg("relay.presence", { online: true }));
+      };
+      if (clientToken) welcomePayload.client_token = clientToken;
+      if (iceServers) welcomePayload.ice_servers = iceServers;
+      safeSend(server, ctrlMsg("relay.welcome", welcomePayload));
+      if (!isRotate || !hadPhones) {
+        for (const c of clients) {
+          safeSend(c, ctrlMsg("relay.presence", { online: true }));
+        }
       }
-    } else {
-      this.ctx.acceptWebSocket(server, ["client"]);
-      const phones = this.openSockets("phone");
-      const allClients = this.openSockets("client");
-      safeSend(server, ctrlMsg("relay.welcome", {
-        phone_online: phones.length > 0,
-        ice_servers: iceServers,
-      }));
+      return new Response(null, { status: 101, webSocket: client });
+    }
+
+    const rawCid = (url.searchParams.get("cid") || request.headers.get("x-client-id") || "").trim();
+    const cid = CLIENT_ID_RE.test(rawCid) ? rawCid : "";
+    const cidTag = cid ? `cid:${cid}` : "";
+    const tags = cidTag ? ["client", cidTag] : ["client"];
+
+    const pair = new WebSocketPair();
+    const [client, server] = Object.values(pair);
+    const hadSameScope = cidTag ? this.openSockets(cidTag).length > 0 : this.openSockets("client").length > 0;
+    this.ctx.acceptWebSocket(server, tags);
+    if (isRotate) {
+      const toReplace = cidTag ? this.ctx.getWebSockets(cidTag) : this.ctx.getWebSockets("client");
+      for (const old of toReplace) {
+        if (old !== server) {
+          try { old.close(4000, "replaced"); } catch {}
+        }
+      }
+    }
+    const phones = this.openSockets("phone");
+    const allClients = this.openSockets("client");
+    const welcomePayload = {
+      phone_online: phones.length > 0,
+    };
+    if (iceServers) welcomePayload.ice_servers = iceServers;
+    safeSend(server, ctrlMsg("relay.welcome", welcomePayload));
+    if (!isRotate || !hadSameScope) {
       for (const p of phones) {
         safeSend(p, ctrlMsg("relay.presence", { online: true, count: allClients.length }));
       }
@@ -246,12 +322,20 @@ export class ToneRelayDO extends DurableObject {
     }
 
     if (role === "client") {
-      const savedRoom = (await this.ctx.storage.get("room")) || "";
-      const expiresAt = (await this.ctx.storage.get("expiresAt")) || 0;
-      const used = (await this.ctx.storage.get("used")) || false;
-      const servers = this.openSockets("pair-server");
-      const clients = this.openSockets("pair-client");
-      if (!room || savedRoom !== room || used || expiresAt <= now || servers.length === 0 || clients.length > 0) {
+      if (!room || this.openSockets("pair-server").length === 0 || this.openSockets("pair-client").length > 0) {
+        return jsonResp({ ok: false, error: "pair_unavailable" }, 410);
+      }
+      const state = await this.ctx.storage.get(["room", "expiresAt", "used"]);
+      const savedRoom = state.get("room") || "";
+      const expiresAt = state.get("expiresAt") || 0;
+      const used = state.get("used") || false;
+      if (
+        savedRoom !== room ||
+        used ||
+        expiresAt <= now ||
+        this.openSockets("pair-server").length === 0 ||
+        this.openSockets("pair-client").length > 0
+      ) {
         return jsonResp({ ok: false, error: "pair_unavailable" }, 410);
       }
       await this.ctx.storage.put("used", true);
@@ -267,9 +351,13 @@ export class ToneRelayDO extends DurableObject {
   async webSocketMessage(ws, message) {
     const tags = this.ctx.getTags(ws);
     const isPair = tags.includes("pair-server") || tags.includes("pair-client");
+    if (!isPair && typeof message !== "string") return;
     const limit = isPair ? MAX_PAIR_MSG_BYTES : MAX_MAIN_MSG_BYTES;
-    const byteLen = typeof message === "string" ? encoder.encode(message).length : message.byteLength;
-    if (byteLen > limit) return;
+    if (typeof message === "string") {
+      if (message.length > limit || encoder.encode(message).length > limit) return;
+    } else if (message.byteLength > limit) {
+      return;
+    }
 
     if (isPair) {
       const targetTag = tags.includes("pair-server") ? "pair-client" : "pair-server";
@@ -279,7 +367,7 @@ export class ToneRelayDO extends DurableObject {
       return;
     }
 
-    if (typeof message === "string" && message.length < 256 && message.includes("relay.ice_request")) {
+    if (message.length < 256 && message.includes("relay.ice_request")) {
       try {
         const obj = JSON.parse(message);
         if (obj?.type === "relay.ice_request") {
@@ -291,7 +379,7 @@ export class ToneRelayDO extends DurableObject {
     }
 
     // Drop any other JSON frame so peers cannot spoof relay.* control messages (E2E frames are opaque Base64).
-    if (typeof message === "string" && message.trimStart().startsWith("{")) {
+    if (message.trimStart().startsWith("{")) {
       return;
     }
 
@@ -309,6 +397,7 @@ export class ToneRelayDO extends DurableObject {
   }
 
   async webSocketError(ws) {
+    try { ws.close(1011, "error"); } catch {}
     await this.handleSocketGone(ws);
   }
 
@@ -321,6 +410,7 @@ export class ToneRelayDO extends DurableObject {
           try { c.close(1000, "pair_closed"); } catch {}
         }
         await this.ctx.storage.deleteAll();
+        await this.ctx.storage.deleteAlarm?.();
       }
       return;
     }
@@ -340,6 +430,13 @@ export class ToneRelayDO extends DurableObject {
   }
 
   async alarm() {
+    const expiresAt = await this.ctx.storage.get("expiresAt");
+    if (expiresAt && expiresAt > Date.now()) {
+      if (typeof this.ctx.storage.setAlarm === "function") {
+        await this.ctx.storage.setAlarm(expiresAt);
+      }
+      return;
+    }
     for (const s of [...this.ctx.getWebSockets("pair-server"), ...this.ctx.getWebSockets("pair-client")]) {
       try { s.close(1000, "expired"); } catch {}
     }
@@ -352,6 +449,46 @@ export default {
     const url = new URL(request.url);
     if (url.pathname === "/healthz") {
       return jsonResp({ ok: true, mode: "cf-e2e-relay" });
+    }
+    if (url.pathname === "/status") {
+      if (await isPhoneAuthorized(request, env)) {
+        const stub = env.RELAY_DO.get(env.RELAY_DO.idFromName("main"));
+        const h = new Headers(request.headers);
+        h.set("x-tone-mode", "status");
+        h.set("x-tone-role", "phone");
+        return stub.fetch(new Request(request.url, { headers: h }));
+      }
+      const provided = extractClientToken(request);
+      if (!provided) return jsonResp({ ok: false, error: "unauthorized" }, 401, { "cache-control": "no-store" });
+      const expectedEnv = (env.CLIENT_TOKEN || "").trim();
+      if (expectedEnv && !timingSafeEqualStr(await sha256Hex(provided), await sha256Hex(expectedEnv))) {
+        return jsonResp({ ok: false, error: "unauthorized" }, 401, { "cache-control": "no-store" });
+      }
+      const stub = env.RELAY_DO.get(env.RELAY_DO.idFromName("main"));
+      const h = new Headers(request.headers);
+      h.set("x-tone-mode", "status");
+      h.set("x-tone-role", "client");
+      return stub.fetch(new Request(request.url, { headers: h }));
+    }
+    if (url.pathname === "/ice") {
+      if (await isPhoneAuthorized(request, env)) {
+        const stub = env.RELAY_DO.get(env.RELAY_DO.idFromName("main"));
+        const h = new Headers(request.headers);
+        h.set("x-tone-mode", "ice");
+        h.set("x-tone-role", "phone");
+        return stub.fetch(new Request(request.url, { headers: h }));
+      }
+      const provided = extractClientToken(request);
+      if (!provided) return jsonResp({ ok: false, error: "unauthorized" }, 401, { "cache-control": "no-store" });
+      const expectedEnv = (env.CLIENT_TOKEN || "").trim();
+      if (expectedEnv && !timingSafeEqualStr(await sha256Hex(provided), await sha256Hex(expectedEnv))) {
+        return jsonResp({ ok: false, error: "unauthorized" }, 401, { "cache-control": "no-store" });
+      }
+      const stub = env.RELAY_DO.get(env.RELAY_DO.idFromName("main"));
+      const h = new Headers(request.headers);
+      h.set("x-tone-mode", "ice");
+      h.set("x-tone-role", "client");
+      return stub.fetch(new Request(request.url, { headers: h }));
     }
     if ((request.headers.get("upgrade") || "").toLowerCase() !== "websocket") {
       return jsonResp({ ok: false, error: "not_found" }, 404);

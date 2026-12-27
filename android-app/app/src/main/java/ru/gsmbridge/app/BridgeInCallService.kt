@@ -11,8 +11,11 @@ import android.telecom.TelecomManager
 import android.telecom.VideoProfile
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicReference
 
 class BridgeInCallService : InCallService() {
+
+    private data class PendingOutgoing(val callId: String, val simSlot: Int, val createdAtMs: Long)
 
     companion object {
         private const val PENDING_OUTGOING_TTL_MS = 15_000L
@@ -20,22 +23,16 @@ class BridgeInCallService : InCallService() {
         @Volatile var instance: BridgeInCallService? = null
         @Volatile var currentCall: Call? = null
         @Volatile var currentCallId: String? = null
-        @Volatile var pendingOutgoingCallId: String? = null
-        @Volatile var pendingOutgoingSlot: Int = -1
-        @Volatile private var pendingOutgoingCallIdAtMs: Long = 0L
+        private val pendingOutgoing = AtomicReference<PendingOutgoing?>(null)
         @Volatile var phoneMicMuted: Boolean = false
         var onCallEvent: ((event: String, callId: String, simSlot: Int, number: String, state: String) -> Unit)? = null
 
         fun setPendingOutgoingCall(callId: String, simSlot: Int) {
-            pendingOutgoingCallId = callId
-            pendingOutgoingSlot = simSlot
-            pendingOutgoingCallIdAtMs = SystemClock.elapsedRealtime()
+            pendingOutgoing.set(PendingOutgoing(callId, simSlot, SystemClock.elapsedRealtime()))
         }
 
         fun clearPendingOutgoingCallId() {
-            pendingOutgoingCallId = null
-            pendingOutgoingSlot = -1
-            pendingOutgoingCallIdAtMs = 0L
+            pendingOutgoing.set(null)
         }
 
         internal fun resetHalMutesWith(setter: (String) -> Unit) {
@@ -83,7 +80,7 @@ class BridgeInCallService : InCallService() {
     }
 
     private fun handleSelectPhoneAccount(call: Call, explicitSlot: Int? = null) {
-        val slot = explicitSlot ?: pendingSlotsByCall[call] ?: pendingOutgoingSlot
+        val slot = explicitSlot ?: pendingSlotsByCall[call] ?: (pendingOutgoing.get()?.simSlot ?: -1)
         val handle = if (slot >= 0) dualSim.getPhoneAccountHandleForSlot(slot) else null
         if (handle != null) {
             call.phoneAccountSelected(handle, false)
@@ -109,7 +106,7 @@ class BridgeInCallService : InCallService() {
                 Call.STATE_DISCONNECTED -> "ended"
                 else -> return
             }
-            if (state == Call.STATE_ACTIVE && config.routingMode != "phone_and_pc") {
+            if ((state == Call.STATE_DIALING || state == Call.STATE_ACTIVE) && config.routingMode != "phone_and_pc") {
                 enforceSilentBridgeAudio(silenceRinger = false)
                 scheduleSilentReapply()
             }
@@ -140,17 +137,15 @@ class BridgeInCallService : InCallService() {
         @Suppress("DEPRECATION")
         val state = call.state
         val isIncoming = call.details.callDirection == Call.Details.DIRECTION_INCOMING || state == Call.STATE_RINGING
-        val hasActivePrimary = currentCall != null && currentCall != call
-        val pendingAt = pendingOutgoingCallIdAtMs
-        if (pendingOutgoingCallId != null && pendingAt > 0L && (SystemClock.elapsedRealtime() - pendingAt) > PENDING_OUTGOING_TTL_MS) {
-            clearPendingOutgoingCallId()
-        }
+        val hasActivePrimary = currentCall?.takeIf { callIds.containsKey(it) } != null && currentCall != call
         var matchedSlot = -1
-        val callId = if (!isIncoming && !hasActivePrimary && pendingOutgoingCallId != null) {
-            matchedSlot = pendingOutgoingSlot
-            val id = pendingOutgoingCallId!!
-            clearPendingOutgoingCallId()
-            id
+        val pending = if (!isIncoming) pendingOutgoing.getAndSet(null) else null
+        val freshPending = pending?.takeIf {
+            it.createdAtMs <= 0L || (SystemClock.elapsedRealtime() - it.createdAtMs) <= PENDING_OUTGOING_TTL_MS
+        }
+        val callId = if (freshPending != null) {
+            matchedSlot = freshPending.simSlot
+            freshPending.callId
         } else {
             UUID.randomUUID().toString()
         }
@@ -190,7 +185,9 @@ class BridgeInCallService : InCallService() {
             if (config.routingMode != "phone_and_pc" && !hasActivePrimary) {
                 enforceSilentBridgeAudio(silenceRinger = false)
             }
-            onCallEvent?.invoke("call.state", callId, slot, num, "dialing")
+            if (state != Call.STATE_NEW) {
+                onCallEvent?.invoke("call.state", callId, slot, num, "dialing")
+            }
         }
     }
 
@@ -350,10 +347,14 @@ class BridgeInCallService : InCallService() {
             am.isMicrophoneMute = false
             phoneMicMuted = false
             userOverrodeMicMute = false
-            runCatching { am.adjustStreamVolume(AudioManager.STREAM_VOICE_CALL, AudioManager.ADJUST_UNMUTE, 0) }
-            prevVoiceCallVol?.let { runCatching { am.setStreamVolume(AudioManager.STREAM_VOICE_CALL, it, 0) } }
-            runCatching { am.adjustStreamVolume(AudioManager.STREAM_RING, AudioManager.ADJUST_UNMUTE, 0) }
-            prevRingVol?.let { runCatching { am.setStreamVolume(AudioManager.STREAM_RING, it, 0) } }
+            prevVoiceCallVol?.let {
+                runCatching { am.adjustStreamVolume(AudioManager.STREAM_VOICE_CALL, AudioManager.ADJUST_UNMUTE, 0) }
+                runCatching { am.setStreamVolume(AudioManager.STREAM_VOICE_CALL, it, 0) }
+            }
+            prevRingVol?.let {
+                runCatching { am.adjustStreamVolume(AudioManager.STREAM_RING, AudioManager.ADJUST_UNMUTE, 0) }
+                runCatching { am.setStreamVolume(AudioManager.STREAM_RING, it, 0) }
+            }
             prevSpeakerOn?.let {
                 @Suppress("DEPRECATION")
                 am.isSpeakerphoneOn = it
@@ -368,6 +369,11 @@ class BridgeInCallService : InCallService() {
 
     override fun onDestroy() {
         restoreRinger()
+        callIds.clear()
+        pendingSlotsByCall.clear()
+        currentCall = null
+        currentCallId = null
+        clearPendingOutgoingCallId()
         instance = null
         super.onDestroy()
     }

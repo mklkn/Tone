@@ -1,14 +1,26 @@
 package ru.gsmbridge.client
 
 import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
 import ru.gsmbridge.shared.SharedHelpers
 import ru.gsmbridge.shared.TransportProfile
+import ru.gsmbridge.shared.TurnProfile
+import java.security.KeyStore
+import java.security.SecureRandom
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 
 class ClientPrefs(context: Context) {
     // MODE_PRIVATE is used intentionally over deprecated EncryptedSharedPreferences for reliable unattended BOOT_COMPLETED recovery after power loss.
     private val prefs = context.getSharedPreferences("gsm_client_prefs", Context.MODE_PRIVATE)
+    private val profilesLock = Any()
+    @Volatile private var cachedTransportProfiles: List<TransportProfile>? = null
 
     var connectionMode: String
         get() = prefs.getString("connection_mode", "p2p") ?: "p2p" // "p2p", "mqtt", "cf" or "vps"
@@ -25,6 +37,147 @@ class ClientPrefs(context: Context) {
     var cfE2eKey: String
         get() = ClientLogic.sanitizeToken(prefs.getString("cf_e2e_key", "").orEmpty())
         set(v) = prefs.edit().putString("cf_e2e_key", ClientLogic.sanitizeToken(v)).apply()
+
+    var cfApiToken: String
+        get() {
+            val enc = prefs.getString("cf_api_token_enc", null)
+            if (!enc.isNullOrBlank()) {
+                return SecretBox.decrypt(enc)?.let { ClientLogic.sanitizeToken(it) }.orEmpty()
+            }
+            val legacy = ClientLogic.sanitizeToken(prefs.getString("cf_api_token", "").orEmpty())
+            if (legacy.isNotEmpty()) {
+                val sealed = SecretBox.encrypt(legacy)
+                if (sealed != null) {
+                    prefs.edit().putString("cf_api_token_enc", sealed).remove("cf_api_token").apply()
+                }
+            }
+            return legacy
+        }
+        set(v) {
+            val clean = ClientLogic.sanitizeToken(v)
+            if (clean.isEmpty()) {
+                prefs.edit().remove("cf_api_token_enc").remove("cf_api_token").apply()
+                return
+            }
+            val sealed = SecretBox.encrypt(clean)
+            if (sealed != null) {
+                prefs.edit().putString("cf_api_token_enc", sealed).remove("cf_api_token").apply()
+            } else {
+                prefs.edit().remove("cf_api_token_enc").putString("cf_api_token", clean).apply()
+            }
+        }
+
+    /** Stable random client instance ID used as `?cid=` during Cloudflare WS rotation so multi-client sockets stay isolated. */
+    val clientInstanceId: String
+        get() {
+            val existing = prefs.getString("client_instance_id", "")?.trim().orEmpty()
+            if (existing.isNotEmpty()) return existing
+            val bytes = ByteArray(6)
+            SecureRandom().nextBytes(bytes)
+            val generated = bytes.joinToString("") { "%02x".format(it) }
+            prefs.edit().putString("client_instance_id", generated).apply()
+            return generated
+        }
+
+    private object SecretBox {
+        private const val KEYSTORE = "AndroidKeyStore"
+        private const val ALIAS = "tone_cf_api_token_v1"
+        private const val TRANSFORMATION = "AES/GCM/NoPadding"
+
+        private fun getOrCreateKey(): SecretKey? = runCatching {
+            val ks = KeyStore.getInstance(KEYSTORE).apply { load(null) }
+            (ks.getKey(ALIAS, null) as? SecretKey)?.let { return@runCatching it }
+            val kg = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE)
+            kg.init(
+                KeyGenParameterSpec.Builder(
+                    ALIAS,
+                    KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+                )
+                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                    .setKeySize(256)
+                    .build()
+            )
+            kg.generateKey()
+        }.getOrNull()
+
+        fun encrypt(plain: String): String? = runCatching {
+            val key = getOrCreateKey() ?: return null
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.ENCRYPT_MODE, key)
+            val iv = cipher.iv ?: return null
+            val ct = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
+            val ivB64 = Base64.encodeToString(iv, Base64.NO_WRAP)
+            val ctB64 = Base64.encodeToString(ct, Base64.NO_WRAP)
+            "v1:$ivB64:$ctB64"
+        }.getOrNull()
+
+        fun decrypt(encoded: String): String? = runCatching {
+            val parts = encoded.split(':')
+            if (parts.size != 3 || parts[0] != "v1") return null
+            val key = getOrCreateKey() ?: return null
+            val iv = Base64.decode(parts[1], Base64.NO_WRAP)
+            val ct = Base64.decode(parts[2], Base64.NO_WRAP)
+            val cipher = Cipher.getInstance(TRANSFORMATION)
+            cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, iv))
+            String(cipher.doFinal(ct), Charsets.UTF_8)
+        }.getOrNull()
+    }
+
+    var cfIceServersJson: String
+        get() = prefs.getString("cf_ice_servers_json", "")?.trim().orEmpty()
+        set(v) = prefs.edit().putString("cf_ice_servers_json", v.trim()).apply()
+
+    var cfIceUpdatedAtMs: Long
+        get() = prefs.getLong("cf_ice_updated_at_ms", 0L)
+        set(v) = prefs.edit().putLong("cf_ice_updated_at_ms", v).apply()
+
+    fun getTurnProfiles(): List<TurnProfile> {
+        val raw = prefs.getString("turn_profiles_json", null)
+        if (raw != null) return TurnProfile.decodeList(raw)
+        var migrated = emptyList<TurnProfile>()
+        for (p in getTransportProfiles()) {
+            if (p.turnUrl.isNotBlank()) {
+                migrated = TurnProfile.migrateLegacyTurn(migrated, p.turnUrl, p.turnUser, p.turnPass, defaultName = "TURN (${p.displayTitle()})")
+            }
+        }
+        if (turnUrl.isNotBlank()) {
+            migrated = TurnProfile.migrateLegacyTurn(migrated, turnUrl, turnUser, turnPass, defaultName = "TURN")
+        }
+        if (migrated.isNotEmpty()) saveTurnProfiles(migrated)
+        return migrated
+    }
+
+    fun saveTurnProfiles(profiles: List<TurnProfile>) {
+        prefs.edit().putString("turn_profiles_json", TurnProfile.encodeList(profiles)).apply()
+    }
+
+    /** Returns true when cached Cloudflare Realtime TURN JSON exists and is within its 20h freshness window. */
+    fun hasFreshCachedCfTurn(nowMs: Long = System.currentTimeMillis()): Boolean {
+        val raw = cfIceServersJson
+        val updatedAt = cfIceUpdatedAtMs
+        if (raw.isBlank() || updatedAt <= 0L) return false
+        val age = (nowMs - updatedAt).coerceAtLeast(0L)
+        if (age >= 20 * 3600_000L) return false
+        return raw.contains("turn:", ignoreCase = true) || raw.contains("turns:", ignoreCase = true)
+    }
+
+    /**
+     * Checks whether [channelType] ("cf" or "mqtt") currently has at least one enabled TURN profile
+     * (including shared built-in Cloudflare Realtime TURN when available).
+     */
+    fun hasEnabledTurnForChannel(channelType: String, cfDynamicHasTurn: Boolean?): Boolean {
+        val cfBuiltInAvail = when {
+            cfDynamicHasTurn == true -> true
+            cfDynamicHasTurn == false && channelType == "cf" -> false
+            else -> hasFreshCachedCfTurn()
+        }
+        val chProf = getTransportProfiles().firstOrNull { it.type == channelType }
+        val resolved = TurnProfile.resolveForChannel(getTurnProfiles(), chProf, cfBuiltInAvailable = cfBuiltInAvail)
+        if (resolved.any { it.enabled }) return true
+        // Fallback check for unmigrated legacy turnUrl on mqtt
+        return channelType == "mqtt" && SharedHelpers.sanitizeTurnUrl(turnUrl) != null && getTurnProfiles().isEmpty()
+    }
 
     var mqttToken: String
         get() = ClientLogic.sanitizeToken(prefs.getString("mqtt_token", "").orEmpty())
@@ -66,6 +219,13 @@ class ClientPrefs(context: Context) {
         get() = ClientLogic.sanitizeToken(prefs.getString("vps_e2e_key", "").orEmpty())
         set(v) = prefs.edit().putString("vps_e2e_key", ClientLogic.sanitizeToken(v)).apply()
 
+    /** Purges any legacy plaintext phone tokens persisted by older versions. */
+    fun clearLegacyRelayPhoneTokens() {
+        if (prefs.contains("cf_phone_token") || prefs.contains("vps_phone_token")) {
+            prefs.edit().remove("cf_phone_token").remove("vps_phone_token").apply()
+        }
+    }
+
     var defaultSimSlot: Int
         get() = ClientLogic.normalizeSimSlot(prefs.getInt("default_sim_slot", 0))
         set(v) = prefs.edit().putInt("default_sim_slot", ClientLogic.normalizeSimSlot(v)).apply()
@@ -99,21 +259,31 @@ class ClientPrefs(context: Context) {
         set(v) = prefs.edit().putString("active_profile_id", v.trim()).apply()
 
     fun getTransportProfiles(): List<TransportProfile> {
-        val decoded = TransportProfile.decodeList(prefs.getString("transport_profiles_json", null))
-        if (decoded.isNotEmpty()) return decoded
-        return buildProfilesFromLegacyFields()
+        cachedTransportProfiles?.let { return it }
+        return synchronized(profilesLock) {
+            cachedTransportProfiles?.let { return@synchronized it }
+            val decoded = TransportProfile.decodeList(prefs.getString("transport_profiles_json", null))
+            val result = if (decoded.isNotEmpty()) decoded else buildProfilesFromLegacyFields()
+            cachedTransportProfiles = result
+            result
+        }
     }
 
     fun saveTransportProfiles(profiles: List<TransportProfile>) {
-        val norm = TransportProfile.normalizeOrder(profiles)
-        prefs.edit().putString("transport_profiles_json", TransportProfile.encodeList(norm, includeServerSecrets = false)).apply()
+        synchronized(profilesLock) {
+            val norm = TransportProfile.normalizeOrder(profiles)
+            cachedTransportProfiles = norm
+            prefs.edit().putString("transport_profiles_json", TransportProfile.encodeList(norm, includeServerSecrets = false)).apply()
+        }
     }
 
     fun upsertProfile(profile: TransportProfile) {
-        val list = getTransportProfiles().toMutableList()
-        val idx = list.indexOfFirst { it.id == profile.id }
-        if (idx >= 0) list[idx] = profile else list.add(profile)
-        saveTransportProfiles(list)
+        synchronized(profilesLock) {
+            val list = getTransportProfiles().toMutableList()
+            val idx = list.indexOfFirst { it.id == profile.id }
+            if (idx >= 0) list[idx] = profile else list.add(profile)
+            saveTransportProfiles(list)
+        }
     }
 
     fun activeE2eKey(): String = when (connectionMode) {
@@ -124,7 +294,7 @@ class ClientPrefs(context: Context) {
         else -> token.ifBlank { mqttToken }
     }
 
-    fun syncLegacyFieldsIntoProfiles(makeCurrentPrimary: Boolean = true) {
+    fun syncLegacyFieldsIntoProfiles(makeCurrentPrimary: Boolean = true) = synchronized(profilesLock) {
         val list = getTransportProfiles().toMutableList()
         val m = connectionMode
         val existing = list.firstOrNull { it.id == activeProfileId && it.type == m }
@@ -164,7 +334,9 @@ class ClientPrefs(context: Context) {
             mqttBrokerUrl = if (m == "mqtt") mqttBrokerUrl else existing?.mqttBrokerUrl.orEmpty(),
             turnUrl = if (m == "mqtt") turnUrl else existing?.turnUrl.orEmpty(),
             turnUser = if (m == "mqtt") turnUser else existing?.turnUser.orEmpty(),
-            turnPass = if (m == "mqtt") turnPass else existing?.turnPass.orEmpty()
+            turnPass = if (m == "mqtt") turnPass else existing?.turnPass.orEmpty(),
+            turnOrder = existing?.turnOrder.orEmpty(),
+            disabledTurnIds = existing?.disabledTurnIds.orEmpty()
         )
         val merged = if (makeCurrentPrimary) {
             TransportProfile.promotePrimary(list, updated)
@@ -191,7 +363,7 @@ class ClientPrefs(context: Context) {
      * Merges backup profiles pushed by Tone Server in `phone.welcome` (especially the auto-provisioned
      * Tone Relay (E2E) profile) without altering the client's current primary transport.
      */
-    fun mergeRemoteBackupProfiles(profilesArr: JSONArray?, mqttBackupKey: String) {
+    fun mergeRemoteBackupProfiles(profilesArr: JSONArray?, mqttBackupKey: String) = synchronized(profilesLock) {
         val current = getTransportProfiles().toMutableList()
         val remoteList = mutableListOf<TransportProfile>()
         if (profilesArr != null) {
@@ -225,7 +397,9 @@ class ClientPrefs(context: Context) {
                     mqttBrokerUrl = rp.mqttBrokerUrl.ifBlank { ex.mqttBrokerUrl },
                     turnUrl = rp.turnUrl.ifBlank { ex.turnUrl },
                     turnUser = rp.turnUser.ifBlank { ex.turnUser },
-                    turnPass = rp.turnPass.ifBlank { ex.turnPass }
+                    turnPass = rp.turnPass.ifBlank { ex.turnPass },
+                    turnOrder = ex.turnOrder.ifEmpty { rp.turnOrder },
+                    disabledTurnIds = ex.disabledTurnIds.ifEmpty { rp.disabledTurnIds }
                 )
                 current[idx] = updated
                 updated
@@ -346,6 +520,22 @@ class ClientPrefs(context: Context) {
     var clientEnabled: Boolean
         get() = prefs.getBoolean("client_enabled", true)
         set(v) = prefs.edit().putBoolean("client_enabled", v).apply()
+
+    var autoPriorityEnabled: Boolean
+        get() = prefs.getBoolean("auto_priority_enabled", false)
+        set(v) = prefs.edit().putBoolean("auto_priority_enabled", v).apply()
+
+    var autoPriorityBestWifi: String
+        get() = prefs.getString("auto_priority_best_wifi", "")?.trim().orEmpty()
+        set(v) = prefs.edit().putString("auto_priority_best_wifi", v.trim()).apply()
+
+    var autoPriorityBestCellular: String
+        get() = prefs.getString("auto_priority_best_cellular", "")?.trim().orEmpty()
+        set(v) = prefs.edit().putString("auto_priority_best_cellular", v.trim()).apply()
+
+    var lastWorkingMqttBrokerIdx: Int
+        get() = prefs.getInt("last_working_mqtt_broker_idx", 0).coerceAtLeast(0)
+        set(v) = prefs.edit().putInt("last_working_mqtt_broker_idx", v.coerceAtLeast(0)).apply()
 
     // "dark" | "auto" | "light"
     var themeMode: String

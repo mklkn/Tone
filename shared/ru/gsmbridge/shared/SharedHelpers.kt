@@ -23,12 +23,21 @@ import java.util.zip.ZipInputStream
 /** Small shared WebRTC and network helpers used by both Tone Server and Tone Client. */
 object SharedHelpers {
     const val MAX_SERVER_APK_BYTES = 60L * 1024L * 1024L
+
+    /** Monotonic clock in ms that advances across Android Doze (elapsedRealtime) with JVM test fallback. */
+    fun monoMs(): Long {
+        val elapsed = runCatching { android.os.SystemClock.elapsedRealtime() }.getOrDefault(0L)
+        return if (elapsed > 0L) elapsed else System.nanoTime() / 1_000_000L
+    }
     const val MAGISK_APK_ENTRY = "system/priv-app/GsmBridge/GsmBridge.apk"
     private const val IO_BUF_BYTES = 256 * 1024
     private val opusRtpmapRegex = Regex("^a=rtpmap:(\\d+)\\s+opus/48000(?:/\\d+)?[ \\t]*\\r?$", setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE))
     private val fmtpLineRegex = Regex("^a=fmtp:(\\d+)\\s+([^\\r\\n]+)", setOf(RegexOption.IGNORE_CASE, RegexOption.MULTILINE))
     private val anySchemePrefixRegex = Regex("^[a-z][a-z0-9+.-]*://", RegexOption.IGNORE_CASE)
-    private val turnUrlRegex = Regex("^(?:turns?|stuns?):[^\\s,]+$", RegexOption.IGNORE_CASE)
+    private val turnUrlRegex = Regex(
+        "^turns?:(\\[[0-9a-fA-F:.]+]|[^\\s,:/?@#\\[\\]]+)(?::(\\d{1,5}))?(?:\\?[^\\s,#]*)?$",
+        RegexOption.IGNORE_CASE
+    )
 
     fun copyBounded(
         input: InputStream,
@@ -79,6 +88,7 @@ object SharedHelpers {
                 }
                 return extractedApkOut to md.digest().joinToString("") { "%02x".format(it) }
             } else if (zf.getEntry("AndroidManifest.xml") != null) {
+                if (pickedFile.length() > maxBytes) error("File exceeds limit of ${maxBytes / (1024 * 1024)} MB")
                 pickedFile
             } else {
                 error("File does not look like a Tone Server APK or Magisk ZIP")
@@ -248,11 +258,43 @@ object SharedHelpers {
         }
     }
 
-    /** Validates and trims a STUN/TURN URI, rejecting blank strings, whitespace, commas, or unknown schemes. */
+    /**
+     * Unified anti-TSPU WebSocket rotation policy shared by Tone Relay (MQTT) and Cloudflare relay clients.
+     */
+    fun shouldRotateRelaySocket(
+        bytesOnSocket: Long,
+        socketAgeMs: Long,
+        sinceLastRotateMs: Long,
+        sinceLastFailMs: Long,
+        nowMonoMs: Long = 0L,
+        freezeUntilMonoMs: Long = 0L,
+        byteThreshold: Long = 4_000L,
+        hardByteCap: Long = 12_000L,
+        ageThresholdMs: Long = 45_000L,
+        minIntervalMs: Long = 600L,
+        failBackoffMs: Long = 5_000L
+    ): Boolean {
+        if (sinceLastRotateMs < minIntervalMs || sinceLastFailMs < failBackoffMs) return false
+        if (freezeUntilMonoMs > 0L && nowMonoMs < freezeUntilMonoMs) {
+            return hardByteCap > 0L && bytesOnSocket >= hardByteCap
+        }
+        val byteHit = byteThreshold > 0L && bytesOnSocket >= byteThreshold
+        val ageHit = ageThresholdMs > 0L && socketAgeMs >= ageThresholdMs
+        return byteHit || ageHit
+    }
+
+    /** Validates and trims a TURN/TURNS URI (RFC 7065), requiring a non-empty host and valid optional port 1..65535. */
     fun sanitizeTurnUrl(raw: String): String? {
         val trimmed = raw.trim()
-        if (trimmed.isEmpty() || trimmed.contains(',') || trimmed.any { it.isWhitespace() }) return null
-        return if (turnUrlRegex.matches(trimmed)) trimmed else null
+        val m = turnUrlRegex.matchEntire(trimmed) ?: return null
+        val host = m.groupValues[1]
+        if (host.startsWith("[") && !host.contains(':')) return null
+        val portStr = m.groupValues[2]
+        if (portStr.isNotEmpty()) {
+            val port = portStr.toIntOrNull() ?: return null
+            if (port !in 1..65535) return null
+        }
+        return trimmed
     }
 
     /** Parses a plaintext Cloudflare relay.* control frame; returns null for E2E ciphertext or other JSON. */
@@ -341,19 +383,6 @@ object SharedHelpers {
     }
 
     /**
-     * Normalizes BatteryManager CURRENT_NOW sign across HALs (MediaTek/Redmi invert charging/discharging):
-     * positive while charging (e.g. 1600 mA), negative while discharging (e.g. -70 mA).
-     */
-    fun normalizeBatteryCurrentMa(rawMa: Int, isCharging: Boolean, isDischarging: Boolean): Int {
-        val mag = kotlin.math.abs(rawMa.toLong()).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-        return when {
-            isCharging -> mag
-            isDischarging -> -mag
-            else -> rawMa
-        }
-    }
-
-    /**
      * Normalizes BatteryManager CURRENT_NOW sign across HALs using learned [chargingCurrentSign]
      * (+1 when charging is positive, -1 when inverted as on MediaTek/Redmi), including idle/bypass readings.
      */
@@ -385,5 +414,36 @@ object SharedHelpers {
             putBoolean(extraKey, true)
         }
         cm.setPrimaryClip(clip)
+    }
+
+    /** Formats a privacy-safe diagnostic summary for an ICE candidate (e.g. "srflx udp 100.x"). */
+    fun summarizeIceCandidate(sdp: String): String {
+        val parts = sdp.trim().split(Regex("\\s+"))
+        if (parts.size < 8) return "cand"
+        val proto = parts[2].lowercase(Locale.ROOT)
+        val ip = parts[4]
+        val typIdx = parts.indexOf("typ")
+        val typ = if (typIdx >= 0 && typIdx + 1 < parts.size) parts[typIdx + 1] else "?"
+        val scope = when {
+            isTailscaleOrLoopback(ip) -> if (ip.startsWith("100.")) "100.x" else if (ip.contains(':')) "ts6" else "lo"
+            ip.startsWith("192.168.") || ip.startsWith("10.") || ip.startsWith("172.") -> "lan"
+            ip.contains(':') -> "v6"
+            else -> "pub"
+        }
+        return "$typ $proto $scope"
+    }
+
+    /**
+     * Skips dead-weight host TCP ICE candidates on WAN relays (Cloudflare / Tone Relay)
+     * to keep WebRTC signaling compact (critical under ISP 16 KB TLS thresholds).
+     */
+    fun shouldSkipIceCandidateForRelay(mode: String, candidateSdp: String): Boolean {
+        if (mode != "cf" && mode != "mqtt") return false
+        val parts = candidateSdp.trim().split(Regex("\\s+"))
+        if (parts.size < 8) return false
+        val proto = parts[2].lowercase(Locale.ROOT)
+        val typIdx = parts.indexOf("typ")
+        val typ = if (typIdx >= 0 && typIdx + 1 < parts.size) parts[typIdx + 1].lowercase(Locale.ROOT) else ""
+        return typ == "host" && proto == "tcp"
     }
 }

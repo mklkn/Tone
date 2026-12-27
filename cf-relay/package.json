@@ -5,6 +5,10 @@
   "type": "module",
   "scripts": {
     "test": "node test_worker.mjs",
-    "deploy": "wrangler deploy"
+    "deploy": "wrangler deploy",
+    "dev": "wrangler dev"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
   }
 }

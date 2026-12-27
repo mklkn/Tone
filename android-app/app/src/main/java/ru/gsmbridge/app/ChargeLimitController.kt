@@ -24,6 +24,9 @@ class ChargeLimitController(
     initialMode: String = "",
     initialLastTarget: String? = null,
     initialUnsupported: Boolean = false,
+    initialBootCount: Int = -1,
+    currentBootCount: Int = -1,
+    private val onBootCountChanged: (Int) -> Unit = {},
     private val persistState: (paused: Boolean?, mode: String, target: String?) -> Unit = { _, _, _ -> },
     private val onUnsupportedChanged: (Boolean) -> Unit = {},
     private val setCharging: (
@@ -56,6 +59,24 @@ class ChargeLimitController(
         private set
     @Volatile var unsupported: Boolean = initialUnsupported
         private set
+
+    /** True whenever charging is actively paused OR a 4s discharge verification probe is in flight. */
+    val isPauseOrProbing: Boolean
+        get() = paused == true || pendingDischargeTarget != null
+
+    init {
+        if (currentBootCount > 0 && initialBootCount != currentBootCount) {
+            onBootCountChanged(currentBootCount)
+            // After a device reboot mid-discharge, kernel /proc and /sys nodes reset to charging:
+            // clear persisted paused state so the next 80% tick won't falsely blacklist a working node.
+            if (initialBootCount > 0 && paused == true) {
+                paused = null
+                mode = ""
+                lastTarget = null
+                save()
+            }
+        }
+    }
 
     fun resetSupport() {
         unsupported = false
@@ -225,11 +246,15 @@ class ChargeLimitController(
                 }
                 lastRestoreOk = ok
                 lastRestoreDetail = detail
-                paused = false
-                mode = ""
-                lastTarget = null
-                save()
-                onLog("Charge limit disabled — charging restored (ok=$ok: $detail)")
+                if (ok) {
+                    paused = false
+                    mode = ""
+                    lastTarget = null
+                    save()
+                    onLog("Charge limit disabled — charging restored ($detail)")
+                } else {
+                    onLog("Charge limit disable restore failed (will retry): $detail")
+                }
             } else if (mode.isNotEmpty()) {
                 mode = ""
                 save()
@@ -328,8 +353,9 @@ class ChargeLimitController(
                 save()
                 onLog("Charge limit: $batteryPct% -> resumed charging ($target)")
             } else {
-                markUnsupported()
-                onLog("Charge limit resume failed: $target")
+                // Never markUnsupported() on a transient su failure while resuming charging:
+                // keep retrying on subsequent 20s ticks so a 24/7 server can never drain to 0%.
+                onLog("Charge limit resume failed (will retry): $target")
             }
         }
     }

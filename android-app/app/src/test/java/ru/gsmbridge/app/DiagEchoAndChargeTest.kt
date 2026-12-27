@@ -361,11 +361,13 @@ class DiagEchoAndChargeTest {
     }
 
     @Test
-    fun cfDeployUrl_pointsToRepoRootForCloudflareOneClickDeploy() {
-        assertEquals(
-            "https://deploy.workers.cloudflare.com/?url=https://github.com/mklkn/tone",
-            ru.gsmbridge.shared.TransportProfile.CF_DEPLOY_URL
-        )
+    fun cfDeployUrl_pointsToCloudflareApiTokensForDirectAutoDeploy() {
+        val url = ru.gsmbridge.shared.TransportProfile.CF_DEPLOY_URL
+        assertTrue(url.startsWith("https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys="))
+        assertTrue(url.contains("workers_scripts"))
+        assertTrue(url.contains("account_settings"))
+        assertTrue(url.contains("realtime_admin"))
+        assertTrue(url.contains("accountId=*"))
     }
 
     @Test
@@ -394,5 +396,71 @@ class DiagEchoAndChargeTest {
         assertTrue(script.contains("/proc/mtk_battery_cmd/current_cmd"))
         assertTrue(script.contains("/sys/class/power_supply/battery/input_suspend"))
         assertFalse("Restore-all script must not exit after first node", script.contains("exit 0; fi; if"))
+    }
+
+    @Test
+    fun chargeLimitController_resumeFailureDoesNotMarkUnsupportedAndRetries() = runBlocking {
+        var failFirst = true
+        var restoreCalls = 0
+        val ctrl = ChargeLimitController(
+            isEnabled = { true },
+            setEnabledConfig = {},
+            initialPaused = true,
+            initialMode = "discharge",
+            setCharging = { _, _, _, _ -> true to "en_power_path" },
+            isDischargingNow = { true },
+            restoreAllCharging = {
+                restoreCalls++
+                if (failFirst) {
+                    failFirst = false
+                    false to "su_timeout"
+                } else {
+                    true to "en_power_path"
+                }
+            },
+            delayFn = {}
+        )
+        // Transient su failure at 60% must NOT markUnsupported and must keep paused=true
+        ctrl.check(batteryPct = 60, plugged = false, activelyCharging = false)
+        assertFalse(ctrl.unsupported)
+        assertEquals(true, ctrl.paused)
+        assertEquals(1, restoreCalls)
+
+        // Next 20s tick retries and succeeds
+        ctrl.check(batteryPct = 59, plugged = false, activelyCharging = false)
+        assertFalse(ctrl.unsupported)
+        assertEquals(false, ctrl.paused)
+        assertEquals(2, restoreCalls)
+    }
+
+    @Test
+    fun chargeLimitController_rebootClearsPausedWithoutBlacklistingAndProbingFlagTracks4sWindow() = runBlocking {
+        var savedBoot = -1
+        var sawProbingDuringDelay = false
+        lateinit var ctrl: ChargeLimitController
+        ctrl = ChargeLimitController(
+            isEnabled = { true },
+            setEnabledConfig = {},
+            initialPaused = true,
+            initialMode = "discharge",
+            initialLastTarget = "en_power_path",
+            initialBootCount = 5,
+            currentBootCount = 6,
+            onBootCountChanged = { savedBoot = it },
+            setCharging = { _, skip, _, _ ->
+                assertFalse("Reboot must not blacklist working en_power_path", "en_power_path" in skip)
+                true to "en_power_path"
+            },
+            isDischargingNow = { true },
+            delayFn = {
+                sawProbingDuringDelay = ctrl.isPauseOrProbing
+            }
+        )
+        assertEquals(6, savedBoot)
+        assertNull("Reboot mid-discharge should clear stale persisted paused state", ctrl.paused)
+
+        ctrl.check(batteryPct = 82, plugged = true, activelyCharging = true)
+        assertTrue("isPauseOrProbing must be true during 4s discharge verification window", sawProbingDuringDelay)
+        assertEquals(true, ctrl.paused)
     }
 }

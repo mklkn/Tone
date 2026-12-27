@@ -12,13 +12,15 @@ import kotlin.math.abs
 /** Pure testable helpers shared by ClientDb, ClientService, and MainActivity. */
 object ClientLogic {
 
-    private val otpKeywordRegex = Regex(
-        """(?iu)(?<!\p{L})(?:код|code|otp|парол[ья]|password|pin(?:code|код)?|подтвержд\p{L}*|verification)(?!\p{L})[^0-9]{0,20}(\d{3,4}[-\s]\d{3,4}|\d{4,8})(?!\d)"""
+    private val otpKeywordAnchorRegex = Regex(
+        """(?iu)(?<!\p{L})(?:код|code|otp|парол[ья]|password|pin(?:code|код)?|подтвержд\p{L}*|verification)(?!\p{L})"""
     )
+    private val otpTokenRegex = Regex("""(?<!\d)(\d{3,4}[-\s]\d{3,4}|\d{4,8})(?!\d)""")
     private val otpAfterDigitRegex = Regex(
         """(?iu)(?<!\d)(\d{3,4}[-\s]\d{3,4}|\d{4,8})(?!\d)\s*(?:—|-|:)?\s*(?:ваш\s+)?(?:код|code|otp|парол[ья]|для\s+входа|confirmation)(?!\p{L})"""
     )
     private val standaloneOtpRegex = Regex("""(?<!\d)(\d{4,6})(?!\d)""")
+    private val phoneNumberRegex = Regex("""(?<!\d)(?:\+\d{1,3}[\s\-()]*)?(?:\d{1,4}[\s\-()]+){2,}\d{2,4}(?!\d)""")
     private val cardMaskPrefixRegex = Regex("""(?iu)(?:[*•·]\s*|(?:карт\p{L}*|card|сч[её]т\p{L}*)\s*[*•·#-]?\s*)$""")
     private val currencyPrefixRegex = Regex("""(?iu)(?:[$€£₽¥₸₴]\s*|(?:^|[^\p{L}])(?:usd|eur|rub|rur|gbp|kzt|byn|uah)\s+)$""")
     private val decimalSuffixRegex = Regex("""^[.,]\d{1,2}(?!\d)""")
@@ -46,16 +48,26 @@ object ClientLogic {
         return "$batteryPct%$icon"
     }
 
-    /** Formats persistent service notification text while connected. */
+    /** Formats persistent service notification text while connected (e.g. "🟢 Tailscale | 66% ⚡ | Wi-Fi"). */
     fun formatOnlineNotification(
         batteryPct: Int?,
         isCharging: Boolean,
-        onlineLabel: String = "Онлайн",
+        onlineLabel: String = "🟢",
         chargeLimitActive: Boolean = false,
-        chargePaused: Boolean = false
+        chargePaused: Boolean = false,
+        channelName: String = "",
+        netType: String = ""
     ): String {
-        if (batteryPct == null || batteryPct < 0) return onlineLabel
-        return "$onlineLabel | ${formatBatteryBadge(batteryPct, isCharging, chargeLimitActive, chargePaused)}"
+        val details = mutableListOf<String>()
+        if (channelName.isNotBlank()) details.add(channelName.trim())
+        if (batteryPct != null && batteryPct >= 0) {
+            details.add(formatBatteryBadge(batteryPct, isCharging, chargeLimitActive, chargePaused))
+        }
+        if (netType.isNotBlank()) details.add(netType.trim())
+        if (details.isEmpty()) return onlineLabel
+        val isEmojiPrefix = onlineLabel.isNotBlank() && onlineLabel.none { it.isLetterOrDigit() }
+        val sep = if (isEmojiPrefix) " " else " | "
+        return "$onlineLabel$sep${details.joinToString(" | ")}"
     }
 
     /** True when an incoming call alert should not replace the currently active call. */
@@ -94,32 +106,14 @@ object ClientLogic {
         return state == "missed" || (state == "ended" && callId != lastRejectedCallId)
     }
 
-    /** True when a synced "android:*" SMS represents an optimistic "client:*" (outgoing) or "live:*" (incoming) row. */
-    fun isDuplicateSyncedSms(
-        existingExtId: String,
-        existingDir: String,
-        existingSlot: Int,
-        existingAddr: String,
-        existingBody: String,
-        existingTs: Long,
-        newExtId: String,
-        newDir: String,
-        newSlot: Int,
-        newAddr: String,
-        newBody: String,
-        newTs: Long
-    ): Boolean {
-        if (!newExtId.startsWith("android:") || existingDir != newDir) return false
-        val expectedPrefix = when (newDir) {
-            "outgoing" -> "client:"
-            "incoming" -> "live:"
-            else -> return false
+    private fun isInsidePhoneNumber(body: String, start: Int, endExclusive: Int): Boolean {
+        for (pm in phoneNumberRegex.findAll(body)) {
+            val digits = pm.value.count { it.isDigit() }
+            if (digits >= 7 && start >= pm.range.first && endExclusive <= pm.range.last + 1) {
+                return true
+            }
         }
-        if (!existingExtId.startsWith(expectedPrefix)) return false
-        if (existingSlot != newSlot) return false
-        if (existingBody != newBody) return false
-        if (normalizeSmsAddress(existingAddr) != normalizeSmsAddress(newAddr)) return false
-        return abs(existingTs - newTs) <= 60_000L
+        return false
     }
 
     private fun isCardMaskOrMoney(body: String, start: Int, endExclusive: Int): Boolean {
@@ -131,32 +125,46 @@ object ClientLogic {
         if (currencyPrefixRegex.containsMatchIn(prefix)) return true
         if (decimalSuffixRegex.containsMatchIn(suffix)) return true
         if (currencySuffixRegex.containsMatchIn(suffix)) return true
+        if (isInsidePhoneNumber(body, start, endExclusive)) return true
         return false
     }
 
     /** Extracts a 4-8 digit OTP/2FA code from SMS body while avoiding years/card masks/amounts/phone numbers. */
     fun extractOtpCode(body: String): String? {
         if (body.isBlank()) return null
-        for (regex in listOf(otpKeywordRegex, otpAfterDigitRegex)) {
-            for (m in regex.findAll(body)) {
-                val g = m.groups[1] ?: continue
-                if (!isCardMaskOrMoney(body, g.range.first, g.range.last + 1)) {
-                    val normalized = g.value.filter { it.isDigit() }
+        for (kw in otpKeywordAnchorRegex.findAll(body)) {
+            val winStart = kw.range.last + 1
+            val winEnd = minOf(body.length, winStart + 48)
+            val window = body.substring(winStart, winEnd)
+            for (tm in otpTokenRegex.findAll(window)) {
+                val absStart = winStart + tm.range.first
+                val absEnd = winStart + tm.range.last + 1
+                if (!isCardMaskOrMoney(body, absStart, absEnd)) {
+                    val normalized = tm.groupValues[1].filter { it.isDigit() }
                     if (normalized.length in 4..8) return normalized
                 }
             }
         }
-        val candidates = standaloneOtpRegex.findAll(body)
-            .filter { m ->
-                val c = m.groupValues[1]
-                val n = c.toIntOrNull()
-                !(c.length == 4 && n != null && n in 1990..2099)
+        for (m in otpAfterDigitRegex.findAll(body)) {
+            val g = m.groups[1] ?: continue
+            if (!isCardMaskOrMoney(body, g.range.first, g.range.last + 1)) {
+                val normalized = g.value.filter { it.isDigit() }
+                if (normalized.length in 4..8) return normalized
             }
-            .toList()
-        // Fallback only for unambiguous single short code inside a brief message
-        if (body.length <= 80 && candidates.size == 1 && !body.contains("+7")) {
-            val g = candidates[0].groups[1] ?: return null
-            if (!isCardMaskOrMoney(body, g.range.first, g.range.last + 1)) return g.value
+        }
+        val rawStandalone = standaloneOtpRegex.findAll(body).toList()
+        val hasMoneyOrCard = rawStandalone.any { isCardMaskOrMoney(body, it.range.first, it.range.last + 1) }
+        val candidates = rawStandalone.filter { m ->
+            val c = m.groupValues[1]
+            val n = c.toIntOrNull()
+            !(c.length == 4 && n != null && n in 1990..2099) &&
+                !isCardMaskOrMoney(body, m.range.first, m.range.last + 1)
+        }
+        // Fallback only for unambiguous single short code inside a brief message without phone numbers, cards, or amounts
+        if (body.length <= 80 && !hasMoneyOrCard && candidates.size == 1 && !body.contains("+7") &&
+            phoneNumberRegex.findAll(body).none { it.value.count(Char::isDigit) >= 7 }
+        ) {
+            return candidates[0].groupValues[1]
         }
         return null
     }
@@ -182,6 +190,41 @@ object ClientLogic {
             return yesterdayLabel
         }
         return SimpleDateFormat(if (sameYear) "d MMMM" else "d MMMM yyyy", locale).format(Date(tsMs))
+    }
+
+    /** Formats time-of-day (HH:mm) for Call History rows where the day header already states the date. */
+    fun formatCallTime(tsMs: Long, locale: Locale = Locale.getDefault()): String {
+        return SimpleDateFormat("HH:mm", locale).format(Date(tsMs))
+    }
+
+    /**
+     * Formats smart relative timestamps for the SMS thread list:
+     * today -> "16:50", yesterday -> "Вчера" / "Yesterday",
+     * same year -> "25 дек" / "Dec 25", previous years -> "25.12.25".
+     */
+    fun formatSmsThreadTime(
+        tsMs: Long,
+        nowMs: Long = System.currentTimeMillis(),
+        yesterdayLabel: String = "Вчера",
+        locale: Locale = Locale("ru")
+    ): String {
+        val calNow = Calendar.getInstance().apply { timeInMillis = nowMs }
+        val calTs = Calendar.getInstance().apply { timeInMillis = tsMs }
+        val sameYear = calNow.get(Calendar.YEAR) == calTs.get(Calendar.YEAR)
+        if (sameYear && calNow.get(Calendar.DAY_OF_YEAR) == calTs.get(Calendar.DAY_OF_YEAR)) {
+            return SimpleDateFormat("HH:mm", locale).format(Date(tsMs))
+        }
+        val calYesterday = (calNow.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, -1) }
+        if (calYesterday.get(Calendar.YEAR) == calTs.get(Calendar.YEAR) &&
+            calYesterday.get(Calendar.DAY_OF_YEAR) == calTs.get(Calendar.DAY_OF_YEAR)
+        ) {
+            return yesterdayLabel
+        }
+        if (sameYear) {
+            val pattern = if (locale.language.equals("en", ignoreCase = true)) "MMM d" else "d MMM"
+            return SimpleDateFormat(pattern, locale).format(Date(tsMs)).trimEnd('.')
+        }
+        return SimpleDateFormat("dd.MM.yy", locale).format(Date(tsMs))
     }
 
     const val MAX_SIM_SLOTS = 4
@@ -324,9 +367,9 @@ object ClientLogic {
         return profiles.isEmpty() && redmiAddr.isNotBlank()
     }
 
-    /** Pre-connect audio timeout: fast for local/Tailscale P2P, longer for public relay/MQTT + STUN/TURN. */
+    /** Pre-connect audio timeout: gives Tailscale/ICE enough room and leaves full headroom for Option B relay auto-retry. */
     fun preConnectTimeoutMs(mode: String): Long =
-        if (mode == "p2p") 5_000L else 12_000L
+        if (mode == "p2p") 10_000L else 15_000L
 
     /** Returns true when a server service restart has completed (observed disconnect or service_uptime_sec drop). */
     fun isServiceRestartObserved(
@@ -336,17 +379,6 @@ object ClientLogic {
     ): Boolean {
         if (sawDisconnect) return true
         return prevServiceUptimeSec > 5L && newServiceUptimeSec in 0 until prevServiceUptimeSec
-    }
-
-    /** Returns the new mode to apply to Settings radio group when service failover changes transport, or null to preserve manual UI edits. */
-    fun resolveSyncedUiMode(
-        uiSelectedMode: String,
-        lastSyncedServiceMode: String,
-        currentServiceMode: String
-    ): String? {
-        if (currentServiceMode.isBlank() || currentServiceMode == lastSyncedServiceMode) return null
-        if (uiSelectedMode != lastSyncedServiceMode) return null
-        return currentServiceMode
     }
 
     /** True for standard GSM USSD / MMI codes like *100#, #100#, *#21#, *100*1#. */
@@ -423,6 +455,8 @@ object ClientLogic {
     fun isServerUpdateAvailable(hasServerAsset: Boolean, remoteTag: String, serverVersion: String?): Boolean =
         hasServerAsset && !serverVersion.isNullOrBlank() && isNewerVersion(remoteTag, serverVersion)
 
+    private val sha256DigestRegex = Regex("""^sha256:([0-9a-fA-F]{64})$""", RegexOption.IGNORE_CASE)
+
     /** Finds an APK (or Magisk ZIP for server) asset in GitHub Release assets JSON matching the given filename prefix. */
     fun findReleaseAsset(
         assetsJson: String,
@@ -439,7 +473,7 @@ object ClientLogic {
             val url = o.optString("browser_download_url").trim()
             if (!lower.startsWith(p) || url.isBlank()) continue
             val rawDigest = optCleanString(o, "digest")
-            val sha = rawDigest?.removePrefix("sha256:")?.takeIf { it.length == 64 }
+            val sha = rawDigest?.let { sha256DigestRegex.matchEntire(it)?.groupValues?.get(1)?.lowercase(Locale.ROOT) }
             if (lower.endsWith(".apk")) {
                 return ReleaseAsset(name, url, sha)
             }
@@ -450,31 +484,11 @@ object ClientLogic {
         return zipFallback
     }
 
-    private val anySchemePrefixRegex = Regex("""^(?:ws|wss|http|https)://""", RegexOption.IGNORE_CASE)
-
     /** Maps P2P WS host:port (e.g. 100.64.1.2:8765 or [fd7a::1]:8765) to OTA HTTP URL on port+1 (8766). */
     fun buildBridgeUpdateUrl(p2pAddr: String): String? {
-        val clean = p2pAddr.trim().replaceFirst(anySchemePrefixRegex, "").trimEnd('/')
-        if (clean.isBlank()) return null
-        val (host, wsPort) = when {
-            clean.startsWith("[") -> {
-                val close = clean.indexOf(']')
-                if (close < 0) return null
-                val h = clean.substring(0, close + 1)
-                val rest = clean.substring(close + 1)
-                val p = if (rest.startsWith(":")) rest.substring(1).toIntOrNull() ?: 8765 else 8765
-                h to p
-            }
-            clean.count { it == ':' } > 1 -> "[$clean]" to 8765
-            else -> {
-                val colon = clean.lastIndexOf(':')
-                val h = if (colon > 0) clean.substring(0, colon) else clean
-                val p = if (colon > 0) clean.substring(colon + 1).toIntOrNull() ?: 8765 else 8765
-                h to p
-            }
-        }
-        if (host.isBlank()) return null
-        return "http://$host:${wsPort + 1}/update"
+        val (host, wsPort) = SharedHelpers.normalizeP2pHostPort(p2pAddr, defaultPort = 8765) ?: return null
+        val otaPort = (wsPort + 1).coerceAtMost(65535)
+        return "http://$host:$otaPort/update"
     }
 
     /** Normalizes phone numbers (last 10 digits) or alpha sender IDs for matching/cancelling notifications. */
@@ -483,8 +497,273 @@ object ClientLogic {
         return if (digits.length >= 7) digits.takeLast(10) else addressOrNumber.trim().lowercase(Locale.ROOT)
     }
 
-    /** Fixed 5-second reconnect delay so connection recovers quickly without toggling the switch. */
-    fun backoffDelayMs(): Long = 5_000L
+    enum class PeerHeartbeatAction { NONE, SEND_PING, TIMEOUT }
+
+    /**
+     * Skips bulky full DB dumps on relay switches/reconnects when the client already has local history,
+     * keeping signaling well under ISP 16 KB TLS thresholds and public MQTT broker burst limits.
+     */
+    fun shouldUseLiteSync(
+        mode: String,
+        hasFullSyncInSession: Boolean,
+        hasLocalSyncedData: Boolean,
+        isManualSync: Boolean
+    ): Boolean {
+        if (isManualSync) return false
+        if (mode == "p2p") return false
+        return hasFullSyncInSession || hasLocalSyncedData
+    }
+
+    /** Evaluates end-to-end server reachability on both direct Tailscale P2P and relay transports. */
+    fun evaluatePeerHeartbeat(
+        mode: String,
+        connected: Boolean,
+        phoneOnline: Boolean,
+        lastSeenMonoMs: Long,
+        lastPingSentMonoMs: Long,
+        nowMonoMs: Long
+    ): PeerHeartbeatAction {
+        if (!connected || !phoneOnline || lastSeenMonoMs <= 0L) return PeerHeartbeatAction.NONE
+        val (timeoutMs, pingAfterMs, pingRepeatMs) = when (mode) {
+            "p2p" -> Triple(10_000L, 6_000L, 3_000L)
+            "cf", "vps" -> Triple(32_000L, 18_000L, 10_000L)
+            "mqtt" -> Triple(35_000L, 18_000L, 10_000L)
+            else -> return PeerHeartbeatAction.NONE
+        }
+        val silenceMs = (nowMonoMs - lastSeenMonoMs).coerceAtLeast(0L)
+        if (silenceMs >= timeoutMs) return PeerHeartbeatAction.TIMEOUT
+        val sincePingMs = if (lastPingSentMonoMs > 0L) (nowMonoMs - lastPingSentMonoMs).coerceAtLeast(0L) else Long.MAX_VALUE
+        if (silenceMs >= pingAfterMs && sincePingMs >= pingRepeatMs) return PeerHeartbeatAction.SEND_PING
+        return PeerHeartbeatAction.NONE
+    }
+
+    const val CF_ROTATE_THRESHOLD_BYTES = 4_000L
+    const val CF_ROTATE_PRECALL_BYTES = 2_000L
+    const val CF_ROTATE_HARD_CAP_BYTES = 12_000L
+    const val CF_MAX_SOCKET_AGE_MS = 45_000L
+
+    /** Decides whether Client should proactively open a fresh Cloudflare WebSocket before hitting ISP 16 KB/idle cutoffs. */
+    fun shouldRotateCfSocket(
+        mode: String,
+        currentBytes: Long,
+        minBytes: Long,
+        lastAttemptMonoMs: Long,
+        lastFailMonoMs: Long,
+        nowMonoMs: Long,
+        socketOpenedMonoMs: Long = 0L,
+        maxAgeMs: Long = CF_MAX_SOCKET_AGE_MS,
+        freezeUntilMonoMs: Long = 0L
+    ): Boolean {
+        if (mode != "cf") return false
+        val sinceAttempt = if (lastAttemptMonoMs > 0L) nowMonoMs - lastAttemptMonoMs else Long.MAX_VALUE
+        val sinceFail = if (lastFailMonoMs > 0L) nowMonoMs - lastFailMonoMs else Long.MAX_VALUE
+        val ageMs = if (socketOpenedMonoMs > 0L) nowMonoMs - socketOpenedMonoMs else 0L
+        return SharedHelpers.shouldRotateRelaySocket(
+            bytesOnSocket = currentBytes,
+            socketAgeMs = ageMs,
+            sinceLastRotateMs = sinceAttempt,
+            sinceLastFailMs = sinceFail,
+            nowMonoMs = nowMonoMs,
+            freezeUntilMonoMs = freezeUntilMonoMs,
+            byteThreshold = minBytes.coerceAtLeast(1L),
+            hardByteCap = CF_ROTATE_HARD_CAP_BYTES,
+            ageThresholdMs = if (socketOpenedMonoMs > 0L) maxAgeMs else 0L,
+            minIntervalMs = 600L,
+            failBackoffMs = 5_000L
+        )
+    }
+
+    /**
+     * Orders channel types for the unified Connection card strictly by user-set [priority] (disabled channels
+     * stay in place!), optionally pinning an explicit [pendingSwitchType] to #1 when [pinPendingToTop] is true.
+     */
+    fun orderChannelsForUi(
+        profiles: List<ru.gsmbridge.shared.TransportProfile>,
+        pendingSwitchType: String?,
+        canonicalOrder: List<String> = listOf("p2p", "cf", "mqtt", "vps"),
+        pinPendingToTop: Boolean = true
+    ): List<Triple<String, ru.gsmbridge.shared.TransportProfile?, Boolean>> {
+        val configured = profiles.filter { it.isValidForClient() }
+            .sortedWith(
+                compareBy<ru.gsmbridge.shared.TransportProfile> {
+                    if (pinPendingToTop && pendingSwitchType != null && it.type == pendingSwitchType) 0 else 1
+                }.thenBy { it.priority }
+            )
+        val seen = LinkedHashSet<String>()
+        val out = mutableListOf<Triple<String, ru.gsmbridge.shared.TransportProfile?, Boolean>>()
+        for (p in configured) {
+            if (seen.add(p.type)) out.add(Triple(p.type, p, true))
+        }
+        for (t in canonicalOrder) {
+            if (seen.add(t)) {
+                out.add(Triple(t, profiles.firstOrNull { it.type == t }, false))
+            }
+        }
+        return out
+    }
+
+    /**
+     * Toggles [type] in-place WITHOUT changing its priority position. Returns null if disabling the last enabled channel.
+     * The active transport is always the highest-priority enabled channel.
+     */
+    fun applyChannelToggle(
+        profiles: List<ru.gsmbridge.shared.TransportProfile>,
+        type: String,
+        nowEnabled: Boolean
+    ): List<ru.gsmbridge.shared.TransportProfile>? {
+        val valid = profiles.filter { it.isValidForClient() }
+        val target = valid.firstOrNull { it.type == type } ?: return null
+        val enabledCount = valid.count { it.enabled }
+        if (!nowEnabled && target.enabled && enabledCount <= 1) return null
+        val updated = profiles.map { if (it.id == target.id) it.copy(enabled = nowEnabled) else it }
+        return ru.gsmbridge.shared.TransportProfile.normalizeOrder(updated)
+    }
+
+    /** Formats live WebRTC call quality metrics for the active call screen. */
+    fun formatCallMetrics(
+        channelTitle: String,
+        pathLabel: String?,
+        rttMs: Int?,
+        lossPct: Double?,
+        kbps: Int?,
+        routeLabel: String = ""
+    ): String {
+        val parts = mutableListOf<String>()
+        if (channelTitle.isNotBlank()) parts.add(channelTitle.trim())
+        if (!pathLabel.isNullOrBlank()) parts.add(pathLabel.trim())
+        if (rttMs != null && rttMs >= 0) parts.add("$rttMs ms")
+        if (lossPct != null && lossPct >= 0.0) parts.add("${String.format(Locale.US, "%.1f", lossPct)}%")
+        if (kbps != null && kbps > 0) parts.add("$kbps kbps")
+        if (parts.isEmpty() && routeLabel.isNotBlank()) parts.add(routeLabel)
+        return parts.joinToString(" · ")
+    }
+
+    data class AutoPriorityDecision(
+        val orderedProfiles: List<ru.gsmbridge.shared.TransportProfile>,
+        val shouldSwitchTo: ru.gsmbridge.shared.TransportProfile?
+    )
+
+    /**
+     * Scores a configured transport profile for Smart Auto-Priority (lower score = better).
+     * Reachable voice-capable channels always beat no-TURN SMS-only and unreachable channels.
+     */
+    fun scoreChannelForAutoPriority(
+        profile: ru.gsmbridge.shared.TransportProfile,
+        probe: ru.gsmbridge.shared.ChannelProbeResult?,
+        cfHasTurn: Boolean?,
+        recentDropCount: Int = 0,
+        preferredTypeForNetwork: String = "",
+        mqttHasTurn: Boolean? = null,
+        inCooldown: Boolean = false,
+        serverChannelReachable: Boolean? = null
+    ): Int {
+        val tierBase = when (profile.type) {
+            "p2p" -> 0
+            "vps" -> 30
+            "cf" -> {
+                val hasCustomTurn = SharedHelpers.sanitizeTurnUrl(profile.turnUrl) != null
+                when {
+                    cfHasTurn == true || hasCustomTurn -> 60
+                    cfHasTurn == false -> 350
+                    else -> 80
+                }
+            }
+            "mqtt" -> {
+                val hasTurn = mqttHasTurn ?: (SharedHelpers.sanitizeTurnUrl(profile.turnUrl) != null)
+                if (hasTurn) 150 else 1_000
+            }
+            else -> 500
+        }
+        val reachAndRtt = when {
+            probe == null -> 5_000
+            !probe.ok -> 10_000
+            else -> probe.rttMs.coerceIn(0L, 3_000L).toInt()
+        }
+        val dropPenalty = recentDropCount.coerceIn(0, 6) * 250
+        val cooldownPenalty = if (inCooldown) 8_000 else 0
+        val serverUnreachablePenalty = if (serverChannelReachable == false) 9_000 else 0
+        val netBonus = if (probe?.ok == true && !inCooldown && serverChannelReachable != false &&
+            preferredTypeForNetwork.isNotBlank() && preferredTypeForNetwork == profile.type
+        ) -25 else 0
+        return tierBase + reachAndRtt + dropPenalty + cooldownPenalty + serverUnreachablePenalty + netBonus
+    }
+
+    /**
+     * Ranks enabled configured profiles by Smart Auto-Priority while keeping disabled profiles in their existing slots.
+     * Applies >= 100-point anti-flap hysteresis before recommending a live switch away from a healthy active channel.
+     */
+    fun evaluateAutoPriority(
+        profiles: List<ru.gsmbridge.shared.TransportProfile>,
+        probes: Map<String, ru.gsmbridge.shared.ChannelProbeResult>,
+        activeMode: String,
+        phoneOnline: Boolean,
+        cfHasTurn: Boolean? = null,
+        recentDropsByType: Map<String, Int> = emptyMap(),
+        preferredTypeForNetwork: String = "",
+        forceSwitchIfBetter: Boolean = false,
+        mqttHasTurn: Boolean? = null,
+        cooldownTypes: Set<String> = emptySet(),
+        serverChannelHealth: Map<String, Boolean> = emptyMap()
+    ): AutoPriorityDecision {
+        val norm = ru.gsmbridge.shared.TransportProfile.normalizeOrder(profiles)
+        val enabledIndices = norm.indices.filter { norm[it].enabled && norm[it].isValidForClient() }
+        if (enabledIndices.size <= 1) {
+            return AutoPriorityDecision(norm, null)
+        }
+        val scores = HashMap<String, Int>(enabledIndices.size * 2)
+        for (idx in enabledIndices) {
+            val p = norm[idx]
+            scores[p.type] = scoreChannelForAutoPriority(
+                profile = p,
+                probe = probes[p.type],
+                cfHasTurn = cfHasTurn,
+                recentDropCount = recentDropsByType[p.type] ?: 0,
+                preferredTypeForNetwork = preferredTypeForNetwork,
+                mqttHasTurn = mqttHasTurn,
+                inCooldown = p.type in cooldownTypes,
+                serverChannelReachable = serverChannelHealth[p.type]
+            )
+        }
+        val sortedEnabled = enabledIndices
+            .map { norm[it] }
+            .sortedWith(compareBy<ru.gsmbridge.shared.TransportProfile> { scores[it.type] ?: Int.MAX_VALUE }.thenBy { it.priority })
+
+        val best = sortedEnabled.firstOrNull()
+        val cur = sortedEnabled.firstOrNull { it.type == activeMode }
+        val bestProbeOk = best != null && probes[best.type]?.ok == true &&
+            best.type !in cooldownTypes && serverChannelHealth[best.type] != false
+        val bestScore = best?.let { scores[it.type] } ?: Int.MAX_VALUE
+        val curScore = cur?.let { scores[it.type] } ?: Int.MAX_VALUE
+        val curUnhealthy = !phoneOnline || cur == null || probes[cur.type]?.ok == false ||
+            cur.type in cooldownTypes || serverChannelHealth[cur.type] == false
+        val clearWin = (curScore - bestScore) >= 100
+        val shouldSwitch = if (best != null && best.type != activeMode && bestProbeOk &&
+            (curUnhealthy || forceSwitchIfBetter || clearWin)
+        ) best else null
+
+        // Preserve anti-flap hysteresis in the returned order: if we decided NOT to switch away from
+        // the current active channel, keep it pinned at #0 so FailoverController doesn't treat it as backup.
+        val finalEnabled = if (shouldSwitch == null && cur != null && sortedEnabled.firstOrNull()?.id != cur.id) {
+            listOf(cur) + sortedEnabled.filter { it.id != cur.id }
+        } else {
+            sortedEnabled
+        }
+        val rebuilt = norm.toMutableList()
+        for (i in enabledIndices.indices) {
+            rebuilt[enabledIndices[i]] = finalEnabled[i]
+        }
+        val ordered = ru.gsmbridge.shared.TransportProfile.normalizeOrder(
+            rebuilt.mapIndexed { i, p -> p.copy(priority = i) }
+        )
+        return AutoPriorityDecision(ordered, shouldSwitch)
+    }
+
+    /** Progressive reconnect delay (500ms -> 1.5s -> 4s) so transient relay drops recover in ~1.5-2s instead of 7-10s. */
+    fun backoffDelayMs(consecutiveFailures: Int = 0): Long = when {
+        consecutiveFailures <= 0 -> 500L
+        consecutiveFailures == 1 -> 1_500L
+        else -> 4_000L
+    }
 
     /**
      * Builds WebSocket URL for P2P Tailscale or VPS mode without embedding bearer tokens in the query string.

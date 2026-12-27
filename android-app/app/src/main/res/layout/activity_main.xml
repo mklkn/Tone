@@ -996,6 +996,7 @@
                             android:fontFamily="monospace"
                             android:minHeight="120dp"
                             android:textColor="@color/on_surface_muted"
+                            android:textIsSelectable="true"
                             android:textSize="11sp" />
                     </LinearLayout>
                 </LinearLayout>

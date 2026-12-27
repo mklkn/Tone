@@ -50,8 +50,8 @@ object LicensesDialog {
         LicenseEntry(
             name = "Google WebRTC",
             license = "BSD-3-Clause + WebRTC Patent Grant",
-            summaryEn = "Native media engine (libjingle_peerconnection_so.so), including BoringSSL, Opus, libvpx, and Abseil. Copyright © Google LLC / The WebRTC Project Authors. Licensed under BSD-3-Clause with the WebRTC Additional IP Rights Grant (Patents).",
-            summaryRu = "Нативный медиадвижок (libjingle_peerconnection_so.so), включая BoringSSL, Opus, libvpx и Abseil. Copyright © Google LLC / The WebRTC Project Authors. Лицензия BSD-3-Clause и WebRTC Patent Grant."
+            summaryEn = "Native media engine (libjingle_peerconnection_so.so), including Opus and libvpx (BSD-3-Clause), BoringSSL (OpenSSL/ISC), and Abseil (Apache-2.0). Copyright © Google LLC / The WebRTC Project Authors. Includes the WebRTC Additional IP Rights Grant (Patents).",
+            summaryRu = "Нативный медиадвижок (libjingle_peerconnection_so.so), включая Opus и libvpx (BSD-3-Clause), BoringSSL (OpenSSL/ISC) и Abseil (Apache-2.0). Copyright © Google LLC / The WebRTC Project Authors. Включает WebRTC Patent Grant."
         ),
         LicenseEntry(
             name = "Stream WebRTC Android",
@@ -62,8 +62,8 @@ object LicensesDialog {
         LicenseEntry(
             name = "OkHttp & Okio",
             license = "Apache-2.0",
-            summaryEn = "HTTP/WebSocket client and I/O library by Square, Inc. Used for relay WebSockets and MQTT-over-WebSocket transport. Licensed under the Apache License, Version 2.0.",
-            summaryRu = "HTTP/WebSocket-клиент и библиотека ввода-вывода от Square, Inc. Используются для relay WebSocket и MQTT-over-WebSocket. Лицензия Apache License 2.0."
+            summaryEn = "HTTP/WebSocket client and I/O library by Square, Inc. Used for relay WebSockets, MQTT-over-WebSocket, Cloudflare API deployment, GitHub update checks, HTTP OTA, and channel probes. Licensed under the Apache License, Version 2.0.",
+            summaryRu = "HTTP/WebSocket-клиент и библиотека ввода-вывода от Square, Inc. Используются для relay WebSocket, MQTT-over-WebSocket, автодеплоя через Cloudflare API, проверки обновлений на GitHub, HTTP OTA и проб каналов. Лицензия Apache License 2.0."
         ),
         LicenseEntry(
             name = "Java-WebSocket & SLF4J",
@@ -84,10 +84,16 @@ object LicensesDialog {
             summaryRu = "Библиотеки Android Jetpack, Material Components for Android (Google), а также стандартная библиотека Kotlin и kotlinx.coroutines (JetBrains). Лицензия Apache License 2.0."
         ),
         LicenseEntry(
-            name = "Material Design Icons & Feather / Lucide Icons",
+            name = "Google Material Symbols & Feather / Lucide Icons",
             license = "Apache-2.0 / MIT / ISC",
-            summaryEn = "UI vector iconography derived from Material Design Icons (Apache-2.0) and Feather / Lucide Icons (MIT / ISC).",
-            summaryRu = "Векторные иконки интерфейса на основе Material Design Icons (Apache-2.0) и Feather / Lucide Icons (MIT / ISC)."
+            summaryEn = "UI vector iconography from Google Material Symbols Rounded & Material Design Icons (Apache-2.0) and Feather / Lucide Icons (MIT / ISC).",
+            summaryRu = "Векторные иконки интерфейса из Google Material Symbols Rounded и Material Design Icons (Apache-2.0), а также Feather / Lucide Icons (MIT / ISC)."
+        ),
+        LicenseEntry(
+            name = "GitHub Mark & Simple Icons",
+            license = "CC0-1.0 / Trademark Notice",
+            summaryEn = "GitHub Invertocat mark vector sourced via Simple Icons (CC0-1.0). GitHub and the Invertocat logo are trademarks of GitHub, Inc., used strictly for nominative identification of GitHub Releases updates with no affiliation or endorsement.",
+            summaryRu = "Векторный логотип GitHub из коллекции Simple Icons (CC0-1.0). GitHub и логотип Invertocat являются товарными знаками GitHub, Inc. и используются исключительно для обозначения обновлений с GitHub Releases без какой-либо аффилиации."
         ),
         LicenseEntry(
             name = "Magisk update-binary",
@@ -145,7 +151,7 @@ object LicensesDialog {
         }
 
         return AlertDialog.Builder(context)
-            .setTitle(if (isRussian) "Лицензии и правила" else "Licenses & Rules")
+            .setTitle(if (isRussian) "Лицензии и правила" else "Licenses & Terms")
             .setView(scroll)
             .setPositiveButton(if (isRussian) "Закрыть" else "Close", null)
             .show()
@@ -218,12 +224,16 @@ object LicensesDialog {
             ).apply { topMargin = (4 * d).toInt() }
             text = if (isRussian) {
                 "• Проект полностью self-hosted: автор (mklkn) не собирает телеметрию, аналитику и персональные данные.\n" +
-                    "• Публичные MQTT-брокеры (EMQX / HiveMQ) предназначены только для нечувствительных тестов: оператор брокера видит IP-адреса и метаданные соединений. Для постоянного использования разворачивайте собственный брокер или relay.\n" +
-                    "• Для обхода NAT в WebRTC используются публичные STUN-серверы (Google, Cloudflare, Sipnet), которые видят внешний IP-адрес устройства; приложение также может выполнять фоновую проверку обновлений на GitHub (github.com)."
+                    "• При использовании Cloudflare Workers, Cloudflare Realtime TURN или собственного VPS-релея весь сигналинг и аудио шифруются E2E, однако хостинг-провайдер видит IP-адреса и технические метаданные соединений. API-токен Cloudflare хранится на вашем устройстве в зашифрованном виде (Android Keystore) и отправляется только на api.cloudflare.com при автодеплое.\n" +
+                    "• Tailscale (WireGuard P2P / DERP) и пользовательские TURN-серверы обрабатывают сетевые метаданные (IP/порты) в соответствии с политиками выбранных вами операторов; при добавлении TURN выполняется прямой проверочный запрос к его адресу.\n" +
+                    "• Канал Tone Relay (публичные MQTT-брокеры EMQX / HiveMQ) также шифрует трафик E2E, но оператор брокера видит IP-адреса и метаданные. Для постоянной работы рекомендуется свой брокер, Cloudflare Worker, Tailscale или VPS.\n" +
+                    "• Для обхода NAT в WebRTC используются STUN-серверы (Google, Cloudflare, Sipnet). Автоматическая проверка обновлений в Tone Client (включена по умолчанию, отключается в Настройках) обращается к api.github.com / github.com."
             } else {
                 "• Fully self-hosted: the author (mklkn) collects no telemetry, analytics, or personal data.\n" +
-                    "• Public MQTT brokers (EMQX / HiveMQ) are intended only for non-sensitive testing: broker operators can observe IP addresses and connection metadata. Deploy your own broker or relay for regular use.\n" +
-                    "• WebRTC NAT traversal uses public STUN servers (Google, Cloudflare, Sipnet), which observe the device's public IP address; the app may also perform background update checks against GitHub (github.com)."
+                    "• When using Cloudflare Workers, Cloudflare Realtime TURN, or a self-hosted VPS relay, all signaling and media are E2E-encrypted, while the hosting provider observes IP addresses and connection metadata. Your Cloudflare API token is stored encrypted on-device (Android Keystore) and sent only to api.cloudflare.com during auto-deploy.\n" +
+                    "• Tailscale (WireGuard P2P / DERP) and custom TURN profiles observe network metadata (IP/ports) under your chosen providers' policies; adding a TURN profile performs a direct verification probe to its endpoint.\n" +
+                    "• Tone Relay (public EMQX / HiveMQ MQTT brokers) is E2E-encrypted, while broker operators can observe IP addresses and metadata. For regular use, deploy your own broker, Cloudflare Worker, Tailscale, or VPS.\n" +
+                    "• WebRTC NAT traversal uses STUN servers (Google, Cloudflare, Sipnet). Automatic update checks in Tone Client (enabled by default, can be disabled in Settings) connect to api.github.com / github.com."
             }
             textSize = 12.5f
             setLineSpacing(2f * d, 1.05f)
@@ -313,18 +323,12 @@ object LicensesDialog {
 
         header.setOnClickListener {
             val expanding = body.visibility != View.VISIBLE
+            MotionTokens.animateChevron(chevron, expanding)
             val reduced = MotionTokens.isReducedMotion(ctx)
             if (reduced) {
                 body.visibility = if (expanding) View.VISIBLE else View.GONE
                 body.alpha = if (expanding) 1f else 0f
-                chevron.rotation = if (expanding) 180f else 0f
             } else {
-                chevron.animate().cancel()
-                chevron.animate()
-                    .rotation(if (expanding) 180f else 0f)
-                    .setDuration(MotionTokens.DUR_BASE)
-                    .setInterpolator(MotionTokens.EASE_OUT)
-                    .start()
                 body.animate().cancel()
                 if (expanding) {
                     body.alpha = 0f

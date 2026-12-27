@@ -44,13 +44,18 @@ data class OtaUiState(
     val active: Boolean = false,
     val percent: Int? = null,
     val status: String = "",
-    val target: OtaTarget = OtaTarget.NONE
-)
+    val target: OtaTarget = OtaTarget.NONE,
+    val expiresAtMonoMs: Long = 0L
+) {
+    fun isExpired(nowMonoMs: Long): Boolean =
+        !active && expiresAtMonoMs > 0L && nowMonoMs >= expiresAtMonoMs
+}
 
 /** Public GitHub Releases checker/downloader for Tone Client and Tone Server APKs. */
 object AppUpdater {
     const val DEFAULT_GITHUB_REPO = "mklkn/tone"
     const val AUTO_CHECK_INTERVAL_MS = 12 * 3600_000L
+    const val STATUS_AUTO_HIDE_MS = 5 * 60_000L
     const val NOTIF_UPDATE = 2006
     const val NOTIF_UPDATE_AVAILABLE = 2007
     const val MAX_SERVER_APK_BYTES = SharedHelpers.MAX_SERVER_APK_BYTES
@@ -61,22 +66,38 @@ object AppUpdater {
     @Volatile var activeTransferLabel: String = ""
     @Volatile var pendingOtaToast: String = ""
 
+    private fun monoMs(): Long = SharedHelpers.monoMs()
+
     fun updateOtaUiState(
         active: Boolean,
         percent: Int? = null,
         status: String? = null,
         target: OtaTarget = otaUiState.target,
-        toast: String? = null
+        toast: String? = null,
+        autoHideAfterMs: Long = 0L
     ) {
         val prev = otaUiState
+        val resolvedStatus = status ?: prev.status
+        val exp = if (!active && autoHideAfterMs > 0L && resolvedStatus.isNotBlank()) {
+            monoMs() + autoHideAfterMs
+        } else 0L
         otaUiState = OtaUiState(
             active = active,
             percent = if (active) percent?.coerceIn(0, 100) else null,
-            status = status ?: prev.status,
-            target = if (active) target else OtaTarget.NONE
+            status = resolvedStatus,
+            target = if (active) target else OtaTarget.NONE,
+            expiresAtMonoMs = exp
         )
         if (!toast.isNullOrBlank()) pendingOtaToast = toast
         ClientService.notifyOtaProgress()
+    }
+
+    /** Clears finished (non-active) status when user re-enters the app or after 5-min TTL expires. */
+    fun clearFinishedOtaStatusIfIdle(serverWaiting: Boolean): Boolean {
+        val st = otaUiState
+        if (st.active || serverWaiting || st.status.isBlank()) return false
+        otaUiState = OtaUiState()
+        return true
     }
 
     fun consumePendingOtaToast(): String? {
@@ -346,6 +367,7 @@ object AppUpdater {
         context: Context,
         asset: ClientLogic.ReleaseAsset,
         fileName: String,
+        verifySelfApkSignature: Boolean = false,
         onProgress: ((percent: Int) -> Unit)? = null
     ): Pair<File, String> {
         if (!asset.downloadUrl.startsWith("https://", ignoreCase = true)) {
@@ -384,8 +406,13 @@ object AppUpdater {
                 }
             }
             val actualSha = sha256 ?: throw (lastIo ?: java.io.IOException("Download failed"))
-            if (!asset.sha256.isNullOrBlank() && !actualSha.equals(asset.sha256, ignoreCase = true)) {
-                error("SHA-256 mismatch (expected ${asset.sha256.take(12)}…, got ${actualSha.take(12)}…)")
+            if (!asset.sha256.isNullOrBlank()) {
+                if (!actualSha.equals(asset.sha256, ignoreCase = true)) {
+                    error("SHA-256 mismatch (expected ${asset.sha256.take(12)}…, got ${actualSha.take(12)}…)")
+                }
+            }
+            if (verifySelfApkSignature) {
+                verifyClientApkMatchesInstalled(context, tmp)?.let { err -> error(err) }
             }
             if (outFile.exists()) outFile.delete()
             if (!tmp.renameTo(outFile)) {
@@ -397,6 +424,26 @@ object AppUpdater {
             runCatching { tmp.delete() }
             throw t
         }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun verifyClientApkMatchesInstalled(context: Context, apkFile: File): String? {
+        val pm = context.packageManager
+        val flags = android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES or android.content.pm.PackageManager.GET_SIGNATURES
+        val installed = runCatching { pm.getPackageInfo(context.packageName, flags) }.getOrNull() ?: return null
+        val archive = pm.getPackageArchiveInfo(apkFile.absolutePath, flags) ?: return "invalid_apk"
+        if (archive.packageName != context.packageName) return "package_mismatch"
+        if (archive.longVersionCode < installed.longVersionCode) return "downgrade_rejected"
+        fun hashes(info: android.content.pm.PackageInfo): Set<String> {
+            val sigs = info.signingInfo?.apkContentsSigners ?: info.signatures
+            if (sigs.isNullOrEmpty()) return emptySet()
+            return sigs.map { sig ->
+                MessageDigest.getInstance("SHA-256").digest(sig.toByteArray()).joinToString("") { "%02x".format(it) }
+            }.toSet()
+        }
+        val instCerts = hashes(installed)
+        val archCerts = hashes(archive)
+        return if (instCerts.isNotEmpty() && instCerts == archCerts) null else "signature_mismatch"
     }
 
     fun openUnknownSourcesSettings(context: Context) {

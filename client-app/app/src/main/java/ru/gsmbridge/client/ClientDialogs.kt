@@ -28,8 +28,8 @@ internal object ClientDialogs {
         items: List<String>,
         destructiveIndices: Set<Int> = emptySet(),
         onSelect: (Int) -> Unit
-    ) {
-        SetupUi.showActionMenu(
+    ): AlertDialog {
+        return SetupUi.showActionMenu(
             context = context,
             title = title,
             items = items,
@@ -75,10 +75,10 @@ internal object ClientDialogs {
                 val title = existing?.optString("display_name")?.takeIf { it.isNotBlank() }
                     ?: ClientLogic.optCleanString(item, "contact_name")
                     ?: remote
-                showActionMenu(activity, title, actions, destructiveIndices = setOf(4)) { which ->
+                val menuDlg = showActionMenu(activity, title, actions, destructiveIndices = setOf(4)) { which ->
                     when (which) {
                         0 -> {
-                            if (ClientLogic.isToneRelayCallBlocked(prefs.connectionMode, prefs.turnUrl)) {
+                            if (ClientService.isToneRelayCallBlocked(prefs)) {
                                 Toast.makeText(activity, activity.getString(R.string.toast_tone_relay_no_turn), Toast.LENGTH_LONG).show()
                             } else if (!ClientService.connected || !ClientService.phoneOnline || ClientService.instance?.dial(remote, slot) != true) {
                                 Toast.makeText(activity, activity.getString(R.string.toast_server_offline), Toast.LENGTH_SHORT).show()
@@ -125,6 +125,7 @@ internal object ClientDialogs {
                         }
                     }
                 }
+                onDialogShown?.invoke(menuDlg)
             }
         }
     }
@@ -218,11 +219,11 @@ internal object ClientDialogs {
             activity.getString(R.string.contact_action_edit),
             activity.getString(R.string.contact_action_delete)
         )
-        showActionMenu(activity, name.ifBlank { num }, actions, destructiveIndices = setOf(3)) { which ->
+        val menuDlg = showActionMenu(activity, name.ifBlank { num }, actions, destructiveIndices = setOf(3)) { which ->
             when (which) {
                 0 -> {
                     val slot = ClientLogic.resolveSelectedSim(prefs.defaultSimSlot, prefs.activeSimSlots)
-                    if (ClientLogic.isToneRelayCallBlocked(prefs.connectionMode, prefs.turnUrl)) {
+                    if (ClientService.isToneRelayCallBlocked(prefs)) {
                         Toast.makeText(activity, activity.getString(R.string.toast_tone_relay_no_turn), Toast.LENGTH_LONG).show()
                     } else if (!ClientService.connected || !ClientService.phoneOnline || ClientService.instance?.dial(num, slot) != true) {
                         Toast.makeText(activity, activity.getString(R.string.toast_server_offline), Toast.LENGTH_SHORT).show()
@@ -260,6 +261,7 @@ internal object ClientDialogs {
                 }
             }
         }
+        onDialogShown?.invoke(menuDlg)
     }
 
     fun showNewSmsDialog(

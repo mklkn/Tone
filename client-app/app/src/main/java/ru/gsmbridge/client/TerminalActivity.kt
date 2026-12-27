@@ -1,8 +1,6 @@
 package ru.gsmbridge.client
 
 import android.app.KeyguardManager
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.hardware.biometrics.BiometricManager
 import android.hardware.biometrics.BiometricPrompt
@@ -23,6 +21,7 @@ import androidx.core.content.ContextCompat
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.materialswitch.MaterialSwitch
 import ru.gsmbridge.shared.MotionTokens
+import ru.gsmbridge.shared.SharedHelpers
 
 /**
  * Biometric/PIN-gated remote shell console for Tone Server.
@@ -60,13 +59,11 @@ class TerminalActivity : AppCompatActivity() {
                 if (activeExecId != null && activeExecId != execId) return@runOnUiThread
                 if (chunk.isNotEmpty()) appendOutput(chunk)
                 if (isExit) {
-                    val suffix = buildString {
-                        append("\n[exit=${exitCode ?: -1}")
-                        if (timedOut) append(" · timeout")
-                        if (truncated) append(" · truncated")
-                        append("]\n")
+                    val flags = buildString {
+                        if (timedOut) append(" · ").append(getString(R.string.terminal_flag_timeout))
+                        if (truncated) append(" · ").append(getString(R.string.terminal_flag_truncated))
                     }
-                    appendOutput(suffix)
+                    appendOutput("\n${getString(R.string.terminal_exit_fmt, exitCode ?: -1, flags)}\n")
                     activeExecId = null
                     setRunningUi(false)
                 }
@@ -89,6 +86,7 @@ class TerminalActivity : AppCompatActivity() {
 
         findViewById<ImageButton>(R.id.btnTermBack).setOnClickListener { finish() }
         findViewById<ImageButton>(R.id.btnTermClear).setOnClickListener {
+            if (!authenticated) return@setOnClickListener
             outputBuf.setLength(0)
             tvOut.text = ""
         }
@@ -96,8 +94,7 @@ class TerminalActivity : AppCompatActivity() {
             if (!authenticated) return@setOnClickListener
             val txt = outputBuf.toString().trim()
             if (txt.isEmpty()) return@setOnClickListener
-            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            cm.setPrimaryClip(ClipData.newPlainText("Tone Terminal", txt))
+            SharedHelpers.copySensitiveToClipboard(this, "Tone Terminal", txt)
             Toast.makeText(this, getString(R.string.terminal_copied), Toast.LENGTH_SHORT).show()
         }
 
@@ -128,6 +125,11 @@ class TerminalActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
+        if (cancelledInOnStop && activeExecId != null) {
+            activeExecId = null
+            appendOutput("\n${getString(R.string.terminal_detached)}\n")
+            setRunningUi(false)
+        }
         ClientService.addShellListener(shellListener)
         ClientService.addEventListener(connectionListener)
         refreshConnectionState()
@@ -157,7 +159,7 @@ class TerminalActivity : AppCompatActivity() {
         if (!online) {
             if (activeExecId != null) {
                 activeExecId = null
-                appendOutput("\n[disconnected]\n")
+                appendOutput("\n${getString(R.string.terminal_disconnected)}\n")
             }
             setRunningUi(false)
             tvStatus.text = getString(R.string.status_offline)
@@ -196,6 +198,7 @@ class TerminalActivity : AppCompatActivity() {
                     (36 * d).toInt()
                 ).apply { if (idx > 0) marginStart = (6 * d).toInt() }
                 setOnClickListener {
+                    if (!authenticated) return@setOnClickListener
                     etCmd.setText(cmd)
                     etCmd.setSelection(cmd.length)
                 }
@@ -288,6 +291,6 @@ class TerminalActivity : AppCompatActivity() {
             outputBuf.delete(0, outputBuf.length - 100_000)
         }
         tvOut.text = outputBuf.toString()
-        svOut.post { svOut.fullScroll(View.FOCUS_DOWN) }
+        svOut.post { svOut.scrollTo(0, tvOut.bottom) }
     }
 }

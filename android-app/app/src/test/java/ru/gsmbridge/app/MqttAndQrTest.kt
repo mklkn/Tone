@@ -117,9 +117,9 @@ class MqttAndQrTest {
     fun mqttCodec_encodesAndDecodesConnectSubscribePublish() {
         val pubPayload = "hello".toByteArray()
         val pubFrame = MqttCodec.encodePublish("tone/abc/s2c", pubPayload)
-        val decoded = MqttCodec.decodeNext(pubFrame)
-        assertNotNull(decoded)
-        assertEquals(0x30, decoded!!.header)
+        val decodedRes = MqttCodec.decodeNextChecked(pubFrame) as MqttCodec.DecodeResult.Ok
+        val decoded = decodedRes.packet
+        assertEquals(0x30, decoded.header)
         assertEquals(pubFrame.size, decoded.consumed)
         val (topic, data) = MqttCodec.decodePublish(decoded.header, decoded.body)!!
         assertEquals("tone/abc/s2c", topic)
@@ -129,9 +129,9 @@ class MqttAndQrTest {
         val rem = MqttCodec.encodeRemainingLength(16_384)
         assertEquals(3, rem.size)
         val bigFrame = MqttCodec.encodePublish("t", ByteArray(20_000))
-        val bigDecoded = MqttCodec.decodeNext(bigFrame)
-        assertEquals(bigFrame.size, bigDecoded?.consumed)
-        assertNull(MqttCodec.decodeNext(bigFrame.copyOfRange(0, bigFrame.size - 1)))
+        val bigDecoded = MqttCodec.decodeNextChecked(bigFrame) as MqttCodec.DecodeResult.Ok
+        assertEquals(bigFrame.size, bigDecoded.packet.consumed)
+        assertEquals(MqttCodec.DecodeResult.Incomplete, MqttCodec.decodeNextChecked(bigFrame.copyOfRange(0, bigFrame.size - 1)))
     }
 
     @Test
@@ -453,5 +453,55 @@ class MqttAndQrTest {
         c.disconnect()
         c.connect()
         assertFalse(c.hasActiveSocket())
+    }
+
+    @Test
+    fun p2pWsServer_echoesProbeIdInPongForLatencyProbes() {
+        val port = ServerSocket(0).use { it.localPort }
+        val started = CountDownLatch(1)
+        val srv = P2pWsServer(
+            port = port,
+            expectedToken = "perm-ping-token",
+            onClientMessage = { _, _ -> },
+            onClientCountChange = {},
+            onLog = {},
+            onStarted = { started.countDown() }
+        )
+        srv.start()
+        assertTrue(started.await(5, TimeUnit.SECONDS))
+
+        val http = OkHttpClient.Builder().connectTimeout(5, TimeUnit.SECONDS).build()
+        try {
+            val pongLatch = CountDownLatch(1)
+            val gotProbeId = AtomicReference<String?>()
+            val req = Request.Builder()
+                .url("ws://127.0.0.1:$port/")
+                .header("Authorization", "Bearer perm-ping-token")
+                .build()
+            http.newWebSocket(req, object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: Response) {
+                    webSocket.send(
+                        JSONObject()
+                            .put("type", "ping")
+                            .put("payload", JSONObject().put("probe_id", "probe-xyz-42"))
+                            .toString()
+                    )
+                }
+
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    val env = JSONObject(text)
+                    if (env.optString("type") == "pong") {
+                        gotProbeId.set(env.optJSONObject("payload")?.optString("probe_id"))
+                        pongLatch.countDown()
+                    }
+                }
+            })
+            assertTrue("Expected pong reply", pongLatch.await(5, TimeUnit.SECONDS))
+            assertEquals("probe-xyz-42", gotProbeId.get())
+        } finally {
+            runCatching { srv.stop(200) }
+            http.dispatcher.executorService.shutdown()
+            http.connectionPool.evictAll()
+        }
     }
 }

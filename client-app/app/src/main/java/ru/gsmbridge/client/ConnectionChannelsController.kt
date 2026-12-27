@@ -1,25 +1,31 @@
 package ru.gsmbridge.client
 
 import android.annotation.SuppressLint
+import android.app.Dialog
 import android.content.Intent
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.text.Editable
 import android.text.InputType
 import android.text.TextUtils
+import android.text.TextWatcher
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
+import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import android.util.TypedValue
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.ColorUtils
 import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
@@ -41,8 +47,9 @@ internal class ConnectionChannelsController(
     private val prefs: ClientPrefs,
     private val rv: RecyclerView,
     private val onSwitchOrSaveApplied: (mode: String) -> Unit,
-    private val onShowDialog: (AlertDialog) -> Unit,
-    private val transitionRoot: ViewGroup? = null
+    private val onShowDialog: (Dialog) -> Unit,
+    private val transitionRoot: ViewGroup? = null,
+    private val onManualReorderDisabledAutoPriority: (() -> Unit)? = null
 ) {
     private data class ChannelRow(
         val type: String,
@@ -54,13 +61,43 @@ internal class ConnectionChannelsController(
     private val rows = mutableListOf<ChannelRow>()
     private var expandedType: String? = null
     private var mqttAdvancedExpanded = false
+    private var cfManualExpanded = false
     private var isDragging = false
+    @Volatile private var cfDeploying = false
+    @Volatile private var lastCfTurnStatus: CloudflareAutoDeployer.TurnDeployStatus? = null
 
     // Temporary in-memory PHONE_TOKEN per relay type so generating in Step 1 persists across refreshes.
     private val pendingPhoneTokens = mutableMapOf<String, String>()
 
     private lateinit var adapter: ChannelsAdapter
     private lateinit var touchHelper: ItemTouchHelper
+    private var lastTurnProbeMonoMs = 0L
+    private val turnHelper by lazy {
+        TurnProfilesSectionHelper(
+            activity = activity,
+            prefs = prefs,
+            onChanged = { refresh(forceFullRebind = true) },
+            onShowDialog = onShowDialog,
+            transitionRootProvider = { resolveTransitionRoot() }
+        )
+    }
+
+    private fun isCfBuiltInTurnAvailable(): Boolean {
+        if (ClientService.cfDynamicHasTurn == true ||
+            lastCfTurnStatus == CloudflareAutoDeployer.TurnDeployStatus.CREATED ||
+            prefs.hasFreshCachedCfTurn()
+        ) return true
+        val cfProf = prefs.getTransportProfiles().firstOrNull { it.type == "cf" }
+        return ClientService.cfDynamicHasTurn != false &&
+            (cfProf?.isValidForClient() == true || (prefs.cfWorkerUrl.isNotBlank() && prefs.cfClientToken.isNotBlank()))
+    }
+
+    private fun maybeProbeTurnProfiles() {
+        val now = SharedHelpers.monoMs()
+        if (lastTurnProbeMonoMs > 0L && (now - lastTurnProbeMonoMs) < 30_000L) return
+        lastTurnProbeMonoMs = now
+        ClientService.instance?.probeTurnProfilesAsync()
+    }
 
     fun init() {
         rebuildRows()
@@ -92,9 +129,13 @@ internal class ConnectionChannelsController(
                 val d = activity.resources.displayMetrics.density
                 if (actionState == ItemTouchHelper.ACTION_STATE_DRAG && viewHolder != null) {
                     isDragging = true
-                    if (expandedType != null) {
+                    val prevExpanded = expandedType
+                    if (prevExpanded != null) {
+                        val prevIdx = rows.indexOfFirst { it.type == prevExpanded }
                         expandedType = null
-                        rv.post { adapter.notifyDataSetChanged() }
+                        if (prevIdx >= 0) {
+                            rv.post { adapter.notifyItemChanged(prevIdx, PAYLOAD_EXPAND) }
+                        }
                     }
                     rv.parent?.requestDisallowInterceptTouchEvent(true)
                     viewHolder.itemView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
@@ -122,7 +163,7 @@ internal class ConnectionChannelsController(
                 viewHolder.itemView.animate().scaleX(1f).scaleY(1f).translationZ(0f).setDuration(110L).start()
                 rv.parent?.requestDisallowInterceptTouchEvent(false)
                 isDragging = false
-                recyclerView.post { commitReorderedRows() }
+                recyclerView.post { commitReorderedRows(fromDrag = true) }
             }
 
             override fun onSwiped(viewHolder: RecyclerView.ViewHolder, direction: Int) {}
@@ -156,10 +197,6 @@ internal class ConnectionChannelsController(
         }
     }
 
-    fun expandChannel(type: String) {
-        setExpandedTypeAnimated(type)
-    }
-
     private fun resolveTransitionRoot(): ViewGroup? =
         transitionRoot ?: (rv.parent as? ViewGroup)
 
@@ -177,50 +214,54 @@ internal class ConnectionChannelsController(
     }
 
     private fun rebuildRows() {
-        val all = prefs.getTransportProfiles()
-        val configuredList = all.filter { it.isValidForClient() }
-            .sortedWith(compareBy<TransportProfile> { !it.enabled }.thenBy { it.priority })
-        val seen = LinkedHashSet<String>()
+        val sourceProfiles = ClientService.pendingSwitchProfilesOverride ?: prefs.getTransportProfiles()
+        val ordered = ClientLogic.orderChannelsForUi(
+            profiles = sourceProfiles,
+            pendingSwitchType = ClientService.pendingSwitchTargetType,
+            canonicalOrder = canonicalOrder,
+            pinPendingToTop = ClientService.pendingSwitchPinToTop
+        )
         rows.clear()
-        for (p in configuredList) {
-            if (seen.add(p.type)) rows.add(ChannelRow(p.type, p, configured = true))
-        }
-        for (t in canonicalOrder) {
-            if (seen.add(t)) {
-                val partial = all.firstOrNull { it.type == t }
-                rows.add(ChannelRow(t, partial, configured = false))
-            }
+        for ((type, prof, configured) in ordered) {
+            rows.add(ChannelRow(type, prof, configured))
         }
     }
 
     private fun normalizeConfiguredProfiles(): List<TransportProfile> {
-        val enabled = mutableListOf<TransportProfile>()
-        val disabled = mutableListOf<TransportProfile>()
-        for (r in rows) {
-            val p = r.profile ?: continue
-            if (!r.configured) continue
-            if (p.enabled) enabled.add(p) else disabled.add(p)
-        }
-        if (enabled.isEmpty() && disabled.isNotEmpty()) {
-            enabled.add(disabled.removeAt(0).copy(enabled = true))
+        val ordered = rows.mapNotNull { r -> if (r.configured) r.profile else null }.toMutableList()
+        if (ordered.isNotEmpty() && ordered.none { it.enabled }) {
+            ordered[0] = ordered[0].copy(enabled = true)
         }
         return TransportProfile.normalizeOrder(
-            enabled.mapIndexed { i, p -> p.copy(priority = i) } +
-                disabled.mapIndexed { i, p -> p.copy(priority = enabled.size + i) }
+            ordered.mapIndexed { i, p -> p.copy(priority = i) }
         )
     }
 
-    private fun commitReorderedRows() {
+    private fun commitReorderedRows(
+        fromDrag: Boolean = false,
+        customSavedToast: String? = null,
+        pinSwitchToTop: Boolean = fromDrag
+    ) {
         val configuredRows = rows.filter { it.configured && it.profile != null }
         if (configuredRows.isEmpty()) {
             refresh(forceFullRebind = true)
             return
         }
-        // If user dragged a disabled configured channel to #1, enable it as the new primary.
-        val top = configuredRows.first()
-        if (top.profile != null && !top.profile.enabled) {
-            val idx = rows.indexOfFirst { it.type == top.type }
-            if (idx >= 0) rows[idx] = top.copy(profile = top.profile.copy(enabled = true))
+        // Only auto-enable index #0 when the user explicitly dragged a disabled channel to #1.
+        var effectiveToast = customSavedToast
+        if (fromDrag) {
+            if (prefs.autoPriorityEnabled) {
+                prefs.autoPriorityEnabled = false
+                onManualReorderDisabledAutoPriority?.invoke()
+                if (effectiveToast == null) {
+                    effectiveToast = activity.getString(R.string.toast_auto_priority_manual_off)
+                }
+            }
+            val top = configuredRows.first()
+            if (top.profile != null && !top.profile.enabled) {
+                val idx = rows.indexOfFirst { it.type == top.type }
+                if (idx >= 0) rows[idx] = top.copy(profile = top.profile.copy(enabled = true))
+            }
         }
         val merged = normalizeConfiguredProfiles()
         val newPrimary = merged.firstOrNull { it.enabled } ?: return
@@ -230,7 +271,7 @@ internal class ConnectionChannelsController(
 
         if (primaryChanged && ClientService.activeCallState != "idle") {
             Toast.makeText(activity, activity.getString(R.string.toast_finish_call_before_switch), Toast.LENGTH_SHORT).show()
-            refresh(forceFullRebind = true)
+            refresh(forceFullRebind = false)
             return
         }
 
@@ -242,20 +283,28 @@ internal class ConnectionChannelsController(
         val svc = ClientService.instance
 
         if (primaryChanged && svc != null && ClientService.connected && ClientService.phoneOnline) {
-            if (!svc.requestManagedSwitch(newPrimary, fullMerged)) {
+            if (!svc.requestManagedSwitch(newPrimary, fullMerged, pinToTop = pinSwitchToTop)) {
                 Toast.makeText(activity, activity.getString(R.string.toast_server_offline), Toast.LENGTH_SHORT).show()
-                refresh(forceFullRebind = true)
+                refresh(forceFullRebind = false)
             } else {
-                refresh(forceFullRebind = true)
+                if (effectiveToast != null) {
+                    Toast.makeText(activity, effectiveToast, Toast.LENGTH_SHORT).show()
+                }
+                refresh(forceFullRebind = fromDrag)
             }
             return
         }
 
         prefs.saveTransportProfiles(fullMerged)
         if (primaryChanged) {
+            svc?.clearAllChannelCooldowns()
+            svc?.markPendingProfileSync()
             prefs.applyProfile(newPrimary)
             prefs.clientEnabled = true
             onSwitchOrSaveApplied(newPrimary.type)
+            if (effectiveToast != null) {
+                Toast.makeText(activity, effectiveToast, Toast.LENGTH_SHORT).show()
+            }
             if (svc != null && ClientService.phoneOnline) {
                 svc.pushProfilesToServer(fullMerged)
             } else {
@@ -267,30 +316,48 @@ internal class ConnectionChannelsController(
         } else {
             if (svc != null && ClientService.phoneOnline) {
                 svc.pushProfilesToServer(fullMerged)
+            } else {
+                svc?.markPendingProfileSync()
             }
-            Toast.makeText(activity, activity.getString(R.string.conn_priority_saved), Toast.LENGTH_SHORT).show()
+            Toast.makeText(
+                activity,
+                effectiveToast ?: activity.getString(R.string.conn_priority_saved),
+                Toast.LENGTH_SHORT
+            ).show()
         }
-        refresh(forceFullRebind = true)
+        refresh(forceFullRebind = fromDrag)
     }
 
     private fun toggleChannelEnabled(type: String, nowEnabled: Boolean) {
         val idx = rows.indexOfFirst { it.type == type }
         if (idx < 0) return
         val row = rows[idx]
-        val prof = row.profile ?: return
-        if (!row.configured) return
-        val enabledCount = rows.count { it.configured && it.profile?.enabled == true }
-        if (!nowEnabled && enabledCount <= 1) {
+        if (!row.configured || row.profile == null) return
+        val toggled = ClientLogic.applyChannelToggle(prefs.getTransportProfiles(), type, nowEnabled)
+        if (toggled == null) {
             refresh(forceFullRebind = true)
             return
         }
-        if (!nowEnabled && type == prefs.connectionMode && ClientService.activeCallState != "idle") {
+        val newPrimary = toggled.filter { it.enabled && it.isValidForClient() }.minByOrNull { it.priority }
+        val willSwitch = newPrimary != null && newPrimary.type != prefs.connectionMode
+        if (willSwitch && ClientService.activeCallState != "idle") {
             Toast.makeText(activity, activity.getString(R.string.toast_finish_call_before_switch), Toast.LENGTH_SHORT).show()
             refresh(forceFullRebind = true)
             return
         }
-        rows[idx] = row.copy(profile = prof.copy(enabled = nowEnabled))
-        commitReorderedRows()
+        val title = TransportProfile.shortTitle(type)
+        val toastMsg = when {
+            !nowEnabled && willSwitch ->
+                activity.getString(R.string.toast_channel_disabled_switching, title, newPrimary!!.displayTitle())
+            nowEnabled && willSwitch ->
+                activity.getString(R.string.toast_channel_enabled_switching, newPrimary!!.displayTitle())
+            else -> activity.getString(
+                if (nowEnabled) R.string.toast_channel_backup_on else R.string.toast_channel_backup_off,
+                title
+            )
+        }
+        rows[idx] = row.copy(profile = row.profile.copy(enabled = nowEnabled))
+        commitReorderedRows(fromDrag = false, customSavedToast = toastMsg, pinSwitchToTop = false)
     }
 
     private fun connectOrSaveChannel(
@@ -314,9 +381,16 @@ internal class ConnectionChannelsController(
                     Toast.makeText(activity, activity.getString(R.string.toast_enter_addr_token), Toast.LENGTH_SHORT).show()
                     return
                 }
-                if (!ClientLogic.hasLocalTailscaleInterface()) {
-                    Toast.makeText(activity, activity.getString(R.string.toast_enable_tailscale_client), Toast.LENGTH_LONG).show()
-                }
+                Thread({
+                    val hasTs = ClientLogic.hasLocalTailscaleInterface()
+                    if (!hasTs) {
+                        activity.runOnUiThread {
+                            if (!activity.isFinishing && !activity.isDestroyed) {
+                                Toast.makeText(activity, activity.getString(R.string.toast_enable_tailscale_client), Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    }
+                }, "ts-iface-check").start()
             }
             "mqtt" -> {
                 if (cleanKey.isEmpty()) {
@@ -424,7 +498,7 @@ internal class ConnectionChannelsController(
             ContextCompat.startForegroundService(activity, Intent(activity, ClientService::class.java).setAction("RECONNECT"))
         }
         onSwitchOrSaveApplied(type)
-        ClientService.instance?.probeToneRelayAsync(force = true)
+        ClientService.instance?.probeAllChannelsAsync(force = true)
         Toast.makeText(activity, activity.getString(R.string.toast_saved_connecting), Toast.LENGTH_SHORT).show()
         expandedType = null
         refresh(forceFullRebind = true)
@@ -460,7 +534,15 @@ internal class ConnectionChannelsController(
                     Toast.makeText(activity, activity.getString(R.string.err_enter_token), Toast.LENGTH_SHORT).show()
                     return
                 }
-                JSONObject().put("addr", cleanUrl).put("phone_token", cleanTok)
+                JSONObject().apply {
+                    put("addr", cleanUrl)
+                    put("phone_token", cleanTok)
+                    if (type == "cf") {
+                        put("turn_url", turnUrl.trim())
+                        put("turn_user", turnUser.trim())
+                        put("turn_pass", turnPass.trim())
+                    }
+                }
             }
             "mqtt" -> JSONObject().apply {
                 put("mqtt_broker", broker.trim())
@@ -489,39 +571,46 @@ internal class ConnectionChannelsController(
         if (!row.configured || row.profile == null) {
             return activity.getString(R.string.conn_badge_unconfigured) to mutedColor
         }
-        val isActive = row.type == prefs.connectionMode
-        val mqttNoTurn = row.type == "mqtt" && ClientLogic.isToneRelayCallBlocked("mqtt", prefs.turnUrl)
+        if (ClientService.pendingSwitchTargetType == row.type) {
+            return activity.getString(R.string.conn_badge_connecting) to warnColor
+        }
+        val probe = ClientService.channelProbes[row.type]
+        val probeBadge = when {
+            probe == null -> null
+            !probe.ok -> activity.getString(R.string.conn_relay_probe_err)
+            probe.rttMs > 0L -> "${probe.rttMs} ms"
+            else -> null
+        }
+        val probeFailed = probe != null && !probe.ok
+        val isActive = row.type == prefs.connectionMode && row.profile.enabled
+        val mqttNoTurn = row.type == "mqtt" && !prefs.hasEnabledTurnForChannel("mqtt", ClientService.cfDynamicHasTurn)
         if (isActive) {
-            return when {
-                ClientService.phoneOnline && mqttNoTurn ->
-                    "${activity.getString(R.string.conn_badge_active)} · ${activity.getString(R.string.conn_badge_sms_only)}" to warnColor
-                ClientService.phoneOnline ->
-                    "● ${activity.getString(R.string.conn_badge_active)}" to successColor
-                else ->
-                    activity.getString(R.string.conn_badge_active_wait) to warnColor
+            if (!ClientService.phoneOnline) {
+                return activity.getString(R.string.conn_badge_active_wait) to warnColor
             }
-        }
-        if (!row.profile.enabled) {
-            return activity.getString(R.string.conn_badge_off) to mutedColor
-        }
-        if (row.type == "mqtt") {
-            val cOk = ClientService.clientMqttProbeOk
-            val cMs = ClientService.clientMqttProbeMs
-            val t = ClientService.lastTelemetry
-            val sHas = t != null && t.has("mqtt_probe_ok") && !t.isNull("mqtt_probe_ok")
-            val sOk = if (sHas) t!!.optBoolean("mqtt_probe_ok") else null
-            val probe = when {
-                cOk == false || sOk == false -> activity.getString(R.string.conn_relay_probe_err)
-                cOk == true && cMs > 0L -> "${cMs} ms"
-                else -> null
-            }
-            val parts = mutableListOf(activity.getString(R.string.conn_badge_backup))
-            if (probe != null) parts.add(probe)
+            val parts = mutableListOf("● ${activity.getString(R.string.conn_badge_active)}")
+            if (probeBadge != null && !probeFailed) parts.add(probeBadge)
             if (mqttNoTurn) parts.add(activity.getString(R.string.conn_badge_sms_only))
-            val color = if (cOk == false || sOk == false) warnColor else primaryColor
+            val color = if (mqttNoTurn) warnColor else successColor
             return parts.joinToString(" · ") to color
         }
-        return activity.getString(R.string.conn_badge_backup) to primaryColor
+        if (!row.profile.enabled) {
+            val label = activity.getString(R.string.conn_badge_off)
+            return if (probeBadge != null && !probeFailed) "$label · $probeBadge" to mutedColor else label to mutedColor
+        }
+        val parts = mutableListOf<String>()
+        when {
+            probeBadge != null -> parts.add(probeBadge)
+            probe == null -> parts.add(activity.getString(R.string.conn_relay_probe_wait))
+            else -> parts.add("OK")
+        }
+        if (mqttNoTurn) parts.add(activity.getString(R.string.conn_badge_sms_only))
+        val color = when {
+            probeFailed || mqttNoTurn -> warnColor
+            probe == null -> mutedColor
+            else -> primaryColor
+        }
+        return parts.joinToString(" · ") to color
     }
 
     private inner class ChannelsAdapter : RecyclerView.Adapter<ChannelsAdapter.VH>() {
@@ -583,6 +672,7 @@ internal class ConnectionChannelsController(
                 setTextColor(onSurfaceMuted)
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
+                fontFeatureSettings = "tnum"
             }
             textCol.addView(tvTitle)
             textCol.addView(tvStatus)
@@ -591,7 +681,7 @@ internal class ConnectionChannelsController(
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { marginEnd = (4 * d).toInt() }
+                ).apply { marginEnd = (10 * d).toInt() }
             }
 
             val ivChevron = ImageView(activity).apply {
@@ -623,7 +713,7 @@ internal class ConnectionChannelsController(
             if (payloads.isNotEmpty()) {
                 val row = rows[position]
                 if (payloads.contains(PAYLOAD_HEADER)) {
-                    bindHeader(holder, row)
+                    bindHeader(holder, row, animateSwitch = true)
                 }
                 if (payloads.contains(PAYLOAD_EXPAND)) {
                     bindExpandedState(holder, row, animateChevron = true)
@@ -682,30 +772,61 @@ internal class ConnectionChannelsController(
             }
         }
 
-        private fun bindHeader(holder: VH, row: ChannelRow) {
+        private fun bindHeader(holder: VH, row: ChannelRow, animateSwitch: Boolean = false) {
             val d = activity.resources.displayMetrics.density
-            val isActive = row.configured && row.type == prefs.connectionMode
+            val isConnecting = row.configured && ClientService.pendingSwitchTargetType == row.type
+            val isActive = row.configured && row.type == prefs.connectionMode && row.profile?.enabled == true
             val surfaceColor = ContextCompat.getColor(activity, R.color.surface)
-            val outlineColor = ContextCompat.getColor(activity, if (isActive) R.color.primary else R.color.outline)
+            val surfaceHigh = ContextCompat.getColor(activity, R.color.surface_high)
+            val bgColor = ContextCompat.getColor(activity, R.color.bg)
+            val primaryContainer = ContextCompat.getColor(activity, R.color.primary_container)
+            val sim2Bg = ContextCompat.getColor(activity, R.color.sim2_bg)
+            val primaryColor = ContextCompat.getColor(activity, R.color.primary)
+            val warnColor = ContextCompat.getColor(activity, R.color.sim2)
+            val outlineColor = ContextCompat.getColor(activity, R.color.outline)
+
             holder.card.background = GradientDrawable().apply {
-                setColor(surfaceColor)
                 cornerRadius = 16 * d
-                setStroke(
-                    if (isActive) (1.5f * d).toInt().coerceAtLeast(2) else (1 * d).toInt().coerceAtLeast(1),
-                    outlineColor
-                )
+                when {
+                    isConnecting -> {
+                        setColor(ColorUtils.blendARGB(surfaceColor, sim2Bg, 0.45f))
+                        setStroke((1.5f * d).toInt().coerceAtLeast(2), warnColor)
+                    }
+                    isActive -> {
+                        setColor(ColorUtils.blendARGB(surfaceColor, primaryContainer, 0.45f))
+                        setStroke((1.5f * d).toInt().coerceAtLeast(2), primaryColor)
+                    }
+                    row.configured -> {
+                        setColor(surfaceHigh)
+                    }
+                    else -> {
+                        setColor(bgColor)
+                        setStroke((1 * d).toInt().coerceAtLeast(1), ColorUtils.setAlphaComponent(outlineColor, 160))
+                    }
+                }
             }
             holder.tvTitle.text = TransportProfile.shortTitle(row.type)
+            holder.tvTitle.alpha = if (row.configured) 1f else 0.78f
             val (statusText, statusColor) = formatChannelStatus(row)
             holder.tvStatus.text = statusText
             holder.tvStatus.setTextColor(statusColor)
-            holder.ivDrag.alpha = if (row.configured) 0.9f else 0.25f
+            if (row.configured) {
+                holder.ivDrag.setImageResource(R.drawable.ic_drag_handle)
+                holder.ivDrag.alpha = 0.85f
+            } else {
+                holder.ivDrag.setImageResource(R.drawable.ic_add)
+                holder.ivDrag.alpha = 0.65f
+            }
 
             holder.swEnabled.setOnCheckedChangeListener(null)
             if (row.configured && row.profile != null) {
                 holder.swEnabled.visibility = View.VISIBLE
-                holder.swEnabled.isChecked = row.profile.enabled
-                holder.swEnabled.jumpDrawablesToCurrentState()
+                if (holder.swEnabled.isChecked != row.profile.enabled) {
+                    holder.swEnabled.isChecked = row.profile.enabled
+                }
+                if (!animateSwitch) {
+                    holder.swEnabled.jumpDrawablesToCurrentState()
+                }
                 val enabledCount = rows.count { it.configured && it.profile?.enabled == true }
                 holder.swEnabled.isEnabled = !row.profile.enabled || enabledCount > 1
                 holder.swEnabled.setOnCheckedChangeListener { _, checked ->
@@ -723,7 +844,6 @@ internal class ConnectionChannelsController(
             val onSurface = ContextCompat.getColor(activity, R.color.on_surface)
             val onSurfaceMuted = ContextCompat.getColor(activity, R.color.on_surface_muted)
             val warnColor = ContextCompat.getColor(activity, R.color.sim2)
-            val successColor = ContextCompat.getColor(activity, R.color.success)
 
             container.addView(View(activity).apply {
                 setBackgroundColor(outlineColor)
@@ -733,30 +853,82 @@ internal class ConnectionChannelsController(
                 ).apply { bottomMargin = (10 * d).toInt() }
             })
 
-            fun makeInput(hintText: String, initial: String, password: Boolean = false): EditText = EditText(activity).apply {
-                hint = hintText
-                setText(initial)
-                setSelection(initial.length)
-                isSingleLine = true
-                maxLines = 1
-                inputType = if (password) {
-                    InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-                } else {
-                    InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            fun makeInputField(hintText: String, initial: String, password: Boolean = false): Pair<View, EditText> {
+                val et = EditText(activity).apply {
+                    hint = hintText
+                    setText(initial)
+                    setSelection(initial.length)
+                    isSingleLine = true
+                    maxLines = 1
+                    inputType = if (password) {
+                        InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                    } else {
+                        InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+                    }
+                    textSize = 13.5f
+                    setTextColor(onSurface)
+                    setHintTextColor(onSurfaceMuted)
                 }
-                textSize = 13.5f
-                setTextColor(onSurface)
-                setHintTextColor(onSurfaceMuted)
-                setPadding((12 * d).toInt(), (10 * d).toInt(), (12 * d).toInt(), (10 * d).toInt())
-                background = GradientDrawable().apply {
+                val boxBg = GradientDrawable().apply {
                     setColor(surfaceHigh)
                     cornerRadius = 12 * d
                     setStroke((1 * d).toInt().coerceAtLeast(1), outlineColor)
                 }
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = (8 * d).toInt() }
+                if (!password) {
+                    et.setPadding((12 * d).toInt(), (10 * d).toInt(), (12 * d).toInt(), (10 * d).toInt())
+                    et.background = boxBg
+                    et.layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = (8 * d).toInt() }
+                    return et to et
+                }
+                val wrapper = LinearLayout(activity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    background = boxBg
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = (8 * d).toInt() }
+                }
+                et.background = null
+                et.setPadding((12 * d).toInt(), (10 * d).toInt(), (4 * d).toInt(), (10 * d).toInt())
+                et.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                wrapper.addView(et)
+
+                var visible = false
+                val tvRipple = TypedValue()
+                activity.theme.resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, tvRipple, true)
+                val btnEye = ImageButton(activity).apply {
+                    setImageResource(R.drawable.ic_visibility)
+                    setColorFilter(onSurfaceMuted)
+                    setBackgroundResource(tvRipple.resourceId)
+                    contentDescription = activity.getString(R.string.cd_toggle_password)
+                    scaleType = ImageView.ScaleType.CENTER_INSIDE
+                    val p = (8 * d).toInt()
+                    setPadding(p, p, p, p)
+                    layoutParams = LinearLayout.LayoutParams((38 * d).toInt(), (38 * d).toInt()).apply {
+                        marginEnd = (4 * d).toInt()
+                    }
+                    setOnClickListener {
+                        visible = !visible
+                        val selStart = et.selectionStart
+                        val selEnd = et.selectionEnd
+                        val tf = et.typeface
+                        et.inputType = if (visible) {
+                            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+                        } else {
+                            InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                        }
+                        et.typeface = tf
+                        val len = et.text?.length ?: 0
+                        et.setSelection(selStart.coerceIn(0, len), selEnd.coerceIn(0, len))
+                        setImageResource(if (visible) R.drawable.ic_visibility_off else R.drawable.ic_visibility)
+                    }
+                }
+                wrapper.addView(btnEye)
+                return wrapper to et
             }
 
             fun makeTonalBtn(label: String, onClick: () -> Unit): MaterialButton =
@@ -796,37 +968,108 @@ internal class ConnectionChannelsController(
                     setOnClickListener { onClick() }
                 }
 
+            fun watchFields(vararg fields: EditText, onChange: () -> Unit) {
+                val tw = object : TextWatcher {
+                    override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                    override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+                    override fun afterTextChanged(s: Editable?) = onChange()
+                }
+                for (f in fields) f.addTextChangedListener(tw)
+            }
+
             val isServerOnline = ClientService.phoneOnline
+            val isActiveChannel = row.configured && row.type == prefs.connectionMode
+            val isActiveOnline = isActiveChannel && isServerOnline
+            val title = TransportProfile.shortTitle(row.type)
+
             when (row.type) {
                 "p2p" -> {
-                    val etAddr = makeInput("100.x.y.z:8765", prefs.redmiAddr)
-                    val etTok = makeInput(activity.getString(R.string.hint_client_token), prefs.token, password = true)
-                    container.addView(etAddr)
-                    container.addView(etTok)
-                    container.addView(makeTonalBtn(activity.getString(R.string.btn_connect_channel)) {
-                        connectOrSaveChannel("p2p", etAddr.text.toString(), etTok.text.toString())
-                    })
-                    if (isServerOnline) {
-                        container.addView(makeOutlinedBtn(activity.getString(R.string.btn_push_to_server)) {
-                            provisionChannelOnServer("p2p", addr = etAddr.text.toString())
-                        })
+                    val origAddr = prefs.redmiAddr
+                    val origTok = prefs.token
+                    val (addrView, etAddr) = makeInputField("100.x.y.z:8765", origAddr)
+                    val (tokView, etTok) = makeInputField(activity.getString(R.string.hint_client_token), origTok, password = true)
+                    container.addView(addrView)
+                    container.addView(tokView)
+
+                    lateinit var primaryBtn: MaterialButton
+                    fun isDirty(): Boolean =
+                        ClientLogic.sanitizeToken(etAddr.text.toString()) != ClientLogic.sanitizeToken(origAddr) ||
+                            ClientLogic.sanitizeToken(etTok.text.toString()) != ClientLogic.sanitizeToken(origTok)
+
+                    fun syncP2pAction() {
+                        val dirty = isDirty()
+                        when {
+                            !row.configured -> {
+                                primaryBtn.visibility = View.VISIBLE
+                                primaryBtn.text = activity.getString(
+                                    if (isServerOnline) R.string.btn_verify_save_backup else R.string.btn_connect_channel
+                                )
+                            }
+                            dirty -> {
+                                primaryBtn.visibility = View.VISIBLE
+                                primaryBtn.text = activity.getString(
+                                    if (isServerOnline) R.string.btn_apply_update_server else R.string.btn_connect_channel
+                                )
+                            }
+                            isActiveOnline -> {
+                                primaryBtn.visibility = View.GONE
+                            }
+                            isActiveChannel -> {
+                                primaryBtn.visibility = View.VISIBLE
+                                primaryBtn.text = activity.getString(R.string.btn_reconnect_channel)
+                            }
+                            else -> {
+                                primaryBtn.visibility = View.VISIBLE
+                                primaryBtn.text = activity.getString(R.string.btn_switch_to_channel, title)
+                            }
+                        }
                     }
+
+                    primaryBtn = makeTonalBtn("") {
+                        val dirty = isDirty()
+                        val typedAddr = ClientLogic.sanitizeToken(etAddr.text.toString())
+                        val typedTok = ClientLogic.sanitizeToken(etTok.text.toString())
+                        if (!row.configured && isServerOnline && !isActiveChannel && typedAddr.isBlank() && typedTok.isBlank()) {
+                            provisionChannelOnServer("p2p", addr = typedAddr)
+                        } else if (dirty && isServerOnline && !isActiveChannel) {
+                            if (typedAddr.isNotBlank()) prefs.redmiAddr = typedAddr
+                            if (typedTok.isNotBlank()) prefs.token = typedTok
+                            prefs.syncLegacyFieldsIntoProfiles(makeCurrentPrimary = false)
+                            provisionChannelOnServer("p2p", addr = typedAddr)
+                        } else {
+                            connectOrSaveChannel("p2p", etAddr.text.toString(), etTok.text.toString())
+                            if (dirty && isServerOnline && isActiveChannel) {
+                                provisionChannelOnServer("p2p", addr = etAddr.text.toString())
+                            }
+                        }
+                    }
+                    container.addView(primaryBtn)
+                    watchFields(etAddr, etTok) { syncP2pAction() }
+                    syncP2pAction()
                 }
                 "mqtt" -> {
-                    val turnConfigured = !ClientLogic.isToneRelayCallBlocked("mqtt", prefs.turnUrl)
-                    container.addView(TextView(activity).apply {
-                        text = activity.getString(
-                            if (turnConfigured) R.string.tone_relay_turn_ready_note else R.string.tone_relay_sms_only_note
-                        )
-                        textSize = 12f
-                        setTextColor(if (turnConfigured) successColor else warnColor)
-                        layoutParams = LinearLayout.LayoutParams(
-                            LinearLayout.LayoutParams.MATCH_PARENT,
-                            LinearLayout.LayoutParams.WRAP_CONTENT
-                        ).apply { bottomMargin = (8 * d).toInt() }
-                    })
-                    val etTok = makeInput(activity.getString(R.string.hint_client_token), prefs.mqttToken, password = true)
-                    container.addView(etTok)
+                    maybeProbeTurnProfiles()
+                    val turnConfigured = prefs.hasEnabledTurnForChannel("mqtt", ClientService.cfDynamicHasTurn)
+                    val onlyRelayConfigured = rows.count { it.configured } <= 1
+                    if (!turnConfigured) {
+                        container.addView(TextView(activity).apply {
+                            text = activity.getString(
+                                if (onlyRelayConfigured) R.string.tone_relay_onboarding_note else R.string.tone_relay_sms_only_note
+                            )
+                            textSize = 12f
+                            setTextColor(warnColor)
+                            layoutParams = LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.MATCH_PARENT,
+                                LinearLayout.LayoutParams.WRAP_CONTENT
+                            ).apply { bottomMargin = (8 * d).toInt() }
+                        })
+                    }
+                    val origTok = prefs.mqttToken
+                    val origBroker = prefs.mqttBrokerUrl
+                    val (tokView, etTok) = makeInputField(activity.getString(R.string.hint_client_token), origTok, password = true)
+                    container.addView(tokView)
+
+                    container.addView(turnHelper.buildSection("mqtt", cfBuiltInAvailable = isCfBuiltInTurnAvailable()))
 
                     val tvAdv = TextView(activity).apply {
                         text = activity.getString(
@@ -841,11 +1084,8 @@ internal class ConnectionChannelsController(
                         orientation = LinearLayout.VERTICAL
                         visibility = if (mqttAdvancedExpanded) View.VISIBLE else View.GONE
                     }
-                    val etBroker = makeInput(activity.getString(R.string.hint_mqtt_broker), prefs.mqttBrokerUrl)
-                    val etTurnUrl = makeInput(activity.getString(R.string.hint_turn_url), prefs.turnUrl)
-                    val etTurnUser = makeInput(activity.getString(R.string.hint_turn_user), prefs.turnUser)
-                    val etTurnPass = makeInput(activity.getString(R.string.hint_turn_pass), prefs.turnPass, password = true)
-                    advBox.addView(etBroker)
+                    val (brokerView, etBroker) = makeInputField(activity.getString(R.string.hint_mqtt_broker), origBroker)
+                    advBox.addView(brokerView)
                     advBox.addView(TextView(activity).apply {
                         text = activity.getString(R.string.hint_mqtt_public_warn)
                         textSize = 11f
@@ -855,9 +1095,6 @@ internal class ConnectionChannelsController(
                             LinearLayout.LayoutParams.WRAP_CONTENT
                         ).apply { bottomMargin = (8 * d).toInt() }
                     })
-                    advBox.addView(etTurnUrl)
-                    advBox.addView(etTurnUser)
-                    advBox.addView(etTurnPass)
                     tvAdv.setOnClickListener {
                         MotionTokens.beginExpandTransition(resolveTransitionRoot())
                         mqttAdvancedExpanded = !mqttAdvancedExpanded
@@ -870,165 +1107,435 @@ internal class ConnectionChannelsController(
                     container.addView(tvAdv)
                     container.addView(advBox)
 
-                    container.addView(makeTonalBtn(activity.getString(R.string.btn_connect_channel)) {
-                        connectOrSaveChannel(
-                            type = "mqtt",
-                            addr = "",
-                            tokenOrKey = etTok.text.toString(),
-                            broker = etBroker.text.toString(),
-                            turnUrl = etTurnUrl.text.toString(),
-                            turnUser = etTurnUser.text.toString(),
-                            turnPass = etTurnPass.text.toString()
-                        )
-                    })
-                    if (isServerOnline) {
-                        container.addView(makeOutlinedBtn(activity.getString(R.string.btn_push_to_server)) {
+                    lateinit var primaryBtn: MaterialButton
+                    fun isDirty(): Boolean =
+                        ClientLogic.sanitizeToken(etTok.text.toString()) != ClientLogic.sanitizeToken(origTok) ||
+                            etBroker.text.toString().trim() != origBroker.trim()
+
+                    fun syncMqttAction() {
+                        val dirty = isDirty()
+                        when {
+                            !row.configured -> {
+                                primaryBtn.visibility = View.VISIBLE
+                                primaryBtn.text = activity.getString(
+                                    if (isServerOnline) R.string.btn_verify_save_backup else R.string.btn_connect_channel
+                                )
+                            }
+                            dirty -> {
+                                primaryBtn.visibility = View.VISIBLE
+                                primaryBtn.text = activity.getString(
+                                    if (isServerOnline) R.string.btn_apply_update_server else R.string.btn_connect_channel
+                                )
+                            }
+                            isActiveOnline -> {
+                                primaryBtn.visibility = View.GONE
+                            }
+                            isActiveChannel -> {
+                                primaryBtn.visibility = View.VISIBLE
+                                primaryBtn.text = activity.getString(R.string.btn_reconnect_channel)
+                            }
+                            else -> {
+                                primaryBtn.visibility = View.VISIBLE
+                                primaryBtn.text = activity.getString(R.string.btn_switch_to_channel, title)
+                            }
+                        }
+                    }
+
+                    primaryBtn = makeTonalBtn("") {
+                        val dirty = isDirty()
+                        val typedTok = ClientLogic.sanitizeToken(etTok.text.toString())
+                        val typedBroker = etBroker.text.toString().trim()
+                        if ((!row.configured || dirty) && isServerOnline && !isActiveChannel) {
+                            if (typedTok.isNotBlank()) prefs.mqttToken = typedTok
+                            prefs.mqttBrokerUrl = typedBroker
+                            prefs.syncLegacyFieldsIntoProfiles(makeCurrentPrimary = false)
                             provisionChannelOnServer(
                                 type = "mqtt",
-                                broker = etBroker.text.toString(),
-                                turnUrl = etTurnUrl.text.toString(),
-                                turnUser = etTurnUser.text.toString(),
-                                turnPass = etTurnPass.text.toString()
+                                broker = typedBroker,
+                                turnUrl = prefs.turnUrl,
+                                turnUser = prefs.turnUser,
+                                turnPass = prefs.turnPass
                             )
-                        })
+                        } else {
+                            connectOrSaveChannel(
+                                type = "mqtt",
+                                addr = "",
+                                tokenOrKey = etTok.text.toString(),
+                                broker = typedBroker,
+                                turnUrl = prefs.turnUrl,
+                                turnUser = prefs.turnUser,
+                                turnPass = prefs.turnPass
+                            )
+                            if (dirty && isServerOnline && isActiveChannel) {
+                                provisionChannelOnServer(
+                                    type = "mqtt",
+                                    broker = typedBroker,
+                                    turnUrl = prefs.turnUrl,
+                                    turnUser = prefs.turnUser,
+                                    turnPass = prefs.turnPass
+                                )
+                            }
+                        }
                     }
+                    container.addView(primaryBtn)
+                    watchFields(etTok, etBroker) { syncMqttAction() }
+                    syncMqttAction()
                 }
                 "cf" -> {
-                    val etUrl = makeInput("https://tone-cf-relay....workers.dev", prefs.cfWorkerUrl)
-                    val etPhoneTok = makeInput(
-                        activity.getString(R.string.provision_phone_token_hint),
-                        pendingPhoneTokens["cf"].orEmpty(),
+                    maybeProbeTurnProfiles()
+                    val origUrl = prefs.cfWorkerUrl
+                    val cfTurnReady = prefs.hasEnabledTurnForChannel("cf", ClientService.cfDynamicHasTurn) ||
+                        lastCfTurnStatus == CloudflareAutoDeployer.TurnDeployStatus.CREATED
+
+                    val (apiTokView, etCfApiTok) = makeInputField(
+                        activity.getString(R.string.cf_hint_api_token),
+                        prefs.cfApiToken,
+                        password = true
+                    )
+                    val savedCfPhoneTok = pendingPhoneTokens["cf"].orEmpty()
+                    val phoneTokHint = if (row.configured && savedCfPhoneTok.isBlank()) {
+                        activity.getString(R.string.provision_phone_token_saved_hint)
+                    } else {
+                        activity.getString(R.string.provision_phone_token_hint)
+                    }
+                    val (urlView, etUrl) = makeInputField("https://tone-cf-relay....workers.dev", origUrl)
+                    val (phoneTokView, etPhoneTok) = makeInputField(
+                        phoneTokHint,
+                        savedCfPhoneTok,
                         password = true
                     )
 
-                    // Step 1: Generate & copy PHONE_TOKEN right on the card
-                    container.addView(makeOutlinedBtn(activity.getString(R.string.cf_step1_gen)) {
-                        val bytes = ByteArray(32)
-                        SecureRandom().nextBytes(bytes)
-                        val generated = bytes.joinToString("") { "%02x".format(it) }
-                        pendingPhoneTokens["cf"] = generated
-                        etPhoneTok.setText(generated)
-                        etPhoneTok.setSelection(generated.length)
-                        SharedHelpers.copySensitiveToClipboard(activity, "PHONE_TOKEN", generated)
-                        Toast.makeText(
-                            activity,
-                            activity.getString(R.string.provision_toast_token_copied, "Cloudflare"),
-                            Toast.LENGTH_LONG
-                        ).show()
-                    })
-
-                    // Step 2: Open Deploy to Cloudflare + ? Guide
-                    val step2Row = LinearLayout(activity).apply {
-                        orientation = LinearLayout.HORIZONTAL
-                        layoutParams = LinearLayout.LayoutParams(
-                            LinearLayout.LayoutParams.MATCH_PARENT,
-                            LinearLayout.LayoutParams.WRAP_CONTENT
-                        ).apply { topMargin = (6 * d).toInt(); bottomMargin = (8 * d).toInt() }
-                    }
-                    step2Row.addView(MaterialButton(activity, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
-                        text = activity.getString(R.string.cf_step2_deploy)
-                        isAllCaps = false
-                        textSize = 12.5f
-                        setTextColor(onSurface)
-                        strokeColor = ContextCompat.getColorStateList(activity, R.color.outline)
-                        cornerRadius = (20 * d).toInt()
-                        insetTop = 0
-                        insetBottom = 0
-                        layoutParams = LinearLayout.LayoutParams(0, (42 * d).toInt(), 1f)
-                        setOnClickListener {
-                            runCatching {
-                                activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(TransportProfile.CF_DEPLOY_URL)))
-                            }.onFailure {
-                                Toast.makeText(activity, TransportProfile.CF_DEPLOY_URL, Toast.LENGTH_LONG).show()
-                            }
-                        }
-                    })
-                    step2Row.addView(MaterialButton(activity, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
-                        text = "?"
-                        isAllCaps = false
-                        textSize = 15f
-                        setTypeface(null, Typeface.BOLD)
-                        setTextColor(onSurface)
-                        gravity = Gravity.CENTER
-                        includeFontPadding = false
-                        setPadding(0, 0, 0, 0)
-                        strokeColor = ContextCompat.getColorStateList(activity, R.color.outline)
-                        cornerRadius = (21 * d).toInt()
-                        insetTop = 0
-                        insetBottom = 0
-                        minWidth = 0
-                        minimumWidth = 0
-                        layoutParams = LinearLayout.LayoutParams((42 * d).toInt(), (42 * d).toInt()).apply {
-                            marginStart = (6 * d).toInt()
-                        }
-                        setOnClickListener {
-                            val dlg = AlertDialog.Builder(activity)
-                                .setTitle(activity.getString(R.string.provision_cf_help_title))
-                                .setMessage(activity.getString(R.string.provision_cf_help_msg))
-                                .setPositiveButton(activity.getString(R.string.btn_close), null)
-                                .show()
-                            onShowDialog(dlg)
-                        }
-                    })
-                    container.addView(step2Row)
-
-                    // Step 3: URL + PHONE_TOKEN + Verify/Connect
-                    container.addView(TextView(activity).apply {
-                        text = activity.getString(R.string.cf_step3_label)
-                        textSize = 12f
-                        setTextColor(onSurfaceMuted)
-                        layoutParams = LinearLayout.LayoutParams(
-                            LinearLayout.LayoutParams.MATCH_PARENT,
-                            LinearLayout.LayoutParams.WRAP_CONTENT
-                        ).apply { bottomMargin = (6 * d).toInt() }
-                    })
-                    container.addView(etUrl)
-                    container.addView(etPhoneTok)
-
-                    if (row.configured) {
-                        container.addView(makeTonalBtn(activity.getString(R.string.btn_connect_channel)) {
-                            connectOrSaveChannel("cf", etUrl.text.toString(), prefs.cfE2eKey)
-                        })
-                        if (isServerOnline) {
-                            container.addView(makeOutlinedBtn(activity.getString(R.string.btn_push_to_server)) {
-                                pendingPhoneTokens["cf"] = etPhoneTok.text.toString().trim()
-                                provisionChannelOnServer(
-                                    type = "cf",
-                                    addr = etUrl.text.toString(),
-                                    phoneToken = etPhoneTok.text.toString(),
-                                    shakeAddr = etUrl,
-                                    shakeToken = etPhoneTok
-                                )
-                            })
-                        }
-                    } else if (isServerOnline) {
-                        container.addView(makeTonalBtn(activity.getString(R.string.btn_push_to_server)) {
-                            pendingPhoneTokens["cf"] = etPhoneTok.text.toString().trim()
-                            provisionChannelOnServer(
-                                type = "cf",
-                                addr = etUrl.text.toString(),
-                                phoneToken = etPhoneTok.text.toString(),
-                                shakeAddr = etUrl,
-                                shakeToken = etPhoneTok
-                            )
-                        })
-                    } else {
-                        container.addView(TextView(activity).apply {
-                            text = activity.getString(R.string.conn_offline_provision_hint)
-                            textSize = 11.5f
-                            setTextColor(onSurfaceMuted)
+                    fun buildAutoDeployBlock(parent: LinearLayout) {
+                        val step1Row = LinearLayout(activity).apply {
+                            orientation = LinearLayout.HORIZONTAL
                             layoutParams = LinearLayout.LayoutParams(
                                 LinearLayout.LayoutParams.MATCH_PARENT,
                                 LinearLayout.LayoutParams.WRAP_CONTENT
-                            ).apply { topMargin = (2 * d).toInt() }
+                            ).apply { bottomMargin = (8 * d).toInt() }
+                        }
+                        step1Row.addView(MaterialButton(activity, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+                            text = activity.getString(R.string.cf_step1_api_token)
+                            isAllCaps = false
+                            textSize = 12.5f
+                            setTextColor(onSurface)
+                            strokeColor = ContextCompat.getColorStateList(activity, R.color.outline)
+                            cornerRadius = (20 * d).toInt()
+                            insetTop = 0
+                            insetBottom = 0
+                            layoutParams = LinearLayout.LayoutParams(0, (42 * d).toInt(), 1f)
+                            setOnClickListener {
+                                runCatching {
+                                    activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(CloudflareAutoDeployer.API_TOKENS_URL)))
+                                }.onFailure {
+                                    Toast.makeText(activity, CloudflareAutoDeployer.API_TOKENS_URL, Toast.LENGTH_LONG).show()
+                                }
+                            }
                         })
+                        step1Row.addView(MaterialButton(activity, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+                            text = "?"
+                            isAllCaps = false
+                            textSize = 15f
+                            setTypeface(null, Typeface.BOLD)
+                            setTextColor(onSurface)
+                            gravity = Gravity.CENTER
+                            includeFontPadding = false
+                            setPadding(0, 0, 0, 0)
+                            strokeColor = ContextCompat.getColorStateList(activity, R.color.outline)
+                            cornerRadius = (21 * d).toInt()
+                            insetTop = 0
+                            insetBottom = 0
+                            minWidth = 0
+                            minimumWidth = 0
+                            layoutParams = LinearLayout.LayoutParams((42 * d).toInt(), (42 * d).toInt()).apply {
+                                marginStart = (6 * d).toInt()
+                            }
+                            setOnClickListener {
+                                val dlg = AlertDialog.Builder(activity)
+                                    .setTitle(activity.getString(R.string.provision_cf_help_title))
+                                    .setMessage(activity.getString(R.string.provision_cf_help_msg))
+                                    .setPositiveButton(activity.getString(R.string.btn_close), null)
+                                    .show()
+                                onShowDialog(dlg)
+                            }
+                        })
+                        parent.addView(step1Row)
+                        parent.addView(apiTokView)
+
+                        lateinit var btnClearApiTok: MaterialButton
+                        lateinit var btnAutoDeploy: MaterialButton
+                        btnAutoDeploy = makeTonalBtn(
+                            activity.getString(if (cfDeploying) R.string.cf_deploy_step_upload else R.string.cf_step2_auto_deploy)
+                        ) {
+                            if (cfDeploying) return@makeTonalBtn
+                            val rawApi = ClientLogic.sanitizeToken(etCfApiTok.text.toString())
+                            if (rawApi.length < 20) {
+                                MotionTokens.shakeError(apiTokView)
+                                Toast.makeText(activity, activity.getString(R.string.cf_err_enter_api_token), Toast.LENGTH_LONG).show()
+                                return@makeTonalBtn
+                            }
+                            prefs.cfApiToken = rawApi
+                            btnClearApiTok.visibility = View.VISIBLE
+                            cfDeploying = true
+                            btnAutoDeploy.isEnabled = false
+                            btnAutoDeploy.text = activity.getString(R.string.cf_deploy_step_account)
+                            val existingPhoneTok = ClientLogic.sanitizeToken(etPhoneTok.text.toString())
+                            val appCtx = activity.applicationContext
+                            Thread({
+                                val res = CloudflareAutoDeployer.deploy(
+                                    context = appCtx,
+                                    rawApiToken = rawApi,
+                                    existingPhoneToken = existingPhoneTok,
+                                    onStep = { step ->
+                                        val stepResId = when (step) {
+                                            "account" -> R.string.cf_deploy_step_account
+                                            "subdomain" -> R.string.cf_deploy_step_subdomain
+                                            "upload" -> R.string.cf_deploy_step_upload
+                                            "secret" -> R.string.cf_deploy_step_secret
+                                            "turn" -> R.string.cf_deploy_step_turn
+                                            "enable" -> R.string.cf_deploy_step_enable
+                                            else -> R.string.cf_deploy_step_warmup
+                                        }
+                                        activity.runOnUiThread {
+                                            if (!activity.isFinishing && !activity.isDestroyed) {
+                                                btnAutoDeploy.text = activity.getString(stepResId)
+                                            }
+                                        }
+                                    },
+                                    onLog = { line -> ClientService.onLog?.invoke(line) }
+                                )
+                                activity.runOnUiThread {
+                                    cfDeploying = false
+                                    if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
+                                    btnAutoDeploy.isEnabled = true
+                                    btnAutoDeploy.text = activity.getString(R.string.cf_step2_auto_deploy)
+                                    if (res.ok) {
+                                        lastCfTurnStatus = res.turnStatus
+                                        prefs.cfApiToken = rawApi
+                                        btnClearApiTok.visibility = View.VISIBLE
+                                        if (res.phoneToken.isNotBlank()) {
+                                            pendingPhoneTokens["cf"] = res.phoneToken
+                                            etPhoneTok.setText(res.phoneToken)
+                                            etPhoneTok.setSelection(res.phoneToken.length)
+                                        }
+                                        etUrl.setText(res.workerUrl)
+                                        etUrl.setSelection(res.workerUrl.length)
+                                        if (ClientService.phoneOnline && ClientService.instance != null) {
+                                            val isFreshSecret = res.phoneToken.isNotBlank()
+                                            val okToastRes = if (isFreshSecret) {
+                                                when (res.turnStatus) {
+                                                    CloudflareAutoDeployer.TurnDeployStatus.CREATED -> R.string.cf_deploy_ok_turn
+                                                    CloudflareAutoDeployer.TurnDeployStatus.SKIPPED_BILLING -> R.string.cf_deploy_ok_billing
+                                                    CloudflareAutoDeployer.TurnDeployStatus.FAILED -> R.string.cf_deploy_ok_turn_err
+                                                    CloudflareAutoDeployer.TurnDeployStatus.SKIPPED_PERMISSION -> R.string.cf_deploy_ok_no_turn
+                                                }
+                                            } else {
+                                                if (res.turnStatus == CloudflareAutoDeployer.TurnDeployStatus.CREATED) {
+                                                    R.string.cf_deploy_ok_updated_turn
+                                                } else {
+                                                    R.string.cf_deploy_ok_updated_no_turn
+                                                }
+                                            }
+                                            Toast.makeText(activity, activity.getString(okToastRes), Toast.LENGTH_LONG).show()
+                                            if (isFreshSecret) {
+                                                provisionChannelOnServer(
+                                                    type = "cf",
+                                                    addr = res.workerUrl,
+                                                    phoneToken = res.phoneToken,
+                                                    shakeAddr = urlView,
+                                                    shakeToken = phoneTokView
+                                                )
+                                            } else {
+                                                // Existing Worker secret preserved — refresh TURN & UI without clobbering PHONE_TOKEN.
+                                                ClientService.instance?.refreshCfBuiltInTurnAsync()
+                                                refresh(forceFullRebind = true)
+                                            }
+                                        } else {
+                                            if (res.phoneToken.isNotBlank()) {
+                                                SharedHelpers.copySensitiveToClipboard(activity, "PHONE_TOKEN", res.phoneToken)
+                                                Toast.makeText(
+                                                    activity,
+                                                    activity.getString(R.string.cf_deploy_ok_offline, res.workerUrl),
+                                                    Toast.LENGTH_LONG
+                                                ).show()
+                                            } else {
+                                                Toast.makeText(
+                                                    activity,
+                                                    activity.getString(R.string.cf_deploy_ok_offline_updated, res.workerUrl),
+                                                    Toast.LENGTH_LONG
+                                                ).show()
+                                            }
+                                        }
+                                    } else {
+                                        val msg = if (res.needsSubdomainInit) {
+                                            activity.getString(R.string.cf_deploy_err_subdomain_hint, res.detail)
+                                        } else {
+                                            activity.getString(R.string.cf_deploy_err, res.detail)
+                                        }
+                                        val b = AlertDialog.Builder(activity)
+                                            .setTitle(activity.getString(R.string.cf_deploy_err_title))
+                                            .setMessage(msg)
+                                            .setPositiveButton(activity.getString(R.string.btn_close), null)
+                                        if (res.needsSubdomainInit) {
+                                            b.setNeutralButton(activity.getString(R.string.cf_btn_open_workers)) { _, _ ->
+                                                runCatching {
+                                                    activity.startActivity(
+                                                        Intent(Intent.ACTION_VIEW, Uri.parse(CloudflareAutoDeployer.WORKERS_DASHBOARD_URL))
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        onShowDialog(b.show())
+                                    }
+                                }
+                            }, "cf-auto-deploy").start()
+                        }
+                        btnAutoDeploy.isEnabled = !cfDeploying
+                        parent.addView(btnAutoDeploy)
+
+                        btnClearApiTok = makeOutlinedBtn(activity.getString(R.string.cf_btn_clear_api_token)) {
+                            prefs.cfApiToken = ""
+                            etCfApiTok.setText("")
+                            btnClearApiTok.visibility = View.GONE
+                            Toast.makeText(activity, activity.getString(R.string.toast_cf_api_token_cleared), Toast.LENGTH_SHORT).show()
+                        }.apply {
+                            visibility = if (prefs.cfApiToken.isNotBlank()) View.VISIBLE else View.GONE
+                        }
+                        parent.addView(btnClearApiTok)
+                    }
+
+                    fun buildManualAndTurnBlock(parent: LinearLayout) {
+                        parent.addView(urlView)
+                        parent.addView(phoneTokView)
+                        if (isServerOnline) {
+                            parent.addView(makeOutlinedBtn(activity.getString(R.string.btn_verify_save_backup)) {
+                                val rawUrl = ClientLogic.sanitizeToken(etUrl.text.toString()).trimEnd('/')
+                                val rawTok = ClientLogic.sanitizeToken(etPhoneTok.text.toString())
+                                if (rawTok.isNotBlank()) pendingPhoneTokens["cf"] = rawTok
+                                provisionChannelOnServer(
+                                    type = "cf",
+                                    addr = rawUrl,
+                                    phoneToken = rawTok,
+                                    shakeAddr = urlView,
+                                    shakeToken = phoneTokView
+                                )
+                            })
+                        } else {
+                            parent.addView(TextView(activity).apply {
+                                text = activity.getString(R.string.conn_offline_provision_hint)
+                                textSize = 11.5f
+                                setTextColor(onSurfaceMuted)
+                                layoutParams = LinearLayout.LayoutParams(
+                                    LinearLayout.LayoutParams.MATCH_PARENT,
+                                    LinearLayout.LayoutParams.WRAP_CONTENT
+                                ).apply { topMargin = (2 * d).toInt() }
+                            })
+                        }
+                    }
+
+                    if (!row.configured) {
+                        // Unconfigured CF: clean Auto-Deploy upfront + collapsible Manual & TURN
+                        buildAutoDeployBlock(container)
+
+                        val tvManual = TextView(activity).apply {
+                            text = activity.getString(
+                                if (cfManualExpanded) R.string.cf_manual_expanded else R.string.cf_manual_collapsed
+                            )
+                            textSize = 12.5f
+                            setTypeface(null, Typeface.BOLD)
+                            setTextColor(onSurfaceMuted)
+                            setPadding(0, (10 * d).toInt(), 0, (6 * d).toInt())
+                        }
+                        val manualBox = LinearLayout(activity).apply {
+                            orientation = LinearLayout.VERTICAL
+                            visibility = if (cfManualExpanded) View.VISIBLE else View.GONE
+                        }
+                        buildManualAndTurnBlock(manualBox)
+                        manualBox.addView(turnHelper.buildSection("cf", cfBuiltInAvailable = isCfBuiltInTurnAvailable()))
+                        tvManual.setOnClickListener {
+                            MotionTokens.beginExpandTransition(resolveTransitionRoot())
+                            cfManualExpanded = !cfManualExpanded
+                            manualBox.visibility = if (cfManualExpanded) View.VISIBLE else View.GONE
+                            tvManual.text = activity.getString(
+                                if (cfManualExpanded) R.string.cf_manual_expanded else R.string.cf_manual_collapsed
+                            )
+                            rv.requestLayout()
+                        }
+                        container.addView(tvManual)
+                        container.addView(manualBox)
+                    } else {
+                        // Configured CF: warn ONLY when no TURN enabled; omit non-clickable active pill
+                        if (!cfTurnReady) {
+                            container.addView(TextView(activity).apply {
+                                text = activity.getString(R.string.cf_turn_missing_note)
+                                textSize = 12f
+                                setTextColor(warnColor)
+                                layoutParams = LinearLayout.LayoutParams(
+                                    LinearLayout.LayoutParams.MATCH_PARENT,
+                                    LinearLayout.LayoutParams.WRAP_CONTENT
+                                ).apply { bottomMargin = (8 * d).toInt() }
+                            })
+                        }
+                        if (!isActiveOnline) {
+                            if (isActiveChannel) {
+                                container.addView(makeTonalBtn(activity.getString(R.string.btn_reconnect_channel)) {
+                                    connectOrSaveChannel("cf", origUrl, prefs.cfE2eKey)
+                                })
+                            } else {
+                                container.addView(makeTonalBtn(activity.getString(R.string.btn_switch_to_channel, title)) {
+                                    connectOrSaveChannel("cf", origUrl, prefs.cfE2eKey)
+                                })
+                            }
+                        }
+
+                        container.addView(turnHelper.buildSection("cf", cfBuiltInAvailable = isCfBuiltInTurnAvailable()))
+
+                        val tvSettings = TextView(activity).apply {
+                            text = activity.getString(
+                                if (cfManualExpanded) R.string.cf_settings_expanded else R.string.cf_settings_collapsed
+                            )
+                            textSize = 12.5f
+                            setTypeface(null, Typeface.BOLD)
+                            setTextColor(onSurfaceMuted)
+                            setPadding(0, (10 * d).toInt(), 0, (6 * d).toInt())
+                        }
+                        val settingsBox = LinearLayout(activity).apply {
+                            orientation = LinearLayout.VERTICAL
+                            visibility = if (cfManualExpanded) View.VISIBLE else View.GONE
+                        }
+                        buildAutoDeployBlock(settingsBox)
+                        settingsBox.addView(View(activity).apply {
+                            setBackgroundColor(outlineColor)
+                            layoutParams = LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.MATCH_PARENT,
+                                (1 * d).toInt().coerceAtLeast(1)
+                            ).apply { topMargin = (10 * d).toInt(); bottomMargin = (10 * d).toInt() }
+                        })
+                        buildManualAndTurnBlock(settingsBox)
+                        tvSettings.setOnClickListener {
+                            MotionTokens.beginExpandTransition(resolveTransitionRoot())
+                            cfManualExpanded = !cfManualExpanded
+                            settingsBox.visibility = if (cfManualExpanded) View.VISIBLE else View.GONE
+                            tvSettings.text = activity.getString(
+                                if (cfManualExpanded) R.string.cf_settings_expanded else R.string.cf_settings_collapsed
+                            )
+                            rv.requestLayout()
+                        }
+                        container.addView(tvSettings)
+                        container.addView(settingsBox)
                     }
                 }
                 "vps" -> {
-                    val etUrl = makeInput("https://your-vps.example", prefs.vpsUrl)
-                    val etPhoneTok = makeInput(
-                        activity.getString(R.string.provision_phone_token_hint),
-                        pendingPhoneTokens["vps"].orEmpty(),
+                    val origUrl = prefs.vpsUrl
+                    val origPhoneTok = pendingPhoneTokens["vps"].orEmpty()
+                    val vpsPhoneTokHint = if (row.configured && origPhoneTok.isBlank()) {
+                        activity.getString(R.string.provision_phone_token_saved_hint)
+                    } else {
+                        activity.getString(R.string.provision_phone_token_hint)
+                    }
+                    val (urlView, etUrl) = makeInputField("https://your-vps.example", origUrl)
+                    val (phoneTokView, etPhoneTok) = makeInputField(
+                        vpsPhoneTokHint,
+                        origPhoneTok,
                         password = true
                     )
                     val helperRow = LinearLayout(activity).apply {
@@ -1091,37 +1598,60 @@ internal class ConnectionChannelsController(
                         }
                     })
                     container.addView(helperRow)
-                    container.addView(etUrl)
-                    container.addView(etPhoneTok)
+                    container.addView(urlView)
+                    container.addView(phoneTokView)
 
-                    if (row.configured) {
-                        container.addView(makeTonalBtn(activity.getString(R.string.btn_connect_channel)) {
-                            connectOrSaveChannel("vps", etUrl.text.toString(), prefs.vpsE2eKey)
-                        })
-                        if (isServerOnline) {
-                            container.addView(makeOutlinedBtn(activity.getString(R.string.btn_push_to_server)) {
-                                pendingPhoneTokens["vps"] = etPhoneTok.text.toString().trim()
-                                provisionChannelOnServer(
-                                    type = "vps",
-                                    addr = etUrl.text.toString(),
-                                    phoneToken = etPhoneTok.text.toString(),
-                                    shakeAddr = etUrl,
-                                    shakeToken = etPhoneTok
-                                )
-                            })
+                    lateinit var primaryBtn: MaterialButton
+                    fun isDirty(): Boolean =
+                        ClientLogic.sanitizeToken(etUrl.text.toString()).trimEnd('/') != origUrl.trimEnd('/') ||
+                            ClientLogic.sanitizeToken(etPhoneTok.text.toString()) != ClientLogic.sanitizeToken(origPhoneTok)
+
+                    fun syncVpsAction() {
+                        val dirty = isDirty()
+                        when {
+                            !row.configured && !isServerOnline -> {
+                                primaryBtn.visibility = View.GONE
+                            }
+                            !row.configured -> {
+                                primaryBtn.visibility = View.VISIBLE
+                                primaryBtn.text = activity.getString(R.string.btn_verify_save_backup)
+                            }
+                            dirty && isServerOnline -> {
+                                primaryBtn.visibility = View.VISIBLE
+                                primaryBtn.text = activity.getString(R.string.btn_apply_update_server)
+                            }
+                            isActiveOnline -> {
+                                primaryBtn.visibility = View.GONE
+                            }
+                            isActiveChannel -> {
+                                primaryBtn.visibility = View.VISIBLE
+                                primaryBtn.text = activity.getString(R.string.btn_reconnect_channel)
+                            }
+                            else -> {
+                                primaryBtn.visibility = View.VISIBLE
+                                primaryBtn.text = activity.getString(R.string.btn_switch_to_channel, title)
+                            }
                         }
-                    } else if (isServerOnline) {
-                        container.addView(makeTonalBtn(activity.getString(R.string.btn_push_to_server)) {
-                            pendingPhoneTokens["vps"] = etPhoneTok.text.toString().trim()
+                    }
+
+                    primaryBtn = makeTonalBtn("") {
+                        val dirty = isDirty()
+                        if ((!row.configured || dirty) && isServerOnline) {
+                            val cleanVpsTok = etPhoneTok.text.toString().trim()
+                            if (cleanVpsTok.isNotBlank()) pendingPhoneTokens["vps"] = cleanVpsTok
                             provisionChannelOnServer(
                                 type = "vps",
                                 addr = etUrl.text.toString(),
                                 phoneToken = etPhoneTok.text.toString(),
-                                shakeAddr = etUrl,
-                                shakeToken = etPhoneTok
+                                shakeAddr = urlView,
+                                shakeToken = phoneTokView
                             )
-                        })
-                    } else {
+                        } else {
+                            connectOrSaveChannel("vps", etUrl.text.toString(), prefs.vpsE2eKey)
+                        }
+                    }
+                    container.addView(primaryBtn)
+                    if (!row.configured && !isServerOnline) {
                         container.addView(TextView(activity).apply {
                             text = activity.getString(R.string.conn_offline_provision_hint)
                             textSize = 11.5f
@@ -1132,6 +1662,8 @@ internal class ConnectionChannelsController(
                             ).apply { topMargin = (2 * d).toInt() }
                         })
                     }
+                    watchFields(etUrl, etPhoneTok) { syncVpsAction() }
+                    syncVpsAction()
                 }
             }
         }

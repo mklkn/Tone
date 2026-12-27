@@ -34,7 +34,7 @@ nano .env
 
 | Переменная | Что это и откуда взять |
 |---|---|
-| `HOST` / `PORT` | Оставьте `0.0.0.0` и `8080` (снаружи порт закрыт на `127.0.0.1:8080`). |
+| `HOST` / `PORT` | В `.env.example` по умолчанию задан безопасный `HOST=127.0.0.1` и `PORT=8080` (для запуска через `systemd` за Nginx/Caddy). В `docker-compose.yml` внутри контейнера автоматически выставляется `HOST=0.0.0.0`, а наружу публикуется только `127.0.0.1:8080:8080`. |
 | `BRIDGE_PHONE_TOKEN_SHA256` | **Хеш** (64 символа) из строки `2)` выше — сам токен `PHONE_TOKEN` на VPS не хранится. |
 | `BRIDGE_WEB_TOKEN` | Токен для **Tone Client** из строки `3)` выше. |
 | `BRIDGE_COTURN_URLS` | По умолчанию бесплатный Google STUN (хватает для Wi-Fi). Для строгого 4G укажите свой `coturn`. |
@@ -74,11 +74,11 @@ sudo systemctl reload caddy
 ```
 
 ### Шаг 6 — Подключить телефоны
-- **Tone Server** → *Настройки* → *Свой VPS* → введите `https://ваш-домен` → раскройте *«Дополнительно: токен доступа вручную»* → вставьте **`PHONE_TOKEN`** (строка `1)`) → **Сохранить и применить** → **Запустить сервер**.
-- **Tone Client** → *Настройки* → нажмите **«Сканировать QR-код»** (одноразовая привязка через `/ws/bridge/pair` автоматически передаст адрес, `BRIDGE_WEB_TOKEN` и E2E-ключ), либо — если уже есть активная связь с сервером по другому каналу — выберите *VPS*, введите `https://ваш-домен` и нажмите **«Проверить / Передать на сервер»**.
+- **Tone Server** → *Настройки* → *VPS* → введите `https://ваш-домен` и вставьте **`PHONE_TOKEN`** (строка `1)`) в поле **«Токен телефона VPS (PHONE_TOKEN)»** → **«Сохранить и применить»** → **«Запустить сервер»** → **«Показать QR-код (5 мин)»**.
+- **Tone Client** → *Настройки → Подключение* → нажмите **«Сканировать QR-код с Tone Server»** (или иконку QR-кода в шапке, если другой канал уже настроен — одноразовая привязка через `/ws/bridge/pair` автоматически передаст адрес, `BRIDGE_WEB_TOKEN` и E2E-ключ). Если связь с сервером уже активна по другому каналу (например, через Tone Relay), откройте карточку *VPS*, введите **`https://ваш-домен`** и **`PHONE_TOKEN`** и нажмите **«Проверить и сохранить в резерв»**.
 
 ### Альтернатива: запуск без Docker (systemd)
-Создайте непривилегированного пользователя `sudo useradd -r -s /usr/sbin/nologin tone-relay`, положите файлы в `/opt/tone-relay` (`chown -R tone-relay:tone-relay /opt/tone-relay`), создайте `.venv`, установите `requirements.txt`, положите `tone-relay.service` в `/etc/systemd/system/` и выполните `sudo systemctl enable --now tone-relay`.
+Скачайте также `tone-relay.service` (`curl -fsSLO "$BASE/tone-relay.service"`), создайте непривилегированного пользователя `sudo useradd -r -s /usr/sbin/nologin tone-relay`, положите файлы в `/opt/tone-relay` (`chown -R tone-relay:tone-relay /opt/tone-relay`), создайте `.venv`, установите `requirements.txt`, скопируйте `.env.example` в `/opt/tone-relay/.env` (оставьте `HOST=127.0.0.1` — релей будет принимать соединения только от локального HTTPS-прокси Nginx/Caddy, без прямого выхода в сеть), положите `tone-relay.service` в `/etc/systemd/system/` и выполните `sudo systemctl enable --now tone-relay`.
 
 ---
 
@@ -109,9 +109,9 @@ docker compose up -d --build
 curl http://127.0.0.1:8080/healthz
 ```
 
-Then add the blocks from `nginx.conf.example` to your HTTPS Nginx `server { ... }`, reload Nginx (`sudo nginx -t && sudo systemctl reload nginx`), verify `https://your-domain/healthz` returns `{"ok":true,"mode":"vps-e2e-relay"}`, configure **Tone Server** (`https://your-domain` + `PHONE_TOKEN`), and pair **Tone Client** via the one-time QR code (`/ws/bridge/pair`) — which transfers `BRIDGE_WEB_TOKEN` and the E2E key automatically — or push it remotely from an already-connected Tone Client via **Verify / Send to server**.
+Then add the blocks from `nginx.conf.example` to your HTTPS Nginx `server { ... }`, reload Nginx (`sudo nginx -t && sudo systemctl reload nginx`), verify `https://your-domain/healthz` returns `{"ok":true,"mode":"vps-e2e-relay"}`, configure **Tone Server** (*Settings → VPS*: enter `https://your-domain` and paste `PHONE_TOKEN` into **VPS phone token (PHONE_TOKEN)** → **Save & apply** → **Start server** → **Show QR code (5 min)**), and pair **Tone Client** via **Settings → Connection → Scan QR code from Tone Server** (or the header QR icon if another channel is already configured; `/ws/bridge/pair` transfers `BRIDGE_WEB_TOKEN` and the E2E key automatically). If you are already connected to Tone Server via another channel (e.g. Tone Relay), expand **VPS**, enter both `https://your-domain` and `PHONE_TOKEN`, and tap **Verify & save to backup**.
 
-For systemd (without Docker), create the unprivileged `tone-relay` system user (`sudo useradd -r -s /usr/sbin/nologin tone-relay`) before enabling `tone-relay.service`.
+For systemd (without Docker), also fetch `tone-relay.service` (`curl -fsSLO "$BASE/tone-relay.service"`), create the unprivileged `tone-relay` system user (`sudo useradd -r -s /usr/sbin/nologin tone-relay`), copy `.env.example` to `/opt/tone-relay/.env`, and keep the hardened default `HOST=127.0.0.1` so the relay binds to loopback only behind your Nginx/Caddy TLS reverse proxy (`docker-compose.yml` separately overrides `HOST=0.0.0.0` inside the container while publishing only `127.0.0.1:8080:8080` on the host) before enabling `tone-relay.service`.
 
 **Alternative: Caddy (automatic HTTPS without Nginx/Certbot):** add 3 lines to `/etc/caddy/Caddyfile` and run `sudo systemctl reload caddy` (Caddy proxies WebSockets automatically):
 ```caddyfile
@@ -120,4 +120,4 @@ your-domain {
 }
 ```
 
-Non-loopback binds refuse empty or default dev tokens at startup. Smoke test: `python3 test_relay.py`.
+All binds (including `127.0.0.1` loopback) refuse empty, default, placeholder, or non-64-char-SHA256-hex tokens at startup unless `TONE_ALLOW_DEV_TOKENS=1` is explicitly set on loopback. Smoke test: `python3 test_relay.py`.

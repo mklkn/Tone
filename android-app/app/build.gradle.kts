@@ -26,6 +26,8 @@ val resolvedStoreFile: File? = relStorePath?.takeIf { it.isNotBlank() }?.let { p
 }
 val releaseKeyConfigured = releasePropsFile.isFile ||
     listOf(relStorePath, relStorePass, relKeyAlias, relKeyPass).any { !it.isNullOrBlank() }
+val allowDebugReleaseSigning =
+    (findProperty("allowDebugReleaseSigning")?.toString()?.equals("true", ignoreCase = true) == true)
 val hasReleaseKey = resolvedStoreFile != null &&
     resolvedStoreFile.isFile &&
     !relStorePass.isNullOrBlank() &&
@@ -36,6 +38,18 @@ if (releaseKeyConfigured && !hasReleaseKey) {
         "Release keystore is configured (keystore.properties or TONE_KEYSTORE_*), " +
             "but keystore file (${resolvedStoreFile?.path ?: "missing storeFile"}) or credentials are missing/incomplete."
     )
+}
+gradle.taskGraph.whenReady {
+    val buildingRelease = allTasks.any {
+        it.project == project && it.name.contains("Release", ignoreCase = false) &&
+            (it.name.startsWith("assemble") || it.name.startsWith("package") || it.name.startsWith("bundle"))
+    }
+    if (buildingRelease && !hasReleaseKey && !allowDebugReleaseSigning) {
+        throw GradleException(
+            "Refusing to sign a release APK with the debug keystore. Configure keystore.properties or " +
+                "TONE_KEYSTORE_* env vars, or pass -PallowDebugReleaseSigning=true explicitly."
+        )
+    }
 }
 
 val syncMagiskServiceResource = tasks.register<Copy>("syncMagiskServiceResource") {
@@ -52,8 +66,8 @@ android {
         applicationId = "ru.gsmbridge.app"
         minSdk = 29
         targetSdk = 29
-        versionCode = 24
-        versionName = "1.0.4"
+        versionCode = 25
+        versionName = "1.1.0"
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
@@ -84,7 +98,8 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("release")
+                ?: if (allowDebugReleaseSigning) signingConfigs.getByName("debug") else null
         }
     }
 

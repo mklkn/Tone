@@ -54,7 +54,7 @@ internal object ClientNotifications {
         nm.createNotificationChannel(NotificationChannel(CHANNEL_CALL, context.getString(R.string.ch_calls), NotificationManager.IMPORTANCE_HIGH))
         val incomingCh = NotificationChannel(
             CHANNEL_INCOMING_CALL,
-            context.getString(R.string.ch_calls),
+            context.getString(R.string.ch_incoming_calls),
             NotificationManager.IMPORTANCE_HIGH
         ).apply {
             setSound(null, null)
@@ -127,6 +127,7 @@ internal object ClientNotifications {
             .setContentTitle(fallbackText)
             .setContentIntent(pi)
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
             .setGroup(GROUP_SERVICE)
             .build()
     }
@@ -172,12 +173,19 @@ internal object ClientNotifications {
         }
         val reqCode = tag.hashCode()
         val pi = PendingIntent.getActivity(context, reqCode, open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val dismissIntent = Intent(context, CopyOtpReceiver::class.java).apply {
+            action = CopyOtpReceiver.ACTION_SMS_DISMISSED
+            putExtra("sim_slot", slot)
+            putExtra("address", address)
+        }
+        val dismissPi = PendingIntent.getBroadcast(context, reqCode xor 0x5A5A, dismissIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val title = "SMS ${prefs.formatSimShort(slot)} · ${db.lookupContactName(address) ?: address}"
         val builder = NotificationCompat.Builder(context, CHANNEL_SMS)
             .setSmallIcon(R.drawable.ic_sms)
             .setContentTitle(title)
             .setContentText(body)
             .setContentIntent(pi)
+            .setDeleteIntent(dismissPi)
             .setAutoCancel(true)
         if (lines.size > 1) {
             val inbox = NotificationCompat.InboxStyle().setBigContentTitle(title)
@@ -198,6 +206,12 @@ internal object ClientNotifications {
             builder.addAction(0, context.getString(R.string.notif_copy_code_fmt, code), copyPi)
         }
         context.getSystemService(NotificationManager::class.java).notify(tag, NOTIF_SMS, builder.build())
+    }
+
+    fun clearUnreadLines(slot: Int, address: String) {
+        if (address.isBlank()) return
+        val tag = smsTag(slot, address)
+        synchronized(smsUnreadLock) { smsUnreadLines.remove(tag) }
     }
 
     fun cancelSms(context: Context, slot: Int, address: String) {

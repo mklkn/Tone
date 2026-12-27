@@ -107,6 +107,42 @@ class ApkDeltaCodecTest {
         }
     }
 
+    @Test
+    fun apkDeltaCodec_rejectsCorruptMagicAndOversizedCopyBomb() {
+        val dir = Files.createTempDirectory("tone_delta_bad_test").toFile()
+        try {
+            val base = File(dir, "base.apk").apply { writeBytes(ByteArray(4096) { it.toByte() }) }
+            val out = File(dir, "out.apk")
+
+            // 1. Corrupt magic header rejected
+            val badMagic = "BAD!".toByteArray()
+            val magicFailed = runCatching {
+                ApkDeltaCodec.applyDelta(base, badMagic.inputStream(), gzipCompressed = false, outFile = out, maxBytes = 1024 * 1024)
+            }.isFailure
+            assertTrue("Corrupt delta magic must fail", magicFailed)
+
+            // 2. Out-of-bounds COPY bomb exceeding maxBytes rejected
+            val bomb = java.io.ByteArrayOutputStream().apply {
+                java.io.DataOutputStream(this).use { dos ->
+                    dos.write(byteArrayOf('T'.code.toByte(), 'D'.code.toByte(), 'L'.code.toByte(), '1'.code.toByte()))
+                    dos.writeByte(0x01) // OP_COPY
+                    dos.writeLong(0L)
+                    dos.writeInt(4096)
+                    dos.writeByte(0x01) // OP_COPY again -> 8192 > maxBytes(5000)
+                    dos.writeLong(0L)
+                    dos.writeInt(4096)
+                    dos.writeByte(0x00) // OP_END
+                }
+            }.toByteArray()
+            val bombFailed = runCatching {
+                ApkDeltaCodec.applyDelta(base, bomb.inputStream(), gzipCompressed = false, outFile = out, maxBytes = 5000)
+            }.isFailure
+            assertTrue("Delta exceeding maxBytes must fail", bombFailed)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     private fun sha256(file: File): String {
         val md = MessageDigest.getInstance("SHA-256")
         file.inputStream().use { input ->

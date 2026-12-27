@@ -1,5 +1,6 @@
 package ru.gsmbridge.app
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.PendingIntent
 import android.content.ContentProviderOperation
@@ -12,10 +13,12 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.CallLog
 import android.provider.ContactsContract
+import android.provider.Settings
 import android.provider.Telephony
 import android.telecom.TelecomManager
 import android.telephony.SmsManager
 import android.telephony.TelephonyManager
+import androidx.core.content.ContextCompat
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicBoolean
@@ -44,6 +47,47 @@ class TelephonyController(
             true
         } catch (_: Exception) {
             false
+        }
+    }
+
+    /** Read-only SMS pipeline readiness check (permissions, airplane mode, SmsManager per SIM); sends zero real SMS. */
+    fun checkSmsReadiness(): JSONObject {
+        val permSend = ContextCompat.checkSelfPermission(context, Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED
+        val permReceive = ContextCompat.checkSelfPermission(context, Manifest.permission.RECEIVE_SMS) == PackageManager.PERMISSION_GRANTED
+        val permRead = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_SMS) == PackageManager.PERMISSION_GRANTED
+        val permPhoneState = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED
+        val airplaneMode = runCatching {
+            Settings.Global.getInt(context.contentResolver, Settings.Global.AIRPLANE_MODE_ON, 0) != 0
+        }.getOrDefault(false)
+        val subs = runCatching { dualSim.getActiveSubscriptions() }.getOrDefault(emptyList())
+        val simsArr = JSONArray()
+        var anySimReady = false
+        for (sub in subs) {
+            val subId = sub.subscriptionId
+            val mgrOk = runCatching {
+                @Suppress("DEPRECATION")
+                val mgr = (if (android.os.Build.VERSION.SDK_INT >= 31) {
+                    context.getSystemService(SmsManager::class.java)?.createForSubscriptionId(subId)
+                } else null) ?: SmsManager.getSmsManagerForSubscriptionId(subId)
+                mgr != null
+            }.getOrDefault(false)
+            if (mgrOk) anySimReady = true
+            simsArr.put(JSONObject().apply {
+                put("sim_slot", sub.simSlotIndex)
+                put("sub_id", subId)
+                put("carrier", sub.carrierName?.toString()?.trim().orEmpty())
+                put("sms_manager_ok", mgrOk)
+            })
+        }
+        val ok = permSend && permReceive && permRead && permPhoneState && !airplaneMode && anySimReady
+        return JSONObject().apply {
+            put("ok", ok)
+            put("perm_send", permSend)
+            put("perm_receive", permReceive)
+            put("perm_read", permRead)
+            put("perm_phone_state", permPhoneState)
+            put("airplane_mode", airplaneMode)
+            put("sims", simsArr)
         }
     }
 
@@ -356,6 +400,11 @@ class TelephonyController(
                     ContactsContract.Data.CONTENT_URI,
                     android.content.ContentValues().apply {
                         put(ContactsContract.CommonDataKinds.StructuredName.DISPLAY_NAME, cleanName)
+                        putNull(ContactsContract.CommonDataKinds.StructuredName.GIVEN_NAME)
+                        putNull(ContactsContract.CommonDataKinds.StructuredName.FAMILY_NAME)
+                        putNull(ContactsContract.CommonDataKinds.StructuredName.MIDDLE_NAME)
+                        putNull(ContactsContract.CommonDataKinds.StructuredName.PREFIX)
+                        putNull(ContactsContract.CommonDataKinds.StructuredName.SUFFIX)
                     },
                     "${ContactsContract.Data.CONTACT_ID} = ? AND ${ContactsContract.Data.MIMETYPE} = ?",
                     arrayOf(existingId, ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE)

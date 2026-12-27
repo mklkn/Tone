@@ -71,7 +71,9 @@ object ServerStabilityHelper {
     ): String {
         val safeServer = requireSafePackage(serverPkg)
         val safeTailscale = requireSafePackage(tailscalePkg)
-        val steps = mutableListOf<String>()
+        val steps = mutableListOf(
+            """[ "$(id -u)" = "0" ] || { echo "NO_ROOT"; exit 1; }"""
+        )
         for (pkg in listOf(safeServer, safeTailscale).distinct()) {
             steps.add("dumpsys deviceidle whitelist +$pkg 2>/dev/null || true")
             steps.add("cmd appops set $pkg RUN_IN_BACKGROUND allow 2>/dev/null || true")
@@ -169,7 +171,9 @@ object ServerStabilityHelper {
         val safePkg = requireSafePackage(serverPkg)
         return listOf(
             """[ "$(id -u)" = "0" ] || { echo "NO_ROOT"; exit 1; }""",
-            """nohup sh -c 'sleep 1; am force-stop $safePkg 2>/dev/null || true; sleep 1; am start-foreground-service --user 0 -n $safePkg/.BridgeService >/dev/null 2>&1 || am startservice --user 0 -n $safePkg/.BridgeService >/dev/null 2>&1 || true; sleep 3; pidof $safePkg >/dev/null 2>&1 || am start-foreground-service --user 0 -n $safePkg/.BridgeService >/dev/null 2>&1 || true' </dev/null >/dev/null 2>&1 &""",
+            // Use kill -9 $(pidof ...) instead of am force-stop so Android never puts the app in STOPPED state
+            // and ServiceWatchdogReceiver AlarmManager timers stay intact even if OEM blocks immediate restart.
+            """nohup sh -c 'sleep 1; P=$(pidof $safePkg 2>/dev/null); [ -n "${'$'}P" ] && kill -9 ${'$'}P 2>/dev/null || true; sleep 1; am start-foreground-service --user 0 -n $safePkg/.BridgeService >/dev/null 2>&1 || am startservice --user 0 -n $safePkg/.BridgeService >/dev/null 2>&1 || true; sleep 3; pidof $safePkg >/dev/null 2>&1 || am start-foreground-service --user 0 -n $safePkg/.BridgeService >/dev/null 2>&1 || true' </dev/null >/dev/null 2>&1 &""",
             """echo "OK""""
         ).joinToString("\n")
     }
@@ -180,6 +184,7 @@ object ServerStabilityHelper {
         val safePkg = requireSafePackage(tailscalePkg)
         return """
             [ "$(id -u)" = "0" ] || { echo "NO_ROOT"; exit 1; }
+            pm path $safePkg >/dev/null 2>&1 || { echo "NOT_INSTALLED"; exit 1; }
             settings put secure always_on_vpn_app $safePkg 2>/dev/null || true
             settings put secure always_on_vpn_lockdown 0 2>/dev/null || true
             echo "OK"
@@ -282,9 +287,14 @@ class TailscaleWatchdog(
             reset()
             return Action.NONE
         }
-        if (downSinceMs == 0L) {
+        if (downSinceMs == 0L || nowMs < downSinceMs) {
             downSinceMs = nowMs
+            if (softSentAtMs > nowMs) softSentAtMs = 0L
+            if (nextRetryAtMs > nowMs + maxBackoffMs) nextRetryAtMs = 0L
             return Action.NONE
+        }
+        if (softSentAtMs > 0L && nowMs < softSentAtMs) {
+            softSentAtMs = nowMs
         }
         if (nextRetryAtMs > 0L && nowMs < nextRetryAtMs) {
             return Action.NONE

@@ -7,64 +7,105 @@
     android:fitsSystemWindows="true"
     android:orientation="vertical">
 
-    <!-- Compact status header -->
+    <!-- Compact status header (2-row layout so dual-SIM labels get full width without wrapping) -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:background="@color/surface"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
+        android:orientation="vertical"
         android:paddingHorizontal="16dp"
-        android:paddingVertical="10dp">
-
-        <View
-            android:id="@+id/viewOnlineDot"
-            android:layout_width="10dp"
-            android:layout_height="10dp"
-            android:background="@drawable/bg_avatar" />
+        android:paddingTop="6dp"
+        android:paddingBottom="9dp">
 
         <LinearLayout
-            android:layout_width="0dp"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginStart="10dp"
-            android:layout_weight="1"
-            android:orientation="vertical">
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <View
+                android:id="@+id/viewOnlineDot"
+                android:layout_width="10dp"
+                android:layout_height="10dp"
+                android:background="@drawable/bg_avatar" />
 
             <TextView
                 android:id="@+id/tvHeaderStatus"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:layout_marginStart="10dp"
+                android:ellipsize="end"
+                android:maxLines="1"
                 android:text="@string/status_offline"
                 android:textColor="@color/on_surface"
-                android:textSize="14sp"
+                android:textSize="14.5sp"
                 android:textStyle="bold" />
 
-            <TextView
-                android:id="@+id/tvHeaderSims"
+            <LinearLayout
+                android:id="@+id/llHeaderTelemetry"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:layout_marginEnd="6dp"
+                android:layout_weight="1"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:visibility="gone">
+
+                <ImageView
+                    android:id="@+id/ivHeaderBatteryIcon"
+                    android:layout_width="14dp"
+                    android:layout_height="14dp"
+                    android:layout_marginEnd="3dp"
+                    android:contentDescription="@null"
+                    android:src="@drawable/ic_battery_std"
+                    app:tint="@color/on_surface_muted" />
+
+                <TextView
+                    android:id="@+id/tvHeaderTelemetry"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:textColor="@color/on_surface_muted"
+                    android:textSize="12.5sp" />
+            </LinearLayout>
+
+            <View
+                android:id="@+id/viewHeaderSpacer"
+                android:layout_width="0dp"
+                android:layout_height="0dp"
+                android:layout_weight="1" />
+
+            <com.google.android.material.materialswitch.MaterialSwitch
+                android:id="@+id/swClientEnabled"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:ellipsize="end"
-                android:maxLines="2"
-                android:text="SIM 1"
-                android:textColor="@color/on_surface_muted"
-                android:textSize="11sp" />
+                android:layout_marginEnd="4dp"
+                android:contentDescription="@string/cd_toggle_client" />
+
+            <ImageButton
+                android:id="@+id/btnHeaderSync"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/cd_sync"
+                android:src="@drawable/ic_sync"
+                app:tint="@color/on_surface_muted" />
         </LinearLayout>
 
-        <com.google.android.material.materialswitch.MaterialSwitch
-            android:id="@+id/swClientEnabled"
-            android:layout_width="wrap_content"
+        <TextView
+            android:id="@+id/tvHeaderSims"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginEnd="6dp"
-            android:contentDescription="@string/cd_toggle_client" />
-
-        <ImageButton
-            android:id="@+id/btnHeaderSync"
-            android:layout_width="48dp"
-            android:layout_height="48dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="@string/cd_sync"
-            android:src="@drawable/ic_sync"
-            app:tint="@color/on_surface_muted" />
+            android:layout_marginTop="-4dp"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:paddingStart="20dp"
+            android:paddingEnd="4dp"
+            android:text="SIM 1"
+            android:textColor="@color/on_surface_muted"
+            android:textSize="11sp" />
     </LinearLayout>
 
     <View
@@ -128,13 +169,13 @@
 
                 <LinearLayout
                     android:layout_width="match_parent"
-                    android:layout_height="46dp"
+                    android:layout_height="48dp"
                     android:layout_marginBottom="8dp"
                     android:background="@drawable/bg_card"
                     android:gravity="center_vertical"
                     android:orientation="horizontal"
                     android:paddingStart="14dp"
-                    android:paddingEnd="4dp">
+                    android:paddingEnd="2dp">
                     <EditText
                         android:id="@+id/etHistorySearch"
                         android:layout_width="0dp"
@@ -150,8 +191,8 @@
                         android:textSize="14.5sp" />
                     <ImageButton
                         android:id="@+id/btnClearHistorySearch"
-                        android:layout_width="40dp"
-                        android:layout_height="40dp"
+                        android:layout_width="48dp"
+                        android:layout_height="48dp"
                         android:background="?attr/selectableItemBackgroundBorderless"
                         android:contentDescription="@string/cd_clear_search"
                         android:src="@drawable/ic_close"
@@ -264,13 +305,13 @@
 
                 <LinearLayout
                     android:layout_width="match_parent"
-                    android:layout_height="46dp"
+                    android:layout_height="48dp"
                     android:layout_marginTop="8dp"
                     android:background="@drawable/bg_card"
                     android:gravity="center_vertical"
                     android:orientation="horizontal"
                     android:paddingStart="14dp"
-                    android:paddingEnd="4dp">
+                    android:paddingEnd="2dp">
                     <EditText
                         android:id="@+id/etSmsSearch"
                         android:layout_width="0dp"
@@ -286,8 +327,8 @@
                         android:textSize="14.5sp" />
                     <ImageButton
                         android:id="@+id/btnClearSmsSearch"
-                        android:layout_width="40dp"
-                        android:layout_height="40dp"
+                        android:layout_width="48dp"
+                        android:layout_height="48dp"
                         android:background="?attr/selectableItemBackgroundBorderless"
                         android:contentDescription="@string/cd_clear_search"
                         android:src="@drawable/ic_close"
@@ -365,8 +406,8 @@
                         android:textSize="15sp" />
                     <ImageButton
                         android:id="@+id/btnClearContactSearch"
-                        android:layout_width="40dp"
-                        android:layout_height="40dp"
+                        android:layout_width="48dp"
+                        android:layout_height="48dp"
                         android:background="?attr/selectableItemBackgroundBorderless"
                         android:contentDescription="@string/cd_clear_search"
                         android:src="@drawable/ic_close"
@@ -465,17 +506,86 @@
 
                 <!-- Unified Connection & Priority card -->
                 <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:background="@drawable/bg_card" android:clipChildren="false" android:clipToPadding="false" android:orientation="vertical" android:padding="14dp">
-                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/settings_connection" android:textColor="@color/on_surface" android:textSize="15sp" android:textStyle="bold" />
-                    <com.google.android.material.button.MaterialButton android:id="@+id/btnScanQr" android:layout_width="match_parent" android:layout_height="48dp" android:layout_marginTop="8dp" android:text="@string/btn_scan_qr" android:textColor="@color/on_primary" android:textStyle="bold" app:backgroundTint="@color/primary" app:cornerRadius="24dp" />
-                    <TextView
-                        android:id="@+id/tvConnDragHint"
+                    <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="8dp"
-                        android:layout_marginBottom="8dp"
-                        android:text="@string/conn_drag_hint"
-                        android:textColor="@color/on_surface_muted"
-                        android:textSize="11.5sp" />
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+                        <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="@string/settings_connection" android:textColor="@color/on_surface" android:textSize="15sp" android:textStyle="bold" />
+                        <ImageButton
+                            android:id="@+id/btnScanQrHeader"
+                            android:layout_width="48dp"
+                            android:layout_height="48dp"
+                            android:background="?attr/selectableItemBackgroundBorderless"
+                            android:contentDescription="@string/cd_scan_qr"
+                            android:padding="12dp"
+                            android:scaleType="centerInside"
+                            android:src="@drawable/ic_qr_code_scanner"
+                            android:visibility="gone"
+                            app:tint="@color/on_surface_muted" />
+                        <ImageButton
+                            android:id="@+id/btnRefreshConnProbes"
+                            android:layout_width="48dp"
+                            android:layout_height="48dp"
+                            android:background="?attr/selectableItemBackgroundBorderless"
+                            android:contentDescription="@string/cd_refresh_pings"
+                            android:padding="12dp"
+                            android:scaleType="centerInside"
+                            android:src="@drawable/ic_sync"
+                            app:tint="@color/on_surface_muted" />
+                    </LinearLayout>
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnScanQr"
+                        android:layout_width="match_parent"
+                        android:layout_height="48dp"
+                        android:layout_marginTop="4dp"
+                        android:layout_marginBottom="4dp"
+                        android:text="@string/btn_scan_qr"
+                        android:textColor="@color/on_primary"
+                        android:textStyle="bold"
+                        app:backgroundTint="@color/primary"
+                        app:cornerRadius="24dp"
+                        app:icon="@drawable/ic_qr_code_scanner"
+                        app:iconGravity="textStart"
+                        app:iconPadding="8dp"
+                        app:iconSize="18dp"
+                        app:iconTint="@color/on_primary" />
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:layout_marginBottom="10dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+                        <LinearLayout
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginEnd="10dp"
+                            android:layout_weight="1"
+                            android:orientation="vertical">
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="@string/sw_auto_priority"
+                                android:textColor="@color/on_surface"
+                                android:textSize="13.5sp"
+                                android:textStyle="bold" />
+                            <TextView
+                                android:id="@+id/tvConnDragHint"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="1dp"
+                                android:text="@string/conn_auto_priority_sub_off"
+                                android:textColor="@color/on_surface_muted"
+                                android:textSize="11.5sp" />
+                        </LinearLayout>
+                        <com.google.android.material.materialswitch.MaterialSwitch
+                            android:id="@+id/swAutoPriority"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:contentDescription="@string/sw_auto_priority"
+                            android:minHeight="48dp" />
+                    </LinearLayout>
                     <ru.gsmbridge.client.NonClippingRecyclerView
                         android:id="@+id/rvConnChannels"
                         android:layout_width="match_parent"
@@ -486,26 +596,29 @@
                         android:overScrollMode="never" />
                 </LinearLayout>
 
-                <!-- SIM defaults card -->
+                <!-- Unified Calls card (Default SIM + Incoming call routing) -->
                 <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" android:background="@drawable/bg_card" android:orientation="vertical" android:padding="14dp">
-                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/settings_default_sim" android:textColor="@color/on_surface" android:textSize="15sp" android:textStyle="bold" />
+                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/settings_calls" android:textColor="@color/on_surface" android:textSize="15sp" android:textStyle="bold" />
+                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:text="@string/settings_default_sim" android:textColor="@color/on_surface_muted" android:textSize="12sp" android:textStyle="bold" />
                     <RadioGroup
                         android:id="@+id/rgDefaultSim"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
+                        android:layout_marginTop="4dp"
                         android:orientation="vertical" />
-                </LinearLayout>
-
-                <!-- Incoming calls card -->
-                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" android:background="@drawable/bg_card" android:orientation="vertical" android:padding="14dp">
-                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/settings_incoming_calls" android:textColor="@color/on_surface" android:textSize="15sp" android:textStyle="bold" />
+                    <View
+                        android:layout_width="match_parent"
+                        android:layout_height="1dp"
+                        android:layout_marginVertical="10dp"
+                        android:alpha="0.55"
+                        android:background="@color/outline" />
+                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/settings_incoming_calls" android:textColor="@color/on_surface_muted" android:textSize="12sp" android:textStyle="bold" />
                     <com.google.android.material.button.MaterialButton
                         android:id="@+id/btnRoutingSelector"
                         style="@style/Widget.Material3.Button.OutlinedButton"
                         android:layout_width="match_parent"
                         android:layout_height="48dp"
-                        android:layout_marginTop="8dp"
+                        android:layout_marginTop="6dp"
                         android:gravity="start|center_vertical"
                         android:textColor="@color/on_surface"
                         app:cornerRadius="14dp"
@@ -513,7 +626,6 @@
                         app:iconGravity="end"
                         app:iconTint="@color/on_surface_muted"
                         app:strokeColor="@color/outline" />
-                    <com.google.android.material.button.MaterialButton android:id="@+id/btnOpenSetup" style="@style/Widget.Material3.Button.TonalButton" android:layout_width="match_parent" android:layout_height="48dp" android:layout_marginTop="8dp" android:text="@string/btn_open_setup" android:textColor="@color/on_primary_container" app:backgroundTint="@color/primary_container" app:cornerRadius="24dp" />
                 </LinearLayout>
 
                 <!-- Updates card (GitHub Releases + manual Tailscale APK push) -->
@@ -529,8 +641,21 @@
                         android:text="@string/sw_auto_update"
                         android:textColor="@color/on_surface"
                         android:textSize="13sp" />
-                    <com.google.android.material.button.MaterialButton android:id="@+id/btnCheckUpdates" style="@style/Widget.Material3.Button.TonalButton" android:layout_width="match_parent" android:layout_height="48dp" android:layout_marginTop="6dp" android:text="@string/btn_check_updates" android:textColor="@color/on_primary_container" app:backgroundTint="@color/primary_container" app:cornerRadius="24dp" />
-                    <TextView android:id="@+id/tvUpdateStatus" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:textColor="@color/on_surface_muted" android:textSize="12sp" android:visibility="gone" />
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnCheckUpdates"
+                        style="@style/Widget.Material3.Button.TonalButton"
+                        android:layout_width="match_parent"
+                        android:layout_height="48dp"
+                        android:layout_marginTop="6dp"
+                        android:text="@string/btn_check_updates"
+                        android:textColor="@color/on_primary_container"
+                        app:backgroundTint="@color/primary_container"
+                        app:cornerRadius="24dp"
+                        app:icon="@drawable/ic_github"
+                        app:iconGravity="textEnd"
+                        app:iconPadding="8dp"
+                        app:iconSize="18dp"
+                        app:iconTint="@color/on_primary_container" />
                     <com.google.android.material.button.MaterialButton android:id="@+id/btnUpdateClientGh" android:layout_width="match_parent" android:layout_height="48dp" android:layout_marginTop="6dp" android:text="@string/btn_update_client_gh" android:textColor="@color/on_primary" android:textStyle="bold" android:visibility="gone" app:backgroundTint="@color/primary" app:cornerRadius="24dp" />
                     <com.google.android.material.button.MaterialButton android:id="@+id/btnUpdateServerGh" android:layout_width="match_parent" android:layout_height="48dp" android:layout_marginTop="6dp" android:text="@string/btn_update_server_gh" android:textColor="@color/on_primary" android:textStyle="bold" android:visibility="gone" app:backgroundTint="@color/primary" app:cornerRadius="24dp" />
                     <com.google.android.material.button.MaterialButton android:id="@+id/btnUpdateBridge" style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="match_parent" android:layout_height="48dp" android:layout_marginTop="8dp" android:text="@string/btn_update_server_file" android:textColor="@color/on_surface" app:cornerRadius="24dp" app:strokeColor="@color/outline" />
@@ -545,7 +670,16 @@
                         app:trackColor="@color/primary_container"
                         app:trackCornerRadius="4dp"
                         app:trackThickness="6dp" />
-                    <TextView android:id="@+id/tvUpdateHint" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:text="@string/hint_update_p2p" android:textColor="@color/on_surface_muted" android:textSize="11sp" />
+                    <TextView
+                        android:id="@+id/tvUpdateStatus"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:gravity="center_horizontal"
+                        android:textAlignment="center"
+                        android:textColor="@color/on_surface_muted"
+                        android:textSize="12sp"
+                        android:visibility="gone" />
                 </LinearLayout>
 
                 <!-- Theme & language switcher card (directly above diagnostics log) -->
@@ -598,14 +732,28 @@
                             app:iconTint="@color/theme_toggle_fg"
                             app:strokeColor="@color/outline" />
                     </com.google.android.material.button.MaterialButtonToggleGroup>
-                    <TextView
+                    <LinearLayout
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="12dp"
-                        android:text="@string/language_section_label"
-                        android:textColor="@color/on_surface"
-                        android:textSize="14sp"
-                        android:textStyle="bold" />
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+                        <ImageView
+                            android:layout_width="18dp"
+                            android:layout_height="18dp"
+                            android:layout_marginEnd="6dp"
+                            android:contentDescription="@null"
+                            android:importantForAccessibility="no"
+                            android:src="@drawable/ic_language"
+                            app:tint="@color/on_surface" />
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/language_section_label"
+                            android:textColor="@color/on_surface"
+                            android:textSize="14sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
                     <com.google.android.material.button.MaterialButton
                         android:id="@+id/btnLanguageSelector"
                         style="@style/Widget.Material3.Button.OutlinedButton"
@@ -651,131 +799,386 @@
                             android:id="@+id/btnDiagHealthCheck"
                             style="@style/Widget.Material3.Button.TonalButton"
                             android:layout_width="match_parent"
-                            android:layout_height="44dp"
-                            android:layout_marginTop="8dp"
+                            android:layout_height="48dp"
+                            android:layout_marginTop="10dp"
                             android:text="@string/btn_diag_health_check"
                             android:textColor="@color/on_primary_container"
-                            android:textSize="13sp"
+                            android:textSize="13.5sp"
                             android:textStyle="bold"
                             app:backgroundTint="@color/primary_container"
-                            app:cornerRadius="22dp" />
+                            app:cornerRadius="24dp"
+                            app:icon="@drawable/ic_check_circle"
+                            app:iconGravity="textStart"
+                            app:iconPadding="8dp"
+                            app:iconSize="18dp"
+                            app:iconTint="@color/on_primary_container" />
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="12dp"
+                            android:layout_marginBottom="6dp"
+                            android:text="@string/diag_tests_label"
+                            android:textColor="@color/on_surface_muted"
+                            android:textSize="11.5sp"
+                            android:textStyle="bold" />
                         <LinearLayout
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:layout_marginTop="8dp"
                             android:orientation="horizontal">
                             <com.google.android.material.button.MaterialButton
                                 android:id="@+id/btnDiagIncoming"
-                                style="@style/Widget.Material3.Button.OutlinedButton"
+                                style="@style/Widget.Material3.Button.TonalButton"
                                 android:layout_width="0dp"
-                                android:layout_height="46dp"
+                                android:layout_height="wrap_content"
                                 android:layout_weight="1"
+                                android:gravity="center"
                                 android:insetTop="0dp"
                                 android:insetBottom="0dp"
-                                android:text="@string/btn_diag_incoming"
+                                android:lineSpacingExtra="1dp"
+                                android:maxLines="2"
+                                android:minHeight="76dp"
+                                android:paddingHorizontal="6dp"
+                                android:paddingVertical="10dp"
+                                android:text="@string/btn_diag_tile_incoming"
                                 android:textColor="@color/on_surface"
-                                android:textSize="12.5sp"
-                                app:cornerRadius="23dp"
-                                app:strokeColor="@color/outline" />
+                                android:textSize="11.5sp"
+                                app:backgroundTint="@color/surface_high"
+                                app:cornerRadius="16dp"
+                                app:icon="@drawable/ic_call_in"
+                                app:iconGravity="top"
+                                app:iconPadding="5dp"
+                                app:iconSize="20dp"
+                                app:iconTint="@color/primary" />
                             <com.google.android.material.button.MaterialButton
                                 android:id="@+id/btnDiagOutgoing"
-                                style="@style/Widget.Material3.Button.OutlinedButton"
+                                style="@style/Widget.Material3.Button.TonalButton"
                                 android:layout_width="0dp"
-                                android:layout_height="46dp"
+                                android:layout_height="wrap_content"
                                 android:layout_marginStart="8dp"
                                 android:layout_weight="1"
+                                android:gravity="center"
                                 android:insetTop="0dp"
                                 android:insetBottom="0dp"
-                                android:text="@string/btn_diag_outgoing"
+                                android:lineSpacingExtra="1dp"
+                                android:maxLines="2"
+                                android:minHeight="76dp"
+                                android:paddingHorizontal="6dp"
+                                android:paddingVertical="10dp"
+                                android:text="@string/btn_diag_tile_outgoing"
                                 android:textColor="@color/on_surface"
-                                android:textSize="12.5sp"
-                                app:cornerRadius="23dp"
-                                app:strokeColor="@color/outline" />
+                                android:textSize="11.5sp"
+                                app:backgroundTint="@color/surface_high"
+                                app:cornerRadius="16dp"
+                                app:icon="@drawable/ic_call_out"
+                                app:iconGravity="top"
+                                app:iconPadding="5dp"
+                                app:iconSize="20dp"
+                                app:iconTint="@color/primary" />
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/btnDiagSmsIncoming"
+                                style="@style/Widget.Material3.Button.TonalButton"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="8dp"
+                                android:layout_weight="1"
+                                android:gravity="center"
+                                android:insetTop="0dp"
+                                android:insetBottom="0dp"
+                                android:lineSpacingExtra="1dp"
+                                android:maxLines="2"
+                                android:minHeight="76dp"
+                                android:paddingHorizontal="6dp"
+                                android:paddingVertical="10dp"
+                                android:text="@string/btn_diag_tile_sms"
+                                android:textColor="@color/on_surface"
+                                android:textSize="11.5sp"
+                                app:backgroundTint="@color/surface_high"
+                                app:cornerRadius="16dp"
+                                app:icon="@drawable/ic_sms"
+                                app:iconGravity="top"
+                                app:iconPadding="5dp"
+                                app:iconSize="20dp"
+                                app:iconTint="@color/primary" />
                         </LinearLayout>
+                        <View
+                            android:layout_width="match_parent"
+                            android:layout_height="1dp"
+                            android:layout_marginVertical="12dp"
+                            android:alpha="0.55"
+                            android:background="@color/outline" />
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnOpenSetup"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="match_parent"
+                            android:layout_height="48dp"
+                            android:text="@string/btn_open_setup"
+                            android:textColor="@color/on_surface"
+                            app:cornerRadius="24dp"
+                            app:icon="@drawable/ic_mobile_wrench"
+                            app:iconGravity="textStart"
+                            app:iconPadding="8dp"
+                            app:iconSize="18dp"
+                            app:iconTint="@color/on_surface_muted"
+                            app:strokeColor="@color/outline" />
                     </LinearLayout>
                 </LinearLayout>
 
-                <!-- Server management -->
+                <!-- Server management (collapsible, redesigned: telemetry strip -> unified 2-line switches -> terminal -> tonal restarts) -->
                 <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" android:background="@drawable/bg_card" android:orientation="vertical" android:padding="14dp">
-                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/settings_server_power" android:textColor="@color/on_surface" android:textSize="14sp" android:textStyle="bold" />
-                    <com.google.android.material.materialswitch.MaterialSwitch
-                        android:id="@+id/swServerChargeLimit"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
-                        android:text="@string/sw_server_charge_limit"
-                        android:textColor="@color/on_surface"
-                        android:textSize="13sp" />
-                    <com.google.android.material.materialswitch.MaterialSwitch
-                        android:id="@+id/swServerOemKiller"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="2dp"
-                        android:text="@string/sw_server_oem_killer"
-                        android:textColor="@color/on_surface"
-                        android:textSize="13sp"
-                        android:visibility="gone" />
-                    <TextView
-                        android:id="@+id/tvServerUptime"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="4dp"
-                        android:textColor="@color/on_surface_muted"
-                        android:textSize="11.5sp"
-                        android:visibility="gone" />
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnServerTerminal"
-                        style="@style/Widget.Material3.Button.TonalButton"
-                        android:layout_width="match_parent"
-                        android:layout_height="48dp"
-                        android:layout_marginTop="8dp"
-                        android:text="@string/btn_server_terminal"
-                        android:textColor="@color/on_primary_container"
-                        android:textStyle="bold"
-                        app:backgroundTint="@color/primary_container"
-                        app:cornerRadius="24dp" />
                     <LinearLayout
+                        android:id="@+id/llServerMgmtHeader"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:minHeight="32dp"
+                        android:orientation="horizontal">
+                        <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="@string/settings_server_power" android:textColor="@color/on_surface" android:textSize="14sp" android:textStyle="bold" />
+                        <ImageView
+                            android:id="@+id/ivServerMgmtChevron"
+                            android:layout_width="20dp"
+                            android:layout_height="20dp"
+                            android:contentDescription="@null"
+                            android:src="@drawable/ic_chevron_down"
+                            app:tint="@color/on_surface_muted" />
+                    </LinearLayout>
+                    <LinearLayout
+                        android:id="@+id/llServerMgmtBody"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="8dp"
-                        android:orientation="horizontal">
-                        <com.google.android.material.button.MaterialButton
-                            android:id="@+id/btnRestartTailscale"
-                            style="@style/Widget.Material3.Button.OutlinedButton"
-                            android:layout_width="0dp"
+                        android:orientation="vertical"
+                        android:visibility="gone">
+                        <!-- Top tonal telemetry strip (visible when server is online) -->
+                        <LinearLayout
+                            android:id="@+id/llServerTelemetryStrip"
+                            android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:layout_marginEnd="8dp"
-                            android:layout_weight="1"
-                            android:gravity="center"
-                            android:insetTop="0dp"
-                            android:insetBottom="0dp"
-                            android:lineSpacingExtra="1dp"
-                            android:maxLines="2"
-                            android:minHeight="52dp"
-                            android:paddingVertical="8dp"
-                            android:text="@string/btn_restart_tailscale"
-                            android:textColor="@color/on_surface"
-                            android:textSize="12.5sp"
-                            app:cornerRadius="20dp"
-                            app:strokeColor="@color/outline" />
-                        <com.google.android.material.button.MaterialButton
-                            android:id="@+id/btnRebootServer"
-                            style="@style/Widget.Material3.Button.OutlinedButton"
-                            android:layout_width="0dp"
+                            android:layout_marginBottom="10dp"
+                            android:background="@drawable/bg_tonal_strip"
+                            android:orientation="vertical"
+                            android:paddingHorizontal="12dp"
+                            android:paddingVertical="10dp"
+                            android:visibility="gone">
+                            <TextView
+                                android:id="@+id/tvServerDeviceModel"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:ellipsize="end"
+                                android:maxLines="1"
+                                android:textColor="@color/on_surface"
+                                android:textSize="13.5sp"
+                                android:textStyle="bold" />
+                            <LinearLayout
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="4dp"
+                                android:orientation="horizontal">
+                                <TextView
+                                    android:id="@+id/tvServerUptimeSvc"
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_weight="1"
+                                    android:ellipsize="end"
+                                    android:maxLines="1"
+                                    android:textColor="@color/on_surface_muted"
+                                    android:textSize="12sp" />
+                                <TextView
+                                    android:id="@+id/tvServerUptimePhone"
+                                    android:layout_width="0dp"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginStart="8dp"
+                                    android:layout_weight="1"
+                                    android:ellipsize="end"
+                                    android:gravity="end"
+                                    android:maxLines="1"
+                                    android:textColor="@color/on_surface_muted"
+                                    android:textSize="12sp" />
+                            </LinearLayout>
+                        </LinearLayout>
+
+                        <!-- Unified 2-line Charge Limit switch -->
+                        <LinearLayout
+                            android:id="@+id/llChargeLimitRow"
+                            android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:layout_weight="1"
-                            android:gravity="center"
-                            android:insetTop="0dp"
-                            android:insetBottom="0dp"
-                            android:lineSpacingExtra="1dp"
-                            android:maxLines="2"
-                            android:minHeight="52dp"
-                            android:paddingVertical="8dp"
-                            android:text="@string/btn_reboot_server"
-                            android:textColor="@color/on_surface"
-                            android:textSize="12.5sp"
-                            app:cornerRadius="20dp"
-                            app:strokeColor="@color/danger" />
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+                            <LinearLayout
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginEnd="10dp"
+                                android:layout_weight="1"
+                                android:orientation="vertical">
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="@string/sw_server_charge_limit"
+                                    android:textColor="@color/on_surface"
+                                    android:textSize="13.5sp"
+                                    android:textStyle="bold" />
+                                <LinearLayout
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="1dp"
+                                    android:gravity="center_vertical"
+                                    android:orientation="horizontal">
+                                    <ImageView
+                                        android:id="@+id/ivChargeLimitSubIcon"
+                                        android:layout_width="13dp"
+                                        android:layout_height="13dp"
+                                        android:layout_marginEnd="4dp"
+                                        android:contentDescription="@null"
+                                        android:src="@drawable/ic_eco"
+                                        android:visibility="gone"
+                                        app:tint="@color/success" />
+                                    <TextView
+                                        android:id="@+id/tvChargeLimitSub"
+                                        android:layout_width="0dp"
+                                        android:layout_height="wrap_content"
+                                        android:layout_weight="1"
+                                        android:ellipsize="end"
+                                        android:maxLines="1"
+                                        android:text="@string/sw_server_charge_limit_sub_off"
+                                        android:textColor="@color/on_surface_muted"
+                                        android:textSize="11.5sp" />
+                                </LinearLayout>
+                            </LinearLayout>
+                            <com.google.android.material.materialswitch.MaterialSwitch
+                                android:id="@+id/swServerChargeLimit"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:contentDescription="@string/sw_server_charge_limit"
+                                android:minHeight="48dp" />
+                        </LinearLayout>
+
+                        <!-- Unified 2-line OEM Killer switch -->
+                        <LinearLayout
+                            android:id="@+id/llOemKillerRow"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal"
+                            android:visibility="gone">
+                            <LinearLayout
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginEnd="10dp"
+                                android:layout_weight="1"
+                                android:orientation="vertical">
+                                <TextView
+                                    android:id="@+id/tvOemKillerTitle"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="@string/sw_server_oem_killer"
+                                    android:textColor="@color/on_surface"
+                                    android:textSize="13.5sp"
+                                    android:textStyle="bold" />
+                                <TextView
+                                    android:layout_width="match_parent"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="1dp"
+                                    android:ellipsize="end"
+                                    android:maxLines="1"
+                                    android:text="@string/sw_server_oem_killer_sub"
+                                    android:textColor="@color/on_surface_muted"
+                                    android:textSize="11.5sp" />
+                            </LinearLayout>
+                            <com.google.android.material.materialswitch.MaterialSwitch
+                                android:id="@+id/swServerOemKiller"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:contentDescription="@string/sw_server_oem_killer"
+                                android:minHeight="48dp" />
+                        </LinearLayout>
+
+                        <View
+                            android:layout_width="match_parent"
+                            android:layout_height="1dp"
+                            android:layout_marginVertical="10dp"
+                            android:alpha="0.55"
+                            android:background="@color/outline" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnServerTerminal"
+                            style="@style/Widget.Material3.Button.TonalButton"
+                            android:layout_width="match_parent"
+                            android:layout_height="48dp"
+                            android:text="@string/btn_server_terminal"
+                            android:textColor="@color/on_primary_container"
+                            android:textStyle="bold"
+                            app:backgroundTint="@color/primary_container"
+                            app:cornerRadius="24dp"
+                            app:icon="@drawable/ic_terminal_2"
+                            app:iconGravity="textStart"
+                            app:iconPadding="8dp"
+                            app:iconSize="18dp"
+                            app:iconTint="@color/on_primary_container" />
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="12dp"
+                            android:layout_marginBottom="6dp"
+                            android:text="@string/server_restart_section_lbl"
+                            android:textColor="@color/on_surface_muted"
+                            android:textSize="11.5sp"
+                            android:textStyle="bold" />
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal">
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/btnRestartTailscale"
+                                style="@style/Widget.Material3.Button.TonalButton"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginEnd="8dp"
+                                android:layout_weight="1"
+                                android:ellipsize="end"
+                                android:gravity="center"
+                                android:insetTop="0dp"
+                                android:insetBottom="0dp"
+                                android:maxLines="1"
+                                android:minHeight="48dp"
+                                android:paddingHorizontal="10dp"
+                                android:text="@string/btn_restart_tailscale_short"
+                                android:textColor="@color/on_surface"
+                                android:textSize="13sp"
+                                android:textStyle="bold"
+                                app:backgroundTint="@color/surface_high"
+                                app:cornerRadius="20dp"
+                                app:icon="@drawable/ic_sync"
+                                app:iconGravity="textStart"
+                                app:iconPadding="6dp"
+                                app:iconSize="16dp"
+                                app:iconTint="@color/on_surface_muted" />
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/btnRebootServer"
+                                style="@style/Widget.Material3.Button.TonalButton"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:ellipsize="end"
+                                android:gravity="center"
+                                android:insetTop="0dp"
+                                android:insetBottom="0dp"
+                                android:maxLines="1"
+                                android:minHeight="48dp"
+                                android:paddingHorizontal="10dp"
+                                android:text="@string/btn_reboot_server_short"
+                                android:textColor="@color/danger_text"
+                                android:textSize="13sp"
+                                android:textStyle="bold"
+                                app:backgroundTint="@color/danger_bg"
+                                app:cornerRadius="20dp"
+                                app:icon="@drawable/ic_sync"
+                                app:iconGravity="textStart"
+                                app:iconPadding="6dp"
+                                app:iconSize="16dp"
+                                app:iconTint="@color/danger_text" />
+                        </LinearLayout>
                     </LinearLayout>
                 </LinearLayout>
 
@@ -789,6 +1192,28 @@
                         android:minHeight="32dp"
                         android:orientation="horizontal">
                         <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="@string/settings_log" android:textColor="@color/on_surface" android:textSize="14sp" android:textStyle="bold" />
+                        <ImageButton
+                            android:id="@+id/btnShareLogs"
+                            android:layout_width="48dp"
+                            android:layout_height="48dp"
+                            android:background="?attr/selectableItemBackgroundBorderless"
+                            android:contentDescription="@string/cd_share_logs"
+                            android:padding="12dp"
+                            android:scaleType="centerInside"
+                            android:src="@drawable/ic_share"
+                            android:visibility="gone"
+                            app:tint="@color/on_surface_muted" />
+                        <ImageButton
+                            android:id="@+id/btnClearClientLog"
+                            android:layout_width="48dp"
+                            android:layout_height="48dp"
+                            android:background="?attr/selectableItemBackgroundBorderless"
+                            android:contentDescription="@string/cd_clear_logs"
+                            android:padding="12dp"
+                            android:scaleType="centerInside"
+                            android:src="@drawable/ic_delete"
+                            android:visibility="gone"
+                            app:tint="@color/on_surface_muted" />
                         <ImageView
                             android:id="@+id/ivLogsChevron"
                             android:layout_width="20dp"
@@ -797,7 +1222,62 @@
                             android:src="@drawable/ic_chevron_down"
                             app:tint="@color/on_surface_muted" />
                     </LinearLayout>
-                    <TextView
+                    <LinearLayout
+                        android:id="@+id/llLogsControls"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:visibility="gone">
+                        <com.google.android.material.button.MaterialButtonToggleGroup
+                            android:id="@+id/tgLogSource"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            app:selectionRequired="true"
+                            app:singleSelection="true">
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/btnLogClient"
+                                style="@style/Widget.Material3.Button.OutlinedButton"
+                                android:layout_width="0dp"
+                                android:layout_height="38dp"
+                                android:layout_weight="1"
+                                android:insetTop="0dp"
+                                android:insetBottom="0dp"
+                                android:text="@string/log_tab_client"
+                                android:textColor="@color/theme_toggle_fg"
+                                android:textSize="12sp"
+                                app:backgroundTint="@color/theme_toggle_bg"
+                                app:strokeColor="@color/outline" />
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/btnLogServer"
+                                style="@style/Widget.Material3.Button.OutlinedButton"
+                                android:layout_width="0dp"
+                                android:layout_height="38dp"
+                                android:layout_weight="1"
+                                android:insetTop="0dp"
+                                android:insetBottom="0dp"
+                                android:text="@string/log_tab_server"
+                                android:textColor="@color/theme_toggle_fg"
+                                android:textSize="12sp"
+                                app:backgroundTint="@color/theme_toggle_bg"
+                                app:strokeColor="@color/outline" />
+                        </com.google.android.material.button.MaterialButtonToggleGroup>
+                        <ImageButton
+                            android:id="@+id/btnRefreshServerLogs"
+                            android:layout_width="48dp"
+                            android:layout_height="48dp"
+                            android:layout_marginStart="4dp"
+                            android:background="?attr/selectableItemBackgroundBorderless"
+                            android:contentDescription="@string/cd_refresh_server_logs"
+                            android:padding="12dp"
+                            android:scaleType="centerInside"
+                            android:src="@drawable/ic_sync"
+                            android:visibility="gone"
+                            app:tint="@color/on_surface_muted" />
+                    </LinearLayout>
+                    <ru.gsmbridge.client.NoAutoScrollTextView
                         android:id="@+id/tvClientLog"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
@@ -805,6 +1285,7 @@
                         android:fontFamily="monospace"
                         android:minHeight="100dp"
                         android:textColor="@color/on_surface_muted"
+                        android:textIsSelectable="true"
                         android:textSize="11sp"
                         android:visibility="gone" />
                 </LinearLayout>
@@ -874,8 +1355,8 @@
             android:focusable="true"
             android:visibility="gone" />
 
-        <!-- Slide-up Dialpad sheet -->
-        <LinearLayout
+        <!-- Slide-up Dialpad sheet (scrollable on compact screens / 1.3x font scale) -->
+        <ScrollView
             android:id="@+id/llDialpadSheet"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -883,12 +1364,18 @@
             android:background="@drawable/bg_dialpad_sheet"
             android:clickable="true"
             android:elevation="14dp"
+            android:fillViewport="true"
             android:focusable="true"
-            android:orientation="vertical"
-            android:paddingHorizontal="20dp"
-            android:paddingTop="10dp"
-            android:paddingBottom="16dp"
+            android:scrollbars="none"
             android:visibility="gone">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:paddingHorizontal="20dp"
+                android:paddingTop="10dp"
+                android:paddingBottom="16dp">
 
             <!-- Tap-to-close sheet handle -->
             <View
@@ -991,6 +1478,7 @@
                 app:icon="@drawable/ic_call"
                 app:iconGravity="textStart"
                 app:iconTint="@color/on_success" />
-        </LinearLayout>
+            </LinearLayout>
+        </ScrollView>
     </FrameLayout>
 </LinearLayout>

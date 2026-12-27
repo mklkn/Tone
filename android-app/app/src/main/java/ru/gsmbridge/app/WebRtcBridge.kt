@@ -25,6 +25,7 @@ import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
 import org.webrtc.audio.JavaAudioDeviceModule
 import ru.gsmbridge.shared.SharedHelpers
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Real libwebrtc bridge wired directly to privileged telephony audio ports:
@@ -53,6 +54,7 @@ class WebRtcBridge(
     @Volatile private var iceReadyNotifiedForCallId: String? = null
     @Volatile private var clientMuted = false
     @Volatile private var telephonyRouted = false
+    @Volatile private var rxRecordFailed = false
     @Volatile var activeCallId: String? = null
         private set
 
@@ -122,9 +124,18 @@ class WebRtcBridge(
                 }
             })
             .setAudioRecordErrorCallback(object : JavaAudioDeviceModule.AudioRecordErrorCallback {
-                override fun onWebRtcAudioRecordInitError(err: String?) = onLog("RTC RX init err: $err")
-                override fun onWebRtcAudioRecordStartError(code: JavaAudioDeviceModule.AudioRecordStartErrorCode?, err: String?) = onLog("RTC RX start err: $code $err")
-                override fun onWebRtcAudioRecordError(err: String?) = onLog("RTC RX err: $err")
+                override fun onWebRtcAudioRecordInitError(err: String?) {
+                    rxRecordFailed = true
+                    onLog("RTC RX init err: $err")
+                }
+                override fun onWebRtcAudioRecordStartError(code: JavaAudioDeviceModule.AudioRecordStartErrorCode?, err: String?) {
+                    rxRecordFailed = true
+                    onLog("RTC RX start err: $code $err")
+                }
+                override fun onWebRtcAudioRecordError(err: String?) {
+                    rxRecordFailed = true
+                    onLog("RTC RX err: $err")
+                }
             })
             .setAudioTrackErrorCallback(object : JavaAudioDeviceModule.AudioTrackErrorCallback {
                 override fun onWebRtcAudioTrackInitError(err: String?) = onLog("RTC TX init err: $err")
@@ -165,10 +176,24 @@ class WebRtcBridge(
             attachRoutingListener(track)
             val setOk = track.setPreferredDevice(telephonyOut)
             val routedType = track.routedDevice?.type
-            val isTelephony = setOk && (routedType == AudioDeviceInfo.TYPE_TELEPHONY || routedType == null)
+            val isTelephony = setOk && routedType == AudioDeviceInfo.TYPE_TELEPHONY
             telephonyRouted = isTelephony
             syncPlayoutMute()
             onLog("WebRTC AudioTrack setPreferredDevice=$setOk routedType=$routedType")
+            if (setOk && routedType == null) {
+                mainHandler.postDelayed({
+                    val curTrack = synchronized(routingLock) { routedTrackRef }
+                    if (curTrack === track) {
+                        val delayedType = curTrack.routedDevice?.type
+                        val nowTelephony = delayedType == AudioDeviceInfo.TYPE_TELEPHONY
+                        if (telephonyRouted != nowTelephony) {
+                            telephonyRouted = nowTelephony
+                            syncPlayoutMute()
+                            onLog("WebRTC TX routing recheck: routedType=$delayedType telephony=$nowTelephony")
+                        }
+                    }
+                }, 150L)
+            }
             isTelephony
         } catch (e: Exception) {
             telephonyRouted = false
@@ -203,11 +228,64 @@ class WebRtcBridge(
 
     fun hasActivePeerFor(callId: String): Boolean = synchronized(this) { activeCallId == callId && pc != null }
 
+    /** Applies an in-call ICE restart offer on the existing PeerConnection without interrupting Telephony audio. */
+    fun handleIceRestartOffer(
+        callId: String,
+        sdp: String,
+        iceServers: List<PeerConnection.IceServer>? = null
+    ) {
+        synchronized(lifecycleLock) {
+            val conn = synchronized(this) { if (activeCallId == callId) pc else null } ?: return
+            onLog("WebRTC ICE restart offer received ($callId)")
+            if (!iceServers.isNullOrEmpty()) {
+                val cfg = PeerConnection.RTCConfiguration(iceServers).apply {
+                    sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+                    continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
+                    enableIceGatheringOnAnyAddressPorts = true
+                }
+                runCatching { conn.setConfiguration(cfg) }
+                    .onFailure { onLog("WebRTC ICE restart setConfiguration err: ${it.message}") }
+            }
+            conn.setRemoteDescription(simpleSdpObserver("setRemoteIceRestart") {
+                synchronized(this@WebRtcBridge) {
+                    if (pc !== conn) return@simpleSdpObserver
+                    flushPendingIce(conn)
+                    conn.createAnswer(object : SdpObserver {
+                        override fun onCreateSuccess(desc: SessionDescription?) {
+                            if (desc == null) return
+                            synchronized(this@WebRtcBridge) {
+                                if (pc !== conn) return
+                                val patched = SessionDescription(desc.type, preferOpusFec(desc.description))
+                                conn.setLocalDescription(simpleSdpObserver("setLocalIceRestart") {
+                                    val stillCurrent = synchronized(this@WebRtcBridge) { pc === conn }
+                                    if (!stillCurrent) return@simpleSdpObserver
+                                    sendSignal("webrtc.answer", JSONObject().apply {
+                                        put("call_id", callId)
+                                        put("sdp", patched.description)
+                                    })
+                                }, patched)
+                            }
+                        }
+                        override fun onSetSuccess() {}
+                        override fun onCreateFailure(e: String?) = onLog("WebRTC ICE restart answer fail: $e")
+                        override fun onSetFailure(e: String?) = onLog("WebRTC ICE restart set fail: $e")
+                    }, MediaConstraints())
+                }
+            }, SessionDescription(SessionDescription.Type.OFFER, sdp))
+        }
+    }
+
     /** Re-binds the live WebRTC TX track to TYPE_TELEPHONY once GSM enters DIALING/ACTIVE after pre-connect. */
     fun rebindTelephonyAudio() {
         synchronized(lifecycleLock) {
             val curPc = pc ?: return
             val module = adm ?: return
+            // If VOICE_DOWNLINK init/start failed earlier (e.g. during STATE_CONNECTING before modem opened),
+            // cycle recording false -> true so libwebrtc actually re-opens AudioRecord instead of no-oping.
+            if (rxRecordFailed) {
+                rxRecordFailed = false
+                runCatching { curPc.setAudioRecording(false) }
+            }
             runCatching { curPc.setAudioRecording(true) }
             val am = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
             val telephonyOut = am.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
@@ -240,15 +318,22 @@ class WebRtcBridge(
             val rtcConfig = PeerConnection.RTCConfiguration(iceServers).apply {
                 sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
                 continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
+                enableIceGatheringOnAnyAddressPorts = true
             }
 
+            val createdConnRef = AtomicReference<PeerConnection?>(null)
             val conn = factory?.createPeerConnection(rtcConfig, object : PeerConnection.Observer {
                 override fun onSignalingChange(s: PeerConnection.SignalingState?) {}
                 override fun onIceConnectionChange(s: PeerConnection.IceConnectionState?) {
+                    val createdConn = createdConnRef.get()
+                    val isCurrent = synchronized(this@WebRtcBridge) {
+                        activeCallId == callId && (createdConn == null || pc === createdConn)
+                    }
+                    if (!isCurrent) return
                     onLog("WebRTC ICE: $s")
                     if (s == PeerConnection.IceConnectionState.CONNECTED || s == PeerConnection.IceConnectionState.COMPLETED) {
                         val notify = synchronized(this@WebRtcBridge) {
-                            if (activeCallId == callId && iceReadyNotifiedForCallId != callId) {
+                            if (activeCallId == callId && (createdConn == null || pc === createdConn) && iceReadyNotifiedForCallId != callId) {
                                 iceReadyNotifiedForCallId = callId
                                 true
                             } else false
@@ -259,7 +344,9 @@ class WebRtcBridge(
                 override fun onIceConnectionReceivingChange(b: Boolean) {}
                 override fun onIceGatheringChange(s: PeerConnection.IceGatheringState?) {}
                 override fun onIceCandidate(c: IceCandidate?) {
-                    if (c == null || activeCallId != callId) return
+                    val createdConn = createdConnRef.get()
+                    if (c == null || activeCallId != callId || (createdConn != null && pc !== createdConn)) return
+                    onLog("WebRTC ICE cand: ${SharedHelpers.summarizeIceCandidate(c.sdp)}")
                     sendSignal("webrtc.ice", JSONObject().apply {
                         put("call_id", callId)
                         put("candidate", c.sdp)
@@ -286,7 +373,10 @@ class WebRtcBridge(
                 onLog("WebRTC: createPeerConnection returned null")
                 return
             }
-            synchronized(this) { pc = conn }
+            synchronized(this) {
+                createdConnRef.set(conn)
+                pc = conn
+            }
             if (preConnect) {
                 runCatching { conn.setAudioRecording(false) }
             }
@@ -304,7 +394,7 @@ class WebRtcBridge(
             }
             conn.addTrack(track, listOf("tone-stream"))
 
-            conn.setRemoteDescription(simpleSdpObserver("setRemoteOffer") {
+            conn.setRemoteDescription(simpleSdpObserver("setRemoteOffer", onFailure = { closeIfCurrent(conn) }) {
                 synchronized(this@WebRtcBridge) {
                     if (pc !== conn) return@simpleSdpObserver
                     flushPendingIce(conn)
@@ -314,7 +404,7 @@ class WebRtcBridge(
                             synchronized(this@WebRtcBridge) {
                                 if (pc !== conn) return
                                 val patched = SessionDescription(desc.type, preferOpusFec(desc.description))
-                                conn.setLocalDescription(simpleSdpObserver("setLocalAnswer") {
+                                conn.setLocalDescription(simpleSdpObserver("setLocalAnswer", onFailure = { closeIfCurrent(conn) }) {
                                     val stillCurrent = synchronized(this@WebRtcBridge) { pc === conn }
                                     if (!stillCurrent) return@simpleSdpObserver
                                     sendSignal("webrtc.answer", JSONObject().apply {
@@ -325,8 +415,14 @@ class WebRtcBridge(
                             }
                         }
                         override fun onSetSuccess() {}
-                        override fun onCreateFailure(e: String?) = onLog("WebRTC createAnswer fail: $e")
-                        override fun onSetFailure(e: String?) = onLog("WebRTC set fail: $e")
+                        override fun onCreateFailure(e: String?) {
+                            onLog("WebRTC createAnswer fail: $e")
+                            closeIfCurrent(conn)
+                        }
+                        override fun onSetFailure(e: String?) {
+                            onLog("WebRTC set fail: $e")
+                            closeIfCurrent(conn)
+                        }
                     }, MediaConstraints())
                 }
             }, SessionDescription(SessionDescription.Type.OFFER, sdp))
@@ -368,10 +464,17 @@ class WebRtcBridge(
         }
     }
 
+    private fun closeIfCurrent(conn: PeerConnection) {
+        synchronized(lifecycleLock) {
+            if (pc === conn) closeLocked()
+        }
+    }
+
     private fun closeLocked() {
         detachRoutingListener()
         clientMuted = false
         telephonyRouted = false
+        rxRecordFailed = false
         val oldPc: PeerConnection?
         val oldTrack: RtcAudioTrack?
         val oldSource: AudioSource?
@@ -399,18 +502,28 @@ class WebRtcBridge(
     fun release() {
         synchronized(lifecycleLock) {
             closeLocked()
-            runCatching { adm?.release() }
-            adm = null
             runCatching { factory?.dispose() }
             factory = null
+            runCatching { adm?.release() }
+            adm = null
         }
     }
 
-    private fun simpleSdpObserver(tag: String, onSet: () -> Unit) = object : SdpObserver {
+    private fun simpleSdpObserver(
+        tag: String,
+        onFailure: (() -> Unit)? = null,
+        onSet: () -> Unit
+    ) = object : SdpObserver {
         override fun onCreateSuccess(p0: SessionDescription?) {}
         override fun onSetSuccess() = onSet()
-        override fun onCreateFailure(e: String?) = onLog("WebRTC $tag create err: $e")
-        override fun onSetFailure(e: String?) = onLog("WebRTC $tag set err: $e")
+        override fun onCreateFailure(e: String?) {
+            onLog("WebRTC $tag create err: $e")
+            onFailure?.invoke()
+        }
+        override fun onSetFailure(e: String?) {
+            onLog("WebRTC $tag set err: $e")
+            onFailure?.invoke()
+        }
     }
 
     companion object {

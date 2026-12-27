@@ -36,6 +36,7 @@ import ru.gsmbridge.shared.MotionTokens
 import ru.gsmbridge.shared.SetupUi
 import ru.gsmbridge.shared.SharedHelpers
 import ru.gsmbridge.shared.TransportProfile
+import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : AppCompatActivity() {
 
@@ -73,6 +74,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var ivAdvancedChevron: ImageView
     private var advancedExpanded = false
     private var updatingChargeLimitUi = false
+    private var updatingOemKillerUi = false
+    private val audioSelfTestRunning = AtomicBoolean(false)
+    private val logListener: (String) -> Unit = { line -> appendLogSafe(line) }
+    private var pairRedeemedListener: (() -> Unit)? = null
     private var lastSyncedMode: String = ""
     private var syncingModeUi = false
     private var lastSyncedServerUrl = ""
@@ -144,7 +149,7 @@ class MainActivity : AppCompatActivity() {
             startActivity(Intent(this, SetupActivity::class.java))
         }
 
-        BridgeService.onLog = { line -> appendLogSafe(line) }
+        BridgeService.onLog = logListener
         syncModeFromService()
         refreshPairInfo()
         refreshStatus()
@@ -317,8 +322,6 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener {
                 val sec = BridgeConfig.generateToken()
                 etCfPhoneToken.setText(sec)
-                config.cfPhoneToken = sec
-                lastSyncedCfPhoneToken = sec
                 copyToClipboard("Tone CF PHONE_TOKEN", sec)
                 Toast.makeText(this@MainActivity, getString(R.string.toast_cf_token_copied), Toast.LENGTH_LONG).show()
             }
@@ -328,7 +331,7 @@ class MainActivity : AppCompatActivity() {
             MotionTokens.attachPressSquash(this, 0.96f)
             setOnClickListener {
                 runCatching {
-                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(TransportProfile.CF_DEPLOY_URL)))
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://dash.cloudflare.com/?to=/:account/workers-and-pages")))
                 }.onFailure {
                     Toast.makeText(this@MainActivity, getString(R.string.toast_browser_unavailable), Toast.LENGTH_SHORT).show()
                 }
@@ -382,14 +385,18 @@ class MainActivity : AppCompatActivity() {
                     if (checked) {
                         BridgeService.resetChargeLimitSupport()
                     } else {
-                        config.chargeLimitPausedState = false
-                        config.chargeLimitModeState = ""
-                        config.lastChargeTargetState = null
-                        BridgeService.lastChargeLimitPaused = false
-                        BridgeService.lastChargeLimitMode = ""
                         Thread {
                             val (ok, detail) = RootHelper.restoreAllChargingNodes()
-                            if (ok) appendLogSafe("Charging enabled: $detail")
+                            if (ok) {
+                                config.chargeLimitPausedState = false
+                                config.chargeLimitModeState = ""
+                                config.lastChargeTargetState = null
+                                BridgeService.lastChargeLimitPaused = false
+                                BridgeService.lastChargeLimitMode = ""
+                                appendLogSafe("Charging enabled: $detail")
+                            } else {
+                                appendLogSafe("Charging restore failed: $detail")
+                            }
                         }.start()
                     }
                 }
@@ -403,6 +410,7 @@ class MainActivity : AppCompatActivity() {
                 text = getString(R.string.sw_oem_killer_named, oemInfo.displayName)
                 isChecked = config.oemKillerDisabled
                 setOnCheckedChangeListener { _, checked ->
+                    if (updatingOemKillerUi) return@setOnCheckedChangeListener
                     config.oemKillerDisabled = checked
                     val svc = BridgeService.instance
                     if (svc != null) {
@@ -410,6 +418,7 @@ class MainActivity : AppCompatActivity() {
                     } else {
                         Thread {
                             val (ok, msg) = ServerStabilityHelper.setOemKillerDisabled(checked)
+                            if (!ok) config.oemKillerDisabled = !checked
                             appendLogSafe("OEM killer (${if (checked) "off" else "on"}): ok=$ok ($msg)")
                         }.start()
                     }
@@ -501,15 +510,30 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnTestRx).apply {
             MotionTokens.attachPressSquash(this, 0.96f)
             setOnClickListener {
+                if (!audioSelfTestRunning.compareAndSet(false, true)) return@setOnClickListener
                 tvLog.append("=== RX test (3s)... ===\n")
-                Thread { CallAudioSelfTest.runRxSelfTest { l -> appendLogSafe(l) } }.start()
+                Thread {
+                    try {
+                        CallAudioSelfTest.runRxSelfTest { l -> appendLogSafe(l) }
+                    } finally {
+                        audioSelfTestRunning.set(false)
+                    }
+                }.start()
             }
         }
         findViewById<Button>(R.id.btnTestTx).apply {
             MotionTokens.attachPressSquash(this, 0.96f)
             setOnClickListener {
+                if (!audioSelfTestRunning.compareAndSet(false, true)) return@setOnClickListener
                 tvLog.append("=== TX test (48k stereo -> TELEPHONY_TX)... ===\n")
-                Thread { CallAudioSelfTest.runTxSelfTest(this@MainActivity) { l -> appendLogSafe(l) } }.start()
+                val appCtx = applicationContext
+                Thread {
+                    try {
+                        CallAudioSelfTest.runTxSelfTest(appCtx) { l -> appendLogSafe(l) }
+                    } finally {
+                        audioSelfTestRunning.set(false)
+                    }
+                }.start()
             }
         }
         findViewById<MaterialSwitch>(R.id.swHwDlMute).apply {
@@ -535,8 +559,16 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnTestSilentRx).apply {
             MotionTokens.attachPressSquash(this, 0.96f)
             setOnClickListener {
+                if (!audioSelfTestRunning.compareAndSet(false, true)) return@setOnClickListener
                 tvLog.append("=== Silence test (DL_Mute=0 vs DL_Mute=1)... ===\n")
-                Thread { CallAudioSelfTest.runSilentRxCheck(this@MainActivity) { l -> appendLogSafe(l) } }.start()
+                val appCtx = applicationContext
+                Thread {
+                    try {
+                        CallAudioSelfTest.runSilentRxCheck(appCtx) { l -> appendLogSafe(l) }
+                    } finally {
+                        audioSelfTestRunning.set(false)
+                    }
+                }.start()
             }
         }
         findViewById<Button>(R.id.btnCopyLog).setOnClickListener {
@@ -827,7 +859,7 @@ class MainActivity : AppCompatActivity() {
         dlgRef = dlg
         if (!refreshQr()) return
         activePairDialog = dlg
-        BridgeService.onPairRedeemed = {
+        val redeemedCb: () -> Unit = {
             runOnUiThread {
                 activePairTimer?.cancel()
                 if (!isFinishing && !isDestroyed && dlg.isShowing) {
@@ -836,24 +868,29 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+        pairRedeemedListener = redeemedCb
+        BridgeService.onPairRedeemed = redeemedCb
         dlg.setOnShowListener {
             dlg.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener { refreshQr() }
             dlg.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener {
-                val newToken = BridgeConfig.generateToken()
-                config.rotateBearerToken(newToken)
-                etToken.setText(newToken)
-                lastSyncedToken = newToken
-                refreshPairInfo()
-                if (BridgeService.isRunning) startOrRestartService()
-                Toast.makeText(this, getString(R.string.toast_key_rotated), Toast.LENGTH_SHORT).show()
-                dlg.dismiss()
+                confirmIfActiveCall(getString(R.string.active_call_msg), getString(R.string.btn_rotate_key)) {
+                    val newToken = BridgeConfig.generateToken()
+                    config.rotateBearerToken(newToken)
+                    etToken.setText(newToken)
+                    lastSyncedToken = newToken
+                    refreshPairInfo()
+                    if (BridgeService.isRunning) startOrRestartService()
+                    Toast.makeText(this, getString(R.string.toast_key_rotated), Toast.LENGTH_SHORT).show()
+                    dlg.dismiss()
+                }
             }
         }
         dlg.setOnDismissListener {
             activePairTimer?.cancel()
             activePairTimer = null
             if (activePairDialog === dlg) activePairDialog = null
-            BridgeService.onPairRedeemed = null
+            if (BridgeService.onPairRedeemed === redeemedCb) BridgeService.onPairRedeemed = null
+            if (pairRedeemedListener === redeemedCb) pairRedeemedListener = null
         }
         dlg.show()
     }
@@ -936,6 +973,17 @@ class MainActivity : AppCompatActivity() {
         }
 
         val swCharge = findViewById<MaterialSwitch>(R.id.swChargeLimit)
+        if (swCharge.isChecked != config.chargeLimitEnabled) {
+            updatingChargeLimitUi = true
+            swCharge.isChecked = config.chargeLimitEnabled
+            updatingChargeLimitUi = false
+        }
+        val swOem = findViewById<MaterialSwitch>(R.id.swOemKiller)
+        if (swOem.visibility == View.VISIBLE && swOem.isChecked != config.oemKillerDisabled) {
+            updatingOemKillerUi = true
+            swOem.isChecked = config.oemKillerDisabled
+            updatingOemKillerUi = false
+        }
         val baseCharge = getString(R.string.sw_charge_limit)
         val paused = BridgeService.lastChargeLimitPaused ?: config.chargeLimitPausedState
         val modeStr = BridgeService.lastChargeLimitMode.ifBlank { config.chargeLimitModeState }
@@ -1007,8 +1055,13 @@ class MainActivity : AppCompatActivity() {
         activePairDialog = null
         activeDialog?.dismiss()
         activeDialog = null
-        BridgeService.onPairRedeemed = null
-        BridgeService.onLog = null
+        if (pairRedeemedListener != null && BridgeService.onPairRedeemed === pairRedeemedListener) {
+            BridgeService.onPairRedeemed = null
+        }
+        pairRedeemedListener = null
+        if (BridgeService.onLog === logListener) {
+            BridgeService.onLog = null
+        }
         super.onDestroy()
     }
 

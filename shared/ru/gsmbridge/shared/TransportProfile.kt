@@ -21,7 +21,9 @@ data class TransportProfile(
     val mqttBrokerUrl: String = "",
     val turnUrl: String = "",
     val turnUser: String = "",
-    val turnPass: String = ""
+    val turnPass: String = "",
+    val turnOrder: List<String> = emptyList(),
+    val disabledTurnIds: Set<String> = emptySet()
 ) {
     fun isValidForServer(): Boolean = when (type) {
         "p2p", "mqtt" -> e2eKey.isNotBlank()
@@ -53,10 +55,13 @@ data class TransportProfile(
         if (turnUrl.isNotBlank()) put("turn_url", turnUrl)
         if (turnUser.isNotBlank()) put("turn_user", turnUser)
         if (turnPass.isNotBlank()) put("turn_pass", turnPass)
+        if (turnOrder.isNotEmpty()) put("turn_order", JSONArray().apply { turnOrder.forEach { put(it) } })
+        if (disabledTurnIds.isNotEmpty()) put("disabled_turn_ids", JSONArray().apply { disabledTurnIds.forEach { put(it) } })
     }
 
     companion object {
-        const val CF_DEPLOY_URL = "https://deploy.workers.cloudflare.com/?url=https://github.com/mklkn/tone"
+        const val CF_DEPLOY_URL =
+            "https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=%5B%7B%22key%22%3A%22workers_scripts%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22account_settings%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%22realtime_admin%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22realtime%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22calls%22%2C%22type%22%3A%22edit%22%7D%5D&accountId=*&name=Tone"
         val VALID_TYPES = setOf("p2p", "cf", "vps", "mqtt")
 
         fun shortTitle(type: String): String = when (type.lowercase()) {
@@ -85,8 +90,21 @@ data class TransportProfile(
                 mqttBrokerUrl = o.optString("mqtt_broker").trim(),
                 turnUrl = o.optString("turn_url").trim(),
                 turnUser = o.optString("turn_user").trim(),
-                turnPass = o.optString("turn_pass").trim()
+                turnPass = o.optString("turn_pass").trim(),
+                turnOrder = decodeStringList(o.optJSONArray("turn_order")),
+                disabledTurnIds = decodeStringList(o.optJSONArray("disabled_turn_ids")).toSet()
             )
+        }
+
+        private fun decodeStringList(arr: JSONArray?): List<String> {
+            if (arr == null) return emptyList()
+            val out = mutableListOf<String>()
+            val seen = LinkedHashSet<String>()
+            for (i in 0 until arr.length()) {
+                val s = arr.optString(i).trim()
+                if (s.isNotEmpty() && seen.add(s)) out.add(s)
+            }
+            return out
         }
 
         fun encodeList(profiles: List<TransportProfile>, includeServerSecrets: Boolean = true): String {
@@ -115,31 +133,10 @@ data class TransportProfile(
 
         /** Moves [target] to priority 0 (primary, enabled) and keeps remaining profiles in order. */
         fun promotePrimary(profiles: List<TransportProfile>, target: TransportProfile): List<TransportProfile> {
-            val rest = profiles.filter { it.id != target.id && it.type != target.type }
+            val rest = normalizeOrder(profiles).filter { it.id != target.id && it.type != target.type }
             val ordered = listOf(target.copy(priority = 0, enabled = true)) +
                 rest.mapIndexed { i, p -> p.copy(priority = i + 1) }
             return normalizeOrder(ordered)
-        }
-
-        /** Moves profile at [index] by [delta] (-1 up, +1 down), keeping position 0 always enabled. */
-        fun movePriority(profiles: List<TransportProfile>, index: Int, delta: Int): List<TransportProfile> {
-            val list = normalizeOrder(profiles).toMutableList()
-            val targetIdx = index + delta
-            if (index !in list.indices || targetIdx !in list.indices) return list
-            val item = list.removeAt(index)
-            list.add(targetIdx, item)
-            if (list.isNotEmpty() && !list[0].enabled) {
-                list[0] = list[0].copy(enabled = true)
-            }
-            return list.mapIndexed { i, p -> p.copy(priority = i) }
-        }
-
-        /** Toggles backup participation for [index]; primary (index 0) always stays enabled. */
-        fun setBackupEnabled(profiles: List<TransportProfile>, index: Int, enabled: Boolean): List<TransportProfile> {
-            val list = normalizeOrder(profiles).toMutableList()
-            if (index !in list.indices || index == 0) return list
-            list[index] = list[index].copy(enabled = enabled)
-            return list.mapIndexed { i, p -> p.copy(priority = i) }
         }
 
         /**
@@ -203,7 +200,40 @@ object FailoverScheduler {
     const val DEFAULT_SLOT_MS = 35_000L
     const val MANAGED_SWITCH_ROLLBACK_MS = 20_000L
     const val AUTO_FAILBACK_INTERVAL_MS = 5 * 60_000L
+    const val OFFLINE_RACE_TRIGGER_MS = 6_000L
+    const val OFFLINE_RACE_MAX_DURATION_MS = 180_000L
+    const val CLIENT_SWEEP_SLOT_MS = 7_000L
+    const val CHANNEL_COOLDOWN_MS = 150_000L
     private val CANONICAL_TYPE_ORDER = listOf("p2p", "vps", "cf", "mqtt")
+
+    /**
+     * Client-side offline priority sweep used with Server Offline Parallel Race:
+     * - Immediately skips locally unavailable channels (e.g. `p2p` when local Tailscale VPN is off).
+     * - Deprioritizes channels in failure cooldown unless all available channels are in cooldown.
+     * - Respects the user's / auto-priority's ordered list without fighting it on a global UTC modulo.
+     * - Rotates cleanly to the next candidate after [sweepSlotMs] without getting stuck on a dead channel.
+     */
+    fun selectClientOfflineSweepProfile(
+        enabledProfiles: List<TransportProfile>,
+        currentProfileId: String,
+        attemptStartedMs: Long,
+        nowMs: Long,
+        skippedTypes: Set<String> = emptySet(),
+        cooldownTypes: Set<String> = emptySet(),
+        sweepSlotMs: Long = CLIENT_SWEEP_SLOT_MS
+    ): TransportProfile? {
+        if (enabledProfiles.isEmpty()) return null
+        val available = enabledProfiles.filter { it.type !in skippedTypes }.ifEmpty { enabledProfiles }
+        val candidates = available.filter { it.type !in cooldownTypes }.ifEmpty { available }
+        if (candidates.size == 1) return candidates[0]
+        val curIdx = candidates.indexOfFirst { it.id == currentProfileId }
+        if (curIdx < 0) return candidates[0]
+        val slotMs = sweepSlotMs.coerceAtLeast(3_000L)
+        if (attemptStartedMs > 0L && (nowMs - attemptStartedMs) < slotMs) {
+            return candidates[curIdx]
+        }
+        return candidates[(curIdx + 1) % candidates.size]
+    }
 
     /** Returns the deterministic UTC-slot profile index for [enabledCount] profiles. */
     fun utcSlotIndex(nowMs: Long, enabledCount: Int, slotDurationMs: Long = DEFAULT_SLOT_MS): Int {

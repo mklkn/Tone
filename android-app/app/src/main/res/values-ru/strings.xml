@@ -16,7 +16,7 @@
     <string name="audio_missing_perms">! Нет прав Magisk — нажмите для настройки</string>
     <string name="mode_row_fmt">Режим: %1$s</string>
     <string name="btn_change">Сменить</string>
-    <string name="tailscale_hint">Tailscale не подключён. Включите его, чтобы получить приватный P2P-адрес.</string>
+    <string name="tailscale_hint">Tailscale не подключён. Включите его, чтобы получить приватный адрес Tailscale.</string>
     <string name="btn_open_tailscale">Открыть Tailscale</string>
     <string name="toast_tailscale_not_installed">Приложение Tailscale не установлено</string>
     <string name="btn_start">Запустить сервер</string>
@@ -35,19 +35,19 @@
     <string name="mode_mqtt">Tone Relay</string>
     <string name="mode_vps">VPS</string>
     <string name="mode_hint_p2p">Самый стабильный прямой канал WireGuard и локальный OTA (порт 8766).</string>
-    <string name="mode_hint_cf">Личный бесплатный E2E-релей из браузера телефона (без ПК).</string>
-    <string name="mode_hint_mqtt">SMS и управление сервером работают сразу через зашифрованный WSS. Для голосовых звонков по 4G/LTE нужен TURN-сервер (в разделе «Дополнительно»). Публичные брокеры EMQX/HiveMQ работают без SLA и видят IP/метаданные.</string>
+    <string name="mode_hint_cf">Личный бесплатный E2E-релей + TURN (4G/5G). Автонастройка в 2 шага из Tone Client (без ПК и GitHub).</string>
+    <string name="mode_hint_mqtt">Самый простой первый старт: SMS и управление сервером работают сразу по 1 QR-коду (без Tailscale и ПК). Затем добавьте Cloudflare или Tailscale из Tone Client в 1 клик. Для голосовых звонков нужен TURN-сервер (настраивается в TURN-профилях Tone Client или в «Дополнительно» ниже). Публичные брокеры EMQX/HiveMQ работают без SLA и видят IP/метаданные.</string>
     <string name="mode_hint_vps">Подключение через ваш собственный headless FastAPI WSS+E2E-релей.</string>
     <string name="hint_vps_url">VPS URL (https://example.com)</string>
     <string name="hint_vps_phone_token">Токен телефона VPS (PHONE_TOKEN)</string>
     <string name="hint_cf_worker_url">Cloudflare Worker URL (https://…)</string>
     <string name="hint_cf_phone_token">Секрет Worker (PHONE_TOKEN)</string>
-    <string name="btn_cf_gen_token">1. Сгенерировать секрет</string>
-    <string name="btn_cf_deploy">2. Открыть Deploy to Cloudflare</string>
-    <string name="cf_step3_hint">3. Вставьте URL Worker и нажмите «Сохранить и применить»</string>
+    <string name="btn_cf_gen_token">Сгенерировать секрет (PHONE_TOKEN)</string>
+    <string name="btn_cf_deploy">Cloudflare Workers</string>
+    <string name="cf_step3_hint">Ручная настройка: вставьте URL Worker и PHONE_TOKEN, затем нажмите «Сохранить и применить»</string>
     <string name="btn_cf_help">Инструкция ?</string>
     <string name="hint_mqtt_broker">Брокер WSS (пусто = EMQX + резерв HiveMQ)</string>
-    <string name="hint_turn_url">TURN (опц., для строгого 4G): turn:host:3478</string>
+    <string name="hint_turn_url">TURN (для звонков): turn:host:3478 или turns:host:5349</string>
     <string name="hint_turn_user">TURN логин</string>
     <string name="hint_turn_pass">TURN пароль</string>
     <string name="btn_advanced_token">Дополнительно: токен доступа вручную</string>
@@ -92,8 +92,8 @@
     <string name="btn_refresh_qr">Обновить QR</string>
     <string name="btn_rotate_key">Сменить ключ</string>
     <string name="cf_help_title">Настройка Cloudflare (без ПК)</string>
-    <string name="cf_help_msg">1. Нажмите «1. Сгенерировать секрет» — PHONE_TOKEN заполнится и скопируется в буфер.\n\n2. Нажмите «2. Открыть Deploy to Cloudflare» и войдите в бесплатный аккаунт Cloudflare.\n\n3. На экране «Set up your application → Clone a repository» URL уже заполнен — нажмите «Deploy».\n\n4. Подключите GitHub (если ещё не привязан), выберите имя репозитория (можно поставить Private) и нажмите «Create and Deploy» (~30–60 сек).\n\n5. В Worker → Settings → Variables and Secrets → Add добавьте Secret:\n• PHONE_TOKEN = вставьте скопированный секрет → Deploy / Save.\n• (Опц., для 4G) Realtime → TURN Server → Create TURN key → добавьте Secret-переменные TURN_KEY_ID и TURN_KEY_API_TOKEN.\n• CLIENT_TOKEN не нужен — Worker создаст его сам.\n\n6. Вставьте URL Worker (https://tone-cf-relay.….workers.dev) в шаг 3 → «Сохранить и применить» → «Запустить сервер» → «Показать QR-код» → отсканируйте в Tone Client.</string>
-    <string name="toast_cf_token_copied">PHONE_TOKEN создан и скопирован — вставьте его в Cloudflare</string>
+    <string name="cf_help_msg">Проще всего развернуть Cloudflare Worker и TURN автоматически из Tone Client (Настройки → Подключение → Cloudflare) — GitHub и ПК не нужны:\n\n1. Сначала подключитесь через Tone Relay или Tailscale, затем в Tone Client нажмите «1. Получить API-токен Cloudflare» — права уже выбраны: Account → Workers Scripts: Edit, Account Settings: Read и Realtime Admin (или Realtime): Edit (проверьте, что Realtime указан для 4G/5G TURN) и «All accounts». Прокрутите вниз → «Continue to summary» → «Create Token» → «Copy».\n\n2. Вставьте токен в Tone Client и нажмите «2. Развернуть и добавить в резерв» — клиент сам создаст tone-cf-relay, настроит PHONE_TOKEN + TURN и передаст настройки сюда на сервер. API-токен хранится зашифрованным на телефоне клиента (его можно удалить кнопкой «Очистить токен» или отозвать в Cloudflare).\n\nДля ручной настройки на сервере: вставьте URL Worker и PHONE_TOKEN ниже → «Сохранить и применить» → «Запустить сервер» → «Показать QR-код (5 мин)».</string>
+    <string name="toast_cf_token_copied">PHONE_TOKEN создан и скопирован — добавьте его в секреты Worker в Cloudflare</string>
     <string name="toast_browser_unavailable">Не удалось открыть браузер</string>
     <string name="toast_tailscale_missing">Tailscale IP не найден — включите Tailscale</string>
     <string name="toast_copied">Скопировано!</string>
@@ -113,7 +113,7 @@
     <string name="pair_note_mqtt">Одноразовый QR (Tone Relay E2E).\nПостоянного ключа в QR нет — после 1-го скана код сгорает.</string>
     <string name="pair_note_cf">Одноразовый QR (Cloudflare E2E + TURN).\nПостоянного ключа в QR нет — после 1-го скана код сгорает.</string>
     <string name="pair_note_vps">Одноразовый QR (VPS E2E).\nПостоянного ключа в QR нет — после 1-го скана код сгорает.</string>
-    <string name="pair_note_p2p">Одноразовый QR (P2P Tailscale, %1$s).\nПостоянного ключа в QR нет — после 1-го скана код сгорает.</string>
+    <string name="pair_note_p2p">Одноразовый QR (Tailscale, %1$s).\nПостоянного ключа в QR нет — после 1-го скана код сгорает.</string>
     <string name="pair_timer_left">Одноразовый QR действителен %1$d:%2$02d</string>
     <string name="pair_timer_expired">Срок действия QR истёк — нажмите «Обновить QR»</string>
     <string name="pair_redeemed">✓ Клиент привязан — временный QR сгорел!</string>
@@ -128,8 +128,8 @@
     <!-- Setup wizard -->
     <string name="setup_title">Первая настройка Tone Server</string>
     <string name="setup_desc">Включите все пункты ниже, чтобы система не выгружала сервер и звонки работали круглосуточно. Выполненные кнопки становятся зелёными.</string>
-    <string name="setup_perms_todo">Выдать разрешения (телефон, SMS, микрофон, уведомления)</string>
-    <string name="setup_perms_done">Разрешения (телефон, SMS, микрофон, уведомления) — выданы</string>
+    <string name="setup_perms_todo">Выдать разрешения (телефон, контакты, SMS, микрофон, уведомления)</string>
+    <string name="setup_perms_done">Разрешения (телефон, контакты, SMS, микрофон, уведомления) — выданы</string>
     <string name="setup_autostart_aosp_done">Фоновый режим AOSP — автозапуск OEM не требуется</string>
     <string name="setup_autostart_aosp_todo">Фоновый режим AOSP</string>
     <string name="setup_autostart_oem_done">Автозапуск (%1$s) — открыто</string>
@@ -140,20 +140,13 @@
     <string name="setup_dialer_done">Звонилка по умолчанию — назначена</string>
     <string name="setup_privapp_todo">Magisk priv-app — нет прав (прошейте zip)</string>
     <string name="setup_privapp_done">Magisk priv-app (RX/TX аудио) — активно</string>
-    <string name="setup_tip">Подсказка: в списке недавних приложений потяните карточку Tone Server вниз и нажмите замок, чтобы система не закрыла его при очистке памяти.</string>
+    <string name="setup_tip">Подсказка: закрепите Tone Server замочком в списке недавних приложений, если прошивка агрессивно выгружает фоновые сервисы.</string>
     <string name="setup_done">Готово — перейти к серверу</string>
 
     <!-- About & Licenses -->
     <string name="author_credit">Разработчик: mklkn</string>
     <string name="btn_licenses">Лицензии и правила</string>
-    <string name="btn_manage_profiles">Профили подключения и резерв</string>
     <string name="sw_oem_killer_named">Отключить %1$s</string>
-    <string name="profiles_title">Профили подключения</string>
-    <string name="profiles_primary_badge">Основной</string>
-    <string name="profiles_set_primary">Сделать основным</string>
-    <string name="profiles_enable">Включить в резерв</string>
-    <string name="profiles_disable">Убрать из резерва</string>
-    <string name="profiles_delete">Удалить профиль</string>
     <string name="mqtt_advanced_collapsed">Дополнительно (свой брокер / TURN) ▾</string>
     <string name="mqtt_advanced_expanded">Дополнительно (свой брокер / TURN) ▴</string>
     <string name="server_backup_fmt">Резерв: %1$s ✓</string>
@@ -162,4 +155,11 @@
     <string name="charge_status_discharge" formatted="false">режим: разряд до 60%</string>
     <string name="charge_status_charging" formatted="false">режим: заряд до 80%</string>
     <string name="charge_status_idle">режим: обход USB</string>
+
+    <!-- Foreground service notifications -->
+    <string name="notif_p2p_listening">Tailscale слушает %1$s:%2$d</string>
+    <string name="notif_p2p_clients">Tailscale :%1$d · клиентов: %2$d</string>
+    <string name="notif_relay_online">%1$s (E2E) онлайн</string>
+    <string name="notif_relay_reconnecting">%1$s: переподключение…</string>
+    <string name="notif_relay_connecting">%1$s (E2E) подключение…</string>
 </resources>

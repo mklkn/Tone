@@ -127,30 +127,51 @@ object MqttE2eCodec {
 class ReplayGuard(private val maxSize: Int = 4096) {
     private val seen = LinkedHashMap<String, Long>()
     @Volatile private var minAcceptedTsMs = 0L
+    private var oldestSeenTsMs = Long.MAX_VALUE
+    private var lastPruneNowMs = Long.MIN_VALUE
 
     @Synchronized
     fun accept(id: String, tsMs: Long, nowMs: Long = System.currentTimeMillis()): Boolean {
         if (id.isBlank()) return false
-        if (tsMs < nowMs - MqttE2eCodec.MAX_TS_SKEW_MS || tsMs > nowMs + MqttE2eCodec.MAX_TS_SKEW_MS) return false
+        val cutoffMs = nowMs - MqttE2eCodec.MAX_TS_SKEW_MS
+        if (tsMs < cutoffMs || tsMs > nowMs + MqttE2eCodec.MAX_TS_SKEW_MS) return false
         if (tsMs < minAcceptedTsMs) return false
 
-        val expIter = seen.entries.iterator()
-        while (expIter.hasNext()) {
-            if (nowMs - expIter.next().value > MqttE2eCodec.MAX_TS_SKEW_MS) {
-                expIter.remove()
-            }
+        val existingTs = seen[id]
+        if (existingTs != null) {
+            if (existingTs >= cutoffMs) return false
+            seen.remove(id)
         }
 
-        if (seen.containsKey(id)) return false
-        seen[id] = tsMs
+        val needPrune = seen.isNotEmpty() && oldestSeenTsMs < cutoffMs &&
+            (seen.size >= maxSize || lastPruneNowMs == Long.MIN_VALUE || nowMs - lastPruneNowMs >= 60_000L)
+        if (needPrune) {
+            var nextOldest = Long.MAX_VALUE
+            val expIter = seen.entries.iterator()
+            while (expIter.hasNext()) {
+                val entryTs = expIter.next().value
+                if (entryTs < cutoffMs) {
+                    expIter.remove()
+                } else if (entryTs < nextOldest) {
+                    nextOldest = entryTs
+                }
+            }
+            oldestSeenTsMs = nextOldest
+            lastPruneNowMs = nowMs
+        }
 
-        val evictIter = seen.entries.iterator()
-        while (seen.size > maxSize && evictIter.hasNext()) {
-            val evictedTs = evictIter.next().value
-            evictIter.remove()
-            val nextFloor = if (evictedTs < Long.MAX_VALUE) evictedTs + 1L else Long.MAX_VALUE
-            if (nextFloor > minAcceptedTsMs) {
-                minAcceptedTsMs = nextFloor
+        seen[id] = tsMs
+        if (tsMs < oldestSeenTsMs) oldestSeenTsMs = tsMs
+
+        if (seen.size > maxSize) {
+            val evictIter = seen.entries.iterator()
+            while (seen.size > maxSize && evictIter.hasNext()) {
+                val evictedTs = evictIter.next().value
+                evictIter.remove()
+                val nextFloor = if (evictedTs < Long.MAX_VALUE) evictedTs + 1L else Long.MAX_VALUE
+                if (nextFloor > minAcceptedTsMs) {
+                    minAcceptedTsMs = nextFloor
+                }
             }
         }
         return true
@@ -250,9 +271,6 @@ object MqttCodec {
         return DecodeResult.Ok(Packet(buffer[0].toInt() and 0xFF, buffer.copyOfRange(idx, total), total))
     }
 
-    fun decodeNext(buffer: ByteArray): Packet? =
-        (decodeNextChecked(buffer, Int.MAX_VALUE) as? DecodeResult.Ok)?.packet
-
     fun decodePublish(header: Int, body: ByteArray): Pair<String, ByteArray>? {
         if (body.size < 2) return null
         val topicLen = ((body[0].toInt() and 0xFF) shl 8) or (body[1].toInt() and 0xFF)
@@ -275,16 +293,42 @@ class MqttE2eClient(
     private val onMessage: (type: String, payload: JSONObject) -> Unit,
     private val onStateChange: (connected: Boolean, detail: String) -> Unit,
     private val onLog: (String) -> Unit,
-    private val rotateOnFirstOpenFailure: Boolean = false
+    private val rotateOnFirstOpenFailure: Boolean = false,
+    initialBrokerIdx: Int = 0,
+    private val onBrokerConfirmed: ((Int) -> Unit)? = null
 ) {
     companion object {
         const val MAX_RX_BUF_BYTES = 262_144
+        const val MQTT_ROTATE_THRESHOLD_BYTES = 4_000L
+        const val MAX_SOCKET_AGE_MS = 45_000L
+        private const val FRAME_OVERHEAD_BYTES = 128L
+        private const val MIN_ROTATE_INTERVAL_MS = 600L
+        private const val ROTATE_FAIL_BACKOFF_MS = 5_000L
         private const val HANDSHAKE_TIMEOUT_MS = 15_000L
-        private const val PING_INTERVAL_SEC = 15L
-        private const val PING_TIMEOUT_MS = 35_000L
+        private const val PING_INTERVAL_SEC = 10L
+        private const val PING_TIMEOUT_MS = 28_000L
         val DEFAULT_BROKERS = listOf(
             "wss://broker.emqx.io:8084/mqtt",
             "wss://broker.hivemq.com:8884/mqtt"
+        )
+
+        internal fun shouldRotateSocket(
+            currentBytes: Long,
+            thresholdBytes: Long,
+            lastAttemptMonoMs: Long,
+            lastFailMonoMs: Long,
+            nowMonoMs: Long,
+            socketOpenedMonoMs: Long = 0L,
+            maxAgeMs: Long = MAX_SOCKET_AGE_MS
+        ): Boolean = SharedHelpers.shouldRotateRelaySocket(
+            bytesOnSocket = currentBytes,
+            socketAgeMs = if (socketOpenedMonoMs > 0L) nowMonoMs - socketOpenedMonoMs else 0L,
+            sinceLastRotateMs = if (lastAttemptMonoMs > 0L) nowMonoMs - lastAttemptMonoMs else Long.MAX_VALUE,
+            sinceLastFailMs = if (lastFailMonoMs > 0L) nowMonoMs - lastFailMonoMs else Long.MAX_VALUE,
+            byteThreshold = thresholdBytes,
+            ageThresholdMs = maxAgeMs,
+            minIntervalMs = MIN_ROTATE_INTERVAL_MS,
+            failBackoffMs = ROTATE_FAIL_BACKOFF_MS
         )
 
         /**
@@ -346,17 +390,20 @@ class MqttE2eClient(
     private val http = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
-        .pingInterval(20, TimeUnit.SECONDS)
+        .pingInterval(10, TimeUnit.SECONDS)
         .followRedirects(false)
         .followSslRedirects(false)
         .build()
 
     private val scheduler = Executors.newSingleThreadScheduledExecutor()
     private val wsLock = Any()
-    private val rxLock = Any()
-    private var rxBuf = ByteArray(0)
     @Volatile private var ws: WebSocket? = null
-    @Volatile private var brokerIdx = 0
+    @Volatile private var rotatingWs: WebSocket? = null
+    @Volatile private var socketBytes: Long = 0L
+    @Volatile private var socketOpenedMonoMs: Long = 0L
+    @Volatile private var lastRotateAttemptMonoMs: Long = 0L
+    @Volatile private var lastRotateFailMonoMs: Long = 0L
+    @Volatile private var brokerIdx = if (brokers.isNotEmpty()) ((initialBrokerIdx % brokers.size) + brokers.size) % brokers.size else 0
     @Volatile private var hadSessionOpen = false
     @Volatile private var consecutiveOpenFailures = 0
     @Volatile private var closedByUser = false
@@ -366,15 +413,146 @@ class MqttE2eClient(
     @Volatile private var lastPingRespMs = 0L
     private var pingFuture: ScheduledFuture<*>? = null
     private var handshakeFuture: ScheduledFuture<*>? = null
+    private var rotateHandshakeFuture: ScheduledFuture<*>? = null
 
     private fun monoMs(): Long = System.nanoTime() / 1_000_000L
 
     fun hasActiveSocket(): Boolean = synchronized(wsLock) { ws != null }
 
+    private fun createMqttListener(url: String, isRotation: Boolean): WebSocketListener = object : WebSocketListener() {
+        private val localRxLock = Any()
+        private var localRxBuf = ByteArray(0)
+
+        private fun isActiveOrRotating(socket: WebSocket): Boolean =
+            synchronized(wsLock) { ws === socket || (isRotation && rotatingWs === socket) }
+
+        override fun onOpen(webSocket: WebSocket, response: Response) {
+            val proceed = synchronized(wsLock) {
+                if (isRotation) {
+                    if (rotatingWs !== webSocket || disposed || closedByUser) false
+                    else {
+                        scheduleRotateHandshakeTimeout(webSocket)
+                        true
+                    }
+                } else {
+                    if (ws !== webSocket || disposed) false
+                    else {
+                        scheduleHandshakeTimeout(webSocket)
+                        true
+                    }
+                }
+            }
+            if (!proceed) {
+                runCatching { webSocket.cancel() }
+                return
+            }
+            val cid = "tone-$role-${UUID.randomUUID().toString().take(8)}"
+            webSocket.send(MqttCodec.encodeConnect(cid).toByteString())
+            if (!isRotation) onLog("MQTT WS opened ($url), authenticating...")
+        }
+
+        override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+            if (!isActiveOrRotating(webSocket)) return
+            val raw = bytes.toByteArray()
+            if (synchronized(wsLock) { ws === webSocket }) {
+                accountBytes(raw.size.toLong() + FRAME_OVERHEAD_BYTES)
+            }
+            handleRawBytes(webSocket, raw, isRotation, localRxLock, { localRxBuf }, { localRxBuf = it })
+        }
+
+        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+            runCatching { webSocket.close(code, reason) }
+            if (handleRotationDisconnect(webSocket, "MQTT rotate closing ($code): $reason")) return
+            handleDisconnect(webSocket, "MQTT closing ($code): $reason")
+        }
+
+        override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+            if (handleRotationDisconnect(webSocket, "MQTT rotate closed ($code): $reason")) return
+            handleDisconnect(webSocket, "MQTT closed ($code): $reason")
+        }
+
+        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+            if (handleRotationDisconnect(webSocket, "MQTT rotate error ($url): ${t.message}")) return
+            handleDisconnect(webSocket, "MQTT error ($url): ${t.message}")
+        }
+    }
+
+    private fun handleRotationDisconnect(socket: WebSocket, detail: String): Boolean {
+        val wasRotating = synchronized(wsLock) {
+            if (rotatingWs !== socket) false
+            else {
+                rotatingWs = null
+                cancelRotateHandshakeTimeout()
+                lastRotateFailMonoMs = monoMs()
+                true
+            }
+        }
+        if (wasRotating) onLog(detail)
+        return wasRotating
+    }
+
+    private fun accountBytes(delta: Long) {
+        if (delta <= 0L) return
+        val total = synchronized(wsLock) {
+            socketBytes += delta
+            socketBytes
+        }
+        if (total >= MQTT_ROTATE_THRESHOLD_BYTES) {
+            maybeStartRotation()
+        }
+    }
+
+    /** Steps to the next fallback broker (if multiple brokers exist) to recover from EMQX/HiveMQ split-brain. */
+    fun stepFallbackBroker(): Boolean {
+        if (brokers.size <= 1) return false
+        val nextUrl = synchronized(wsLock) {
+            if (disposed || closedByUser) return false
+            brokerIdx = (brokerIdx + 1) % brokers.size
+            consecutiveOpenFailures = 0
+            brokers[brokerIdx % brokers.size]
+        }
+        onLog("MQTT stepping to fallback broker ($nextUrl)...")
+        connect()
+        return true
+    }
+
+    private fun maybeStartRotation() {
+        val now = monoMs()
+        val url = synchronized(wsLock) {
+            if (disposed || closedByUser || !isConnected || ws == null || rotatingWs != null) return
+            if (!shouldRotateSocket(socketBytes, MQTT_ROTATE_THRESHOLD_BYTES, lastRotateAttemptMonoMs, lastRotateFailMonoMs, now, socketOpenedMonoMs)) {
+                return
+            }
+            lastRotateAttemptMonoMs = now
+            brokers[brokerIdx % brokers.size]
+        }
+        val req = runCatching {
+            Request.Builder()
+                .url(url)
+                .header("Sec-WebSocket-Protocol", "mqtt")
+                .build()
+        }.getOrNull() ?: return
+        var openError: Throwable? = null
+        synchronized(wsLock) {
+            if (disposed || closedByUser || !isConnected || ws == null || rotatingWs != null) return
+            runCatching {
+                val next = http.newWebSocket(req, createMqttListener(url, isRotation = true))
+                rotatingWs = next
+                scheduleRotateHandshakeTimeout(next)
+            }.onFailure { err ->
+                lastRotateFailMonoMs = monoMs()
+                openError = err
+            }
+        }
+        openError?.let { onLog("MQTT rotate start err: ${it.message}") }
+    }
+
     fun connect() {
-        if (disposed) return
-        closedByUser = false
-        val url = brokers[brokerIdx % brokers.size]
+        val url = synchronized(wsLock) {
+            if (disposed) return
+            closedByUser = false
+            brokers[brokerIdx % brokers.size]
+        }
         val req = runCatching {
             Request.Builder()
                 .url(url)
@@ -386,42 +564,21 @@ class MqttE2eClient(
             return
         }
         var prev: WebSocket? = null
+        var prevRot: WebSocket? = null
         var openError: Throwable? = null
         synchronized(wsLock) {
             if (disposed) return
             prev = ws
+            prevRot = rotatingWs
+            rotatingWs = null
+            socketBytes = 0L
             isConnected = false
             hadSessionOpen = false
             stopPingLoop()
             cancelHandshakeTimeout()
-            synchronized(rxLock) { rxBuf = ByteArray(0) }
+            cancelRotateHandshakeTimeout()
             ws = runCatching {
-                http.newWebSocket(req, object : WebSocketListener() {
-                    private fun isCurrent(socket: WebSocket): Boolean = synchronized(wsLock) { ws === socket }
-
-                    override fun onOpen(webSocket: WebSocket, response: Response) {
-                        synchronized(wsLock) {
-                            if (ws !== webSocket) return
-                            scheduleHandshakeTimeout(webSocket)
-                        }
-                        val cid = "tone-$role-${UUID.randomUUID().toString().take(8)}"
-                        webSocket.send(MqttCodec.encodeConnect(cid).toByteString())
-                        onLog("MQTT WS opened ($url), authenticating...")
-                    }
-
-                    override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-                        if (!isCurrent(webSocket)) return
-                        handleRawBytes(webSocket, bytes.toByteArray())
-                    }
-
-                    override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                        handleDisconnect(webSocket, "MQTT closed ($code): $reason")
-                    }
-
-                    override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                        handleDisconnect(webSocket, "MQTT error ($url): ${t.message}")
-                    }
-                })
+                http.newWebSocket(req, createMqttListener(url, isRotation = false))
             }.getOrElse { e ->
                 openError = e
                 null
@@ -429,6 +586,7 @@ class MqttE2eClient(
             ws?.let { scheduleHandshakeTimeout(it) }
         }
         prev?.cancel()
+        prevRot?.cancel()
         openError?.let { e ->
             onLog("MQTT failed to open WebSocket ($url): ${e.message}")
             onStateChange(false, "invalid broker URL")
@@ -436,34 +594,45 @@ class MqttE2eClient(
     }
 
     private fun handleDisconnect(socket: WebSocket, detail: String) {
-        val wasSessionOpen: Boolean
+        val orphanRot: WebSocket?
         synchronized(wsLock) {
             if (ws !== socket) return
             ws = null
+            orphanRot = rotatingWs
+            rotatingWs = null
             cancelHandshakeTimeout()
+            cancelRotateHandshakeTimeout()
             stopPingLoop()
             isConnected = false
-            wasSessionOpen = hadSessionOpen
+            val wasSessionOpen = hadSessionOpen
             hadSessionOpen = false
+            if (!closedByUser && brokers.size > 1) {
+                val (nextIdx, nextFails) = nextBrokerAfterDisconnect(
+                    currentIdx = brokerIdx,
+                    brokerCount = brokers.size,
+                    hadSessionOpen = wasSessionOpen,
+                    consecutiveOpenFailures = consecutiveOpenFailures,
+                    failureThreshold = if (rotateOnFirstOpenFailure) 1 else 2
+                )
+                brokerIdx = nextIdx
+                consecutiveOpenFailures = nextFails
+            }
         }
-        if (!closedByUser && brokers.size > 1) {
-            val (nextIdx, nextFails) = nextBrokerAfterDisconnect(
-                currentIdx = brokerIdx,
-                brokerCount = brokers.size,
-                hadSessionOpen = wasSessionOpen,
-                consecutiveOpenFailures = consecutiveOpenFailures,
-                failureThreshold = if (rotateOnFirstOpenFailure) 1 else 2
-            )
-            brokerIdx = nextIdx
-            consecutiveOpenFailures = nextFails
-        }
+        runCatching { orphanRot?.cancel() }
         onStateChange(false, detail)
     }
 
-    private fun handleRawBytes(socket: WebSocket, chunk: ByteArray) {
-        val decoded = synchronized(rxLock) {
-            appendRxChunk(rxBuf, chunk)?.also { rxBuf = it.second }
-                ?: run { rxBuf = ByteArray(0); null }
+    private fun handleRawBytes(
+        socket: WebSocket,
+        chunk: ByteArray,
+        isRotation: Boolean,
+        localRxLock: Any,
+        getBuf: () -> ByteArray,
+        setBuf: (ByteArray) -> Unit
+    ) {
+        val decoded = synchronized(localRxLock) {
+            appendRxChunk(getBuf(), chunk)?.also { setBuf(it.second) }
+                ?: run { setBuf(ByteArray(0)); null }
         }
         if (decoded == null) {
             onLog("MQTT: rx buffer overflow or malformed packet (> $MAX_RX_BUF_BYTES B), reconnecting")
@@ -484,26 +653,59 @@ class MqttE2eClient(
                 0x90 -> { // SUBACK
                     if (pkt.body.size >= 3 && (pkt.body[2].toInt() and 0xFF) != 0x80) {
                         var becameConnected = false
+                        var activeIdx = 0
+                        var rotatedOld: WebSocket? = null
+                        var rotatedOk = false
+                        var staleRotation = false
                         synchronized(wsLock) {
-                            if (ws === socket && !disposed) {
+                            if (isRotation && rotatingWs === socket && !disposed && !closedByUser && ws != null && isConnected) {
+                                rotatedOld = ws
+                                ws = socket
+                                rotatingWs = null
+                                cancelRotateHandshakeTimeout()
+                                socketBytes = 0L
+                                socketOpenedMonoMs = monoMs()
+                                isConnected = true
+                                hadSessionOpen = true
+                                lastPingRespMs = monoMs()
+                                rotatedOk = true
+                            } else if (isRotation && rotatingWs === socket) {
+                                rotatingWs = null
+                                cancelRotateHandshakeTimeout()
+                                staleRotation = true
+                            } else if (!isRotation && ws === socket && !disposed) {
                                 cancelHandshakeTimeout()
+                                socketBytes = 0L
+                                socketOpenedMonoMs = monoMs()
                                 isConnected = true
                                 hadSessionOpen = true
                                 consecutiveOpenFailures = 0
                                 lastPingRespMs = monoMs()
+                                activeIdx = brokerIdx % brokers.size
                                 startPingLoop()
                                 becameConnected = true
                             }
                         }
-                        if (becameConnected) {
-                            onStateChange(true, "MQTT+E2E online (${brokers[brokerIdx % brokers.size]})")
+                        if (rotatedOk) {
+                            onLog("MQTT WSS rotated seamlessly")
+                            runCatching {
+                                rotatedOld?.send(MqttCodec.encodeDisconnect().toByteString())
+                                rotatedOld?.close(1000, "rotated")
+                            }
+                        } else if (staleRotation) {
+                            runCatching { socket.cancel() }
+                        } else if (becameConnected) {
+                            onBrokerConfirmed?.invoke(activeIdx)
+                            onStateChange(true, "MQTT+E2E online (${brokers[activeIdx]})")
                         }
                     } else {
                         onLog("MQTT SUBACK rejected")
                         socket.close(1002, "suback error")
                     }
                 }
-                0xD0 -> lastPingRespMs = monoMs()
+                0xD0 -> {
+                    if (synchronized(wsLock) { ws === socket }) lastPingRespMs = monoMs()
+                }
                 0x30 -> { // PUBLISH
                     val (_, payload) = MqttCodec.decodePublish(pkt.header, pkt.body) ?: continue
                     val (type, body) = MqttE2eCodec.openEnvelope(key, subDir, replay, payload) ?: continue
@@ -514,14 +716,54 @@ class MqttE2eClient(
     }
 
     fun send(type: String, payload: JSONObject): Boolean {
-        val socket = synchronized(wsLock) { ws } ?: return false
         if (!isConnected || disposed) return false
         val encrypted = MqttE2eCodec.sealEnvelope(key, pubDir, type, payload)
         if (encrypted.size > MqttE2eCodec.MAX_ENCRYPTED_BYTES) {
             onLog("MQTT: skipped $type (${encrypted.size} B > limit ${MqttE2eCodec.MAX_ENCRYPTED_BYTES} B)")
             return false
         }
-        return socket.send(MqttCodec.encodePublish(pubTopic, encrypted).toByteString())
+        val frame = MqttCodec.encodePublish(pubTopic, encrypted)
+        val wire = frame.toByteString()
+        val socket = synchronized(wsLock) { if (isConnected && !disposed) ws else null } ?: return false
+        var ok = socket.send(wire)
+        if (!ok) {
+            val rotated = synchronized(wsLock) {
+                if (isConnected && !disposed && ws != null && ws !== socket) ws else null
+            }
+            if (rotated != null) {
+                ok = rotated.send(wire)
+            }
+        }
+        if (ok) accountBytes(frame.size.toLong() + FRAME_OVERHEAD_BYTES)
+        return ok
+    }
+
+    private fun scheduleRotateHandshakeTimeout(socket: WebSocket) {
+        cancelRotateHandshakeTimeout()
+        if (disposed || scheduler.isShutdown) return
+        runCatching {
+            rotateHandshakeFuture = scheduler.schedule({
+                val shouldCancel = synchronized(wsLock) {
+                    if (rotatingWs === socket && !disposed) {
+                        rotatingWs = null
+                        rotateHandshakeFuture = null
+                        lastRotateFailMonoMs = monoMs()
+                        true
+                    } else {
+                        false
+                    }
+                }
+                if (shouldCancel) {
+                    onLog("MQTT rotate handshake timeout — keeping active socket")
+                    socket.cancel()
+                }
+            }, 10_000L, TimeUnit.MILLISECONDS)
+        }
+    }
+
+    private fun cancelRotateHandshakeTimeout() {
+        rotateHandshakeFuture?.cancel(false)
+        rotateHandshakeFuture = null
     }
 
     private fun scheduleHandshakeTimeout(socket: WebSocket) {
@@ -558,6 +800,8 @@ class MqttE2eClient(
                 if (!socket.send(MqttCodec.encodePingReq().toByteString())) {
                     onLog("MQTT ping send failed — reconnecting")
                     socket.cancel()
+                } else {
+                    maybeStartRotation()
                 }
             }, PING_INTERVAL_SEC, PING_INTERVAL_SEC, TimeUnit.SECONDS)
         }
@@ -573,14 +817,18 @@ class MqttE2eClient(
         disposed = true
         val wasConnected: Boolean
         val prev: WebSocket?
+        val prevRot: WebSocket?
         synchronized(wsLock) {
             wasConnected = isConnected
             isConnected = false
             hadSessionOpen = false
             cancelHandshakeTimeout()
+            cancelRotateHandshakeTimeout()
             stopPingLoop()
             prev = ws
+            prevRot = rotatingWs
             ws = null
+            rotatingWs = null
         }
         runCatching {
             if (prev != null) {
@@ -589,6 +837,7 @@ class MqttE2eClient(
                 if (!wasConnected) prev.cancel()
             }
         }
+        runCatching { prevRot?.cancel() }
         scheduler.shutdownNow()
         http.dispatcher.executorService.shutdown()
         http.connectionPool.evictAll()

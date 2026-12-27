@@ -1,6 +1,7 @@
 package ru.gsmbridge.client
 
 import android.Manifest
+import android.app.Dialog
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Typeface
@@ -25,6 +26,7 @@ import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.widget.TooltipCompat
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import androidx.appcompat.app.AppCompatActivity
@@ -44,8 +46,6 @@ import ru.gsmbridge.shared.LicensesDialog
 import ru.gsmbridge.shared.MotionTokens
 import ru.gsmbridge.shared.SetupUi
 import ru.gsmbridge.shared.TransportProfile
-import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
 
@@ -71,13 +71,19 @@ class MainActivity : AppCompatActivity() {
     private var lastDefaultSimUiKey = ""
     private var lastDialSimUiKey = ""
     private var lastSmsTabsUiKey = ""
+    private var lastHistoryFiltersKey = ""
     private var updatingDefaultSimUi = false
     private var updatingChargeLimitUi = false
     private var updatingOemKillerUi = false
     private var updatingClientEnabledUi = false
-    private var activeDialog: AlertDialog? = null
+    private var activeDialog: Dialog? = null
+    private var activeHealthCheckSheet: HealthCheckSheet? = null
     private var logListener: ((String) -> Unit)? = null
-    private val fmt = SimpleDateFormat("dd.MM HH:mm", Locale.getDefault())
+    private val logLines = ArrayDeque<String>()
+    private var logDirtyWhileSelecting = false
+    private var logDirtyWhileHidden = false
+    private var showingServerLogs = false
+    private var lastServerLogsContent = ""
     private val routingModes = listOf("pc_only_silent", "phone_and_pc", "reject_if_pc_offline")
     private val routingLabels by lazy {
         listOf(
@@ -87,21 +93,33 @@ class MainActivity : AppCompatActivity() {
         )
     }
     private val dbExec = Executors.newSingleThreadExecutor()
-    private val callBannerHandler = Handler(Looper.getMainLooper())
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val historySearchDebounce = Runnable { refreshHistory() }
+    private val smsSearchDebounce = Runnable { refreshSmsThreads() }
+    private val contactSearchDebounce = Runnable {
+        refreshContacts(findViewById<EditText>(R.id.etContactSearch).text.toString())
+    }
+    private val dialpadBackCallback = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() {
+            setDialpadOpen(false)
+        }
+    }
     private val callBannerTick = object : Runnable {
         override fun run() {
             if (isFinishing || isDestroyed || ClientService.activeCallState == "idle") return
             refreshActiveCallBanner()
-            callBannerHandler.postDelayed(this, 1000)
+            mainHandler.postDelayed(this, 1000)
         }
     }
     private lateinit var updateController: ClientUpdateController
     private val pickBridgeApk = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) updateController.uploadBridgeApk(uri)
+        else updateController.clearPendingOtaSwitch()
     }
     private var reloadConnUi: ((String?) -> Unit)? = null
     private var syncConnModeFromService: (() -> Unit)? = null
     private var connController: ConnectionChannelsController? = null
+    private var leftToBackground = false
     private val scanQrLauncher = registerForActivityResult(ScanContract()) { result ->
         val raw = result.contents ?: return@registerForActivityResult
         applyScannedQr(raw)
@@ -119,8 +137,8 @@ class MainActivity : AppCompatActivity() {
                     refreshSimButtons()
                     refreshServerChargeLimitSwitch()
                     syncConnModeFromService?.invoke()
-                    refreshConnBackupStatus()
                     updateController.refreshUpdateVersions()
+                    activeHealthCheckSheet?.updateLive()
                 }
                 "update_available" -> updateController.refreshUpdateVersions()
                 "ota_progress" -> updateController.syncOtaProgress()
@@ -128,8 +146,7 @@ class MainActivity : AppCompatActivity() {
                 "switch_notice" -> {
                     ClientService.consumeSwitchNotice()?.let { msg ->
                         Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
-                        reloadConnUi?.invoke(null)
-                        refreshConnBackupStatus()
+                        syncConnModeFromService?.invoke()
                     }
                 }
                 "server_action" -> {
@@ -139,6 +156,18 @@ class MainActivity : AppCompatActivity() {
                 }
                 "profile_provisioned" -> {
                     ClientService.consumeProvisionResult()?.let { handleProvisionResult(it) }
+                }
+                "diag_sms" -> {
+                    ClientService.consumeDiagSmsStatus()?.let { activeHealthCheckSheet?.onSmsReport(it) }
+                }
+                "server_logs" -> {
+                    ClientService.consumeServerLogs()?.let { txt ->
+                        lastServerLogsContent = txt.ifBlank { getString(R.string.logs_server_empty) }
+                        if (showingServerLogs) {
+                            val lv = findViewById<TextView>(R.id.tvClientLog)
+                            if (!lv.hasSelection()) lv.text = lastServerLogsContent
+                        }
+                    }
                 }
                 "ussd" -> showPendingUssdPopup()
                 "sms" -> { refreshSmsThreads(); updateSmsNavBadge() }
@@ -163,7 +192,7 @@ class MainActivity : AppCompatActivity() {
             startActivity(Intent(this, SetupActivity::class.java))
         }
         setupBottomNav()
-        ViewCompat.setOnApplyWindowInsetsListener(window.decorView) { v, insets ->
+        ViewCompat.setOnApplyWindowInsetsListener(findViewById(android.R.id.content)) { v, insets ->
             val nowIme = insets.isVisible(WindowInsetsCompat.Type.ime())
             if (nowIme != imeVisible) {
                 imeVisible = nowIme
@@ -185,7 +214,7 @@ class MainActivity : AppCompatActivity() {
             if (isChecked) {
                 if (!prefs.isConfigured()) {
                     fluidNav.selectTab(R.id.nav_settings)
-                    Toast.makeText(this, getString(R.string.toast_enter_addr_token), Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, getString(R.string.toast_configure_connection_first), Toast.LENGTH_SHORT).show()
                 } else {
                     if (prefs.connectionMode == "p2p") toggleTailscale(true)
                     ContextCompat.startForegroundService(this, Intent(this, ClientService::class.java).setAction("RECONNECT"))
@@ -209,17 +238,7 @@ class MainActivity : AppCompatActivity() {
             }
             Toast.makeText(this, getString(R.string.toast_syncing), Toast.LENGTH_SHORT).show()
         }
-        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
-            override fun handleOnBackPressed() {
-                if (dialpadOpen) {
-                    setDialpadOpen(false)
-                } else {
-                    isEnabled = false
-                    onBackPressedDispatcher.onBackPressed()
-                    isEnabled = true
-                }
-            }
-        })
+        onBackPressedDispatcher.addCallback(this, dialpadBackCallback)
         findViewById<View>(R.id.llActiveCallBanner).setOnClickListener {
             startActivity(ClientService.openCallIntent(this))
         }
@@ -228,8 +247,27 @@ class MainActivity : AppCompatActivity() {
         val listener: (String) -> Unit = { line ->
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
-                logView.append("$line\n")
-                if (logView.length() > 12_000) logView.text = logView.text.takeLast(8_000)
+                logLines.addLast(line)
+                while (logLines.size > 250) logLines.removeFirst()
+                if (showingServerLogs) return@runOnUiThread
+                if (logView.visibility != View.VISIBLE) {
+                    logDirtyWhileHidden = true
+                    return@runOnUiThread
+                }
+                if (logView.hasSelection()) {
+                    logDirtyWhileSelecting = true
+                } else {
+                    logView.text = logLines.joinToString("\n")
+                    logDirtyWhileSelecting = false
+                    logDirtyWhileHidden = false
+                }
+            }
+        }
+        logView.setOnClickListener {
+            if (!showingServerLogs && (logDirtyWhileSelecting || logDirtyWhileHidden) && !logView.hasSelection()) {
+                logView.text = logLines.joinToString("\n")
+                logDirtyWhileSelecting = false
+                logDirtyWhileHidden = false
             }
         }
         logListener = listener
@@ -255,6 +293,10 @@ class MainActivity : AppCompatActivity() {
         }
 
         findViewById<TextView>(R.id.tvHeaderStatus).fontFeatureSettings = "tnum"
+        findViewById<TextView>(R.id.tvHeaderTelemetry).fontFeatureSettings = "tnum"
+        findViewById<TextView>(R.id.tvServerUptimeSvc).fontFeatureSettings = "tnum"
+        findViewById<TextView>(R.id.tvServerUptimePhone).fontFeatureSettings = "tnum"
+        findViewById<TextView>(R.id.tvChargeLimitSub).fontFeatureSettings = "tnum"
         findViewById<EditText>(R.id.etDialNumber).fontFeatureSettings = "tnum"
         findViewById<MaterialButton>(R.id.btnHistorySyncEmpty).setOnClickListener {
             ClientService.instance?.requestSync()
@@ -294,6 +336,19 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        if (leftToBackground) {
+            leftToBackground = false
+            updateController.onAppReopened()
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        leftToBackground = true
+    }
+
     override fun onResume() {
         super.onResume()
         refreshSmsThreads()
@@ -302,14 +357,13 @@ class MainActivity : AppCompatActivity() {
         refreshActiveCallBanner()
         refreshServerChargeLimitSwitch()
         syncConnModeFromService?.invoke()
-        refreshConnBackupStatus()
         updateController.refreshUpdateVersions()
         updateController.syncOtaProgress()
         drainPendingNotices()
         window.decorView.post { showPendingUssdPopup() }
     }
 
-    private fun trackDialog(dialog: AlertDialog?, onDismiss: (() -> Unit)? = null) {
+    private fun trackDialog(dialog: Dialog?, onDismiss: (() -> Unit)? = null) {
         if (dialog == null) return
         if (activeDialog !== dialog) activeDialog?.dismiss()
         activeDialog = dialog
@@ -331,14 +385,12 @@ class MainActivity : AppCompatActivity() {
         }
         Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
         reloadConnUi?.invoke(null)
-        refreshConnBackupStatus()
     }
 
     private fun drainPendingNotices() {
         ClientService.consumeSwitchNotice()?.let { msg ->
             Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
             reloadConnUi?.invoke(null)
-            refreshConnBackupStatus()
         }
         ClientService.consumeServerActionNotice()?.let { msg ->
             Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
@@ -347,14 +399,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onPause() {
-        callBannerHandler.removeCallbacks(callBannerTick)
+        mainHandler.removeCallbacks(callBannerTick)
         super.onPause()
     }
 
     private fun refreshActiveCallBanner() {
         val banner = findViewById<View>(R.id.llActiveCallBanner)
         val snap = ClientService.callSnapshot
-        callBannerHandler.removeCallbacks(callBannerTick)
+        mainHandler.removeCallbacks(callBannerTick)
         if (snap.state == "idle") {
             banner.visibility = View.GONE
             return
@@ -363,7 +415,7 @@ class MainActivity : AppCompatActivity() {
         val stateLabel = ClientService.formatCallState(this, snap.effectiveState(), snap.effectiveConnectedBaseMs())
         findViewById<TextView>(R.id.tvActiveCallBanner).text = getString(R.string.active_call_banner_fmt, caller, stateLabel)
         banner.visibility = View.VISIBLE
-        callBannerHandler.postDelayed(callBannerTick, 1000)
+        mainHandler.postDelayed(callBannerTick, 1000)
     }
 
     private fun setupBottomNav() {
@@ -410,17 +462,22 @@ class MainActivity : AppCompatActivity() {
             if (tabId != R.id.nav_call && dialpadOpen) setDialpadOpen(false, animate = false)
             if (tabId == R.id.nav_call) refreshHistory()
             if (tabId == R.id.nav_sms) refreshSmsThreads()
+            if (tabId == R.id.nav_settings) ClientService.instance?.probeAllChannelsAsync(force = false)
         }
     }
 
     private fun updateNavBarVisibility() {
-        val hide = imeVisible || dialpadOpen
-        fluidNav.visibility = if (hide) View.GONE else View.VISIBLE
+        val hideNav = imeVisible || dialpadOpen
+        fluidNav.visibility = if (hideNav) View.GONE else View.VISIBLE
+        findViewById<View>(R.id.fabDialpad).visibility = if (imeVisible || dialpadOpen) View.GONE else View.VISIBLE
+        findViewById<View>(R.id.fabNewSms).visibility = if (imeVisible) View.GONE else View.VISIBLE
+        findViewById<View>(R.id.fabAddContact).visibility = if (imeVisible) View.GONE else View.VISIBLE
     }
 
     private fun setDialpadOpen(open: Boolean, animate: Boolean = true) {
         if (dialpadOpen == open) return
         dialpadOpen = open
+        dialpadBackCallback.isEnabled = open
         updateNavBarVisibility()
         val sheet = findViewById<View>(R.id.llDialpadSheet)
         val backdrop = findViewById<View>(R.id.dialpadBackdrop)
@@ -578,7 +635,7 @@ class MainActivity : AppCompatActivity() {
                     MotionTokens.shakeError(btnDial)
                     Toast.makeText(this, getString(R.string.toast_server_offline), Toast.LENGTH_SHORT).show()
                 }
-            } else if (ClientLogic.isToneRelayCallBlocked(prefs.connectionMode, prefs.turnUrl)) {
+            } else if (ClientService.isToneRelayCallBlocked(prefs)) {
                 MotionTokens.shakeError(btnDial)
                 Toast.makeText(this, getString(R.string.toast_tone_relay_no_turn), Toast.LENGTH_LONG).show()
             } else if (ClientService.instance?.dial(num, dialSimSlot.v) == true) {
@@ -618,9 +675,16 @@ class MainActivity : AppCompatActivity() {
             row.sub.text = item.optString("last_body")
             row.sub.setTypeface(null, Typeface.NORMAL)
             row.sub.setTextColor(ContextCompat.getColor(this, if (isUnread) R.color.on_surface else R.color.on_surface_muted))
-            row.meta.text = fmt.format(Date(item.optLong("last_ts")))
+            row.meta.visibility = View.VISIBLE
+            row.meta.text = ClientLogic.formatSmsThreadTime(
+                tsMs = item.optLong("last_ts"),
+                nowMs = System.currentTimeMillis(),
+                yesterdayLabel = getString(R.string.date_yesterday),
+                locale = resources.configuration.locales[0]
+            )
             row.meta.setTextColor(ContextCompat.getColor(this, if (isUnread) R.color.primary else R.color.on_surface_muted))
             row.meta.setTypeface(null, if (isUnread) Typeface.BOLD else Typeface.NORMAL)
+            row.metaSub.visibility = View.GONE
             row.unreadBadge.visibility = if (isUnread) View.VISIBLE else View.GONE
             if (isUnread) row.unreadBadge.text = if (unread > 99) "99+" else unread.toString()
             row.avatar.text = name.firstOrNull { it.isLetterOrDigit() }?.uppercase() ?: "#"
@@ -640,7 +704,8 @@ class MainActivity : AppCompatActivity() {
             override fun onTextChanged(s: CharSequence?, st: Int, b: Int, c: Int) {}
             override fun afterTextChanged(s: Editable?) {
                 smsSearchQuery = s?.toString()?.trim().orEmpty()
-                refreshSmsThreads()
+                mainHandler.removeCallbacks(smsSearchDebounce)
+                mainHandler.postDelayed(smsSearchDebounce, 120L)
             }
         })
     }
@@ -670,6 +735,8 @@ class MainActivity : AppCompatActivity() {
             row.title.text = name
             row.sub.text = num
             row.meta.text = ""
+            row.meta.visibility = View.GONE
+            row.metaSub.visibility = View.GONE
             row.avatar.text = name.firstOrNull { it.isLetterOrDigit() }?.uppercase() ?: "?"
             row.actionBtn.visibility = View.VISIBLE
             row.actionBtn.setOnClickListener { openSmsThread(ClientLogic.resolveSelectedSim(prefs.defaultSimSlot, prefs.activeSimSlots), num) }
@@ -695,15 +762,16 @@ class MainActivity : AppCompatActivity() {
         etContactSearch.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, a: Int) {}
             override fun onTextChanged(s: CharSequence?, st: Int, b: Int, c: Int) {}
-            override fun afterTextChanged(s: Editable?) = refreshContacts(s?.toString() ?: "")
+            override fun afterTextChanged(s: Editable?) {
+                mainHandler.removeCallbacks(contactSearchDebounce)
+                mainHandler.postDelayed(contactSearchDebounce, 120L)
+            }
         })
     }
 
     private fun setupHistory() {
         historyAdapter = HistoryAdapter(
             context = this,
-            prefs = prefs,
-            fmt = fmt,
             onTap = { item ->
                 val remote = item.optString("remote_number")
                 val slot = item.optInt("sim_slot", 0)
@@ -725,7 +793,8 @@ class MainActivity : AppCompatActivity() {
             override fun onTextChanged(s: CharSequence?, st: Int, b: Int, c: Int) {}
             override fun afterTextChanged(s: Editable?) {
                 historySearchQuery = s?.toString()?.trim().orEmpty()
-                refreshHistory()
+                mainHandler.removeCallbacks(historySearchDebounce)
+                mainHandler.postDelayed(historySearchDebounce, 120L)
             }
         })
     }
@@ -751,9 +820,41 @@ class MainActivity : AppCompatActivity() {
     private fun setupSettings() {
         val rgDefault = findViewById<RadioGroup>(R.id.rgDefaultSim)
         val btnUpdateBridge = findViewById<MaterialButton>(R.id.btnUpdateBridge)
-        val tvUpdateHint = findViewById<TextView>(R.id.tvUpdateHint)
+        val swAutoPriority = findViewById<MaterialSwitch>(R.id.swAutoPriority)
+        val tvConnDragHint = findViewById<TextView>(R.id.tvConnDragHint)
+        val btnScanQr = findViewById<MaterialButton>(R.id.btnScanQr)
+        val btnScanQrHeader = findViewById<ImageButton>(R.id.btnScanQrHeader)
+        TooltipCompat.setTooltipText(btnScanQrHeader, getString(R.string.cd_scan_qr))
+        var updatingAutoPriorityUi = false
 
-        findViewById<MaterialButton>(R.id.btnScanQr).setOnClickListener {
+        val refreshAutoPrioritySubtitle: (Boolean) -> Unit = { autoOn ->
+            if (autoOn) {
+                tvConnDragHint.text = getString(R.string.conn_auto_priority_sub_on)
+            } else {
+                val rawHint = getString(R.string.conn_auto_priority_sub_off)
+                val eqIdx = rawHint.indexOf('=')
+                if (eqIdx >= 0) {
+                    val span = android.text.SpannableString(rawHint)
+                    span.setSpan(
+                        android.text.style.StyleSpan(android.graphics.Typeface.BOLD),
+                        eqIdx,
+                        eqIdx + 1,
+                        android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                    )
+                    span.setSpan(
+                        android.text.style.RelativeSizeSpan(1.3f),
+                        eqIdx,
+                        eqIdx + 1,
+                        android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                    )
+                    tvConnDragHint.text = span
+                } else {
+                    tvConnDragHint.text = rawHint
+                }
+            }
+        }
+
+        val openQrScanner: () -> Unit = {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
                 launchQrScanner()
             } else {
@@ -761,22 +862,44 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        findViewById<ImageButton>(R.id.btnRefreshConnProbes).setOnClickListener { v ->
+            if (!MotionTokens.isReducedMotion(this)) {
+                v.animate().cancel()
+                v.rotation = 0f
+                v.animate().rotation(360f).setDuration(MotionTokens.DUR_FLUID_NAV)
+                    .setInterpolator(MotionTokens.EASE_OUT).start()
+            }
+            if (prefs.autoPriorityEnabled) {
+                ClientService.instance?.evaluateAutoPriorityAsync(forceProbe = true, forceSwitchIfBetter = true)
+            } else {
+                ClientService.instance?.probeAllChannelsAsync(force = true)
+            }
+            Toast.makeText(this, getString(R.string.toast_probing_channels), Toast.LENGTH_SHORT).show()
+        }
+
+        swAutoPriority.isChecked = prefs.autoPriorityEnabled
+        refreshAutoPrioritySubtitle(prefs.autoPriorityEnabled)
+        swAutoPriority.setOnCheckedChangeListener { _, checked ->
+            if (updatingAutoPriorityUi) return@setOnCheckedChangeListener
+            prefs.autoPriorityEnabled = checked
+            refreshAutoPrioritySubtitle(checked)
+            if (checked) {
+                Toast.makeText(this, getString(R.string.toast_auto_priority_on), Toast.LENGTH_SHORT).show()
+                ClientService.instance?.evaluateAutoPriorityAsync(forceProbe = true, forceSwitchIfBetter = true)
+            } else {
+                Toast.makeText(this, getString(R.string.toast_auto_priority_off), Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        btnScanQr.setOnClickListener { openQrScanner() }
+        btnScanQrHeader.setOnClickListener { openQrScanner() }
+
         val refreshConnDependents: () -> Unit = {
             val mode = prefs.connectionMode
-            when (mode) {
-                "p2p" -> {
-                    btnUpdateBridge.visibility = View.VISIBLE
-                    tvUpdateHint.text = getString(R.string.hint_update_p2p)
-                }
-                "cf" -> {
-                    btnUpdateBridge.visibility = View.GONE
-                    tvUpdateHint.text = getString(R.string.hint_update_cf_auto)
-                }
-                else -> {
-                    btnUpdateBridge.visibility = View.GONE
-                    tvUpdateHint.text = getString(R.string.hint_update_switch_p2p)
-                }
-            }
+            val hasConfigured = prefs.getTransportProfiles().any { it.isValidForClient() }
+            btnScanQr.visibility = if (hasConfigured) View.GONE else View.VISIBLE
+            btnScanQrHeader.visibility = if (hasConfigured) View.VISIBLE else View.GONE
+            btnUpdateBridge.visibility = View.VISIBLE
             updateController.syncModeVisibility()
             val showTs = ClientLogic.shouldShowTailscaleRestart(
                 activeMode = mode,
@@ -788,26 +911,6 @@ class MainActivity : AppCompatActivity() {
         }
 
         val llSettingsContent = findViewById<android.view.ViewGroup>(R.id.llSettingsContent)
-        findViewById<TextView>(R.id.tvConnDragHint).apply {
-            val rawHint = getString(R.string.conn_drag_hint)
-            val eqIdx = rawHint.indexOf('=')
-            if (eqIdx >= 0) {
-                val span = android.text.SpannableString(rawHint)
-                span.setSpan(
-                    android.text.style.StyleSpan(android.graphics.Typeface.BOLD),
-                    eqIdx,
-                    eqIdx + 1,
-                    android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
-                )
-                span.setSpan(
-                    android.text.style.RelativeSizeSpan(1.35f),
-                    eqIdx,
-                    eqIdx + 1,
-                    android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
-                )
-                text = span
-            }
-        }
 
         connController = ConnectionChannelsController(
             activity = this,
@@ -821,7 +924,13 @@ class MainActivity : AppCompatActivity() {
                 refreshHeader()
             },
             onShowDialog = { trackDialog(it) },
-            transitionRoot = llSettingsContent
+            transitionRoot = llSettingsContent,
+            onManualReorderDisabledAutoPriority = {
+                updatingAutoPriorityUi = true
+                swAutoPriority.isChecked = false
+                updatingAutoPriorityUi = false
+                refreshAutoPrioritySubtitle(false)
+            }
         ).also { it.init() }
 
         reloadConnUi = {
@@ -858,14 +967,16 @@ class MainActivity : AppCompatActivity() {
         btnLangSel.text = langLabels[curLangIdx]
         MotionTokens.attachPressSquash(btnLangSel, 0.97f)
         btnLangSel.setOnClickListener {
-            ClientDialogs.showActionMenu(this, getString(R.string.language_section_label), langLabels) { pos ->
-                val tag = SetupUi.LANGUAGE_CODES[pos]
-                btnLangSel.text = langLabels[pos]
-                if (tag != prefs.language) {
-                    prefs.language = tag
-                    SetupUi.applyLanguage(tag)
+            trackDialog(
+                ClientDialogs.showActionMenu(this, getString(R.string.language_section_label), langLabels) { pos ->
+                    val tag = SetupUi.LANGUAGE_CODES[pos]
+                    btnLangSel.text = langLabels[pos]
+                    if (tag != prefs.language) {
+                        prefs.language = tag
+                        SetupUi.applyLanguage(tag)
+                    }
                 }
-            }
+            )
         }
         updateController.bindViews {
             pickBridgeApk.launch(arrayOf("application/vnd.android.package-archive", "application/zip", "*/*"))
@@ -888,12 +999,14 @@ class MainActivity : AppCompatActivity() {
         btnRoutingSel.text = routingLabels[curRouteIdx]
         MotionTokens.attachPressSquash(btnRoutingSel, 0.97f)
         btnRoutingSel.setOnClickListener {
-            ClientDialogs.showActionMenu(this, getString(R.string.settings_incoming_calls), routingLabels) { pos ->
-                val mode = routingModes[pos]
-                btnRoutingSel.text = routingLabels[pos]
-                prefs.routingMode = mode
-                ClientService.instance?.updateRoutingMode(mode)
-            }
+            trackDialog(
+                ClientDialogs.showActionMenu(this, getString(R.string.settings_incoming_calls), routingLabels) { pos ->
+                    val mode = routingModes[pos]
+                    btnRoutingSel.text = routingLabels[pos]
+                    prefs.routingMode = mode
+                    ClientService.instance?.updateRoutingMode(mode)
+                }
+            )
         }
 
         findViewById<MaterialButton>(R.id.btnOpenSetup).setOnClickListener {
@@ -984,7 +1097,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // Collapsible Diagnostics & Logs cards (both collapsed by default) with fluid transitions
+        // Collapsible Diagnostics, Server Management & Logs cards (collapsed by default) with fluid transitions
         val llDiagBody = findViewById<View>(R.id.llDiagnosticsBody)
         val ivDiagChev = findViewById<ImageView>(R.id.ivDiagnosticsChevron)
         findViewById<View>(R.id.llDiagnosticsHeader).setOnClickListener {
@@ -993,12 +1106,82 @@ class MainActivity : AppCompatActivity() {
             llDiagBody.visibility = if (open) View.VISIBLE else View.GONE
             MotionTokens.animateChevron(ivDiagChev, open)
         }
-        val tvLogBody = findViewById<View>(R.id.tvClientLog)
+        val llServerMgmtBody = findViewById<View>(R.id.llServerMgmtBody)
+        val ivServerMgmtChev = findViewById<ImageView>(R.id.ivServerMgmtChevron)
+        findViewById<View>(R.id.llServerMgmtHeader).setOnClickListener {
+            val open = llServerMgmtBody.visibility != View.VISIBLE
+            MotionTokens.beginExpandTransition(llSettingsContent)
+            llServerMgmtBody.visibility = if (open) View.VISIBLE else View.GONE
+            MotionTokens.animateChevron(ivServerMgmtChev, open)
+        }
+        val tvLogBody = findViewById<TextView>(R.id.tvClientLog)
         val ivLogChev = findViewById<ImageView>(R.id.ivLogsChevron)
+        val llLogsControls = findViewById<View>(R.id.llLogsControls)
+        val tgLogSource = findViewById<MaterialButtonToggleGroup>(R.id.tgLogSource)
+        val btnRefreshServerLogs = findViewById<ImageButton>(R.id.btnRefreshServerLogs)
+        val btnShareLogs = findViewById<View>(R.id.btnShareLogs)
+        val btnClearLog = findViewById<View>(R.id.btnClearClientLog)
+
+        val requestServerLogsNow: () -> Unit = {
+            if (ClientService.instance?.requestServerLogs(80) == true) {
+                if (lastServerLogsContent.isBlank()) tvLogBody.text = getString(R.string.logs_server_loading)
+            } else {
+                tvLogBody.text = lastServerLogsContent.ifBlank { getString(R.string.logs_server_offline) }
+            }
+        }
+        tgLogSource.check(R.id.btnLogClient)
+        tgLogSource.addOnButtonCheckedListener { _, checkedId, isChecked ->
+            if (!isChecked) return@addOnButtonCheckedListener
+            showingServerLogs = checkedId == R.id.btnLogServer
+            val logsOpen = tvLogBody.visibility == View.VISIBLE
+            btnClearLog.visibility = if (logsOpen && !showingServerLogs) View.VISIBLE else View.GONE
+            btnRefreshServerLogs.visibility = if (showingServerLogs) View.VISIBLE else View.GONE
+            if (showingServerLogs) {
+                tvLogBody.text = lastServerLogsContent.ifBlank { getString(R.string.logs_server_loading) }
+                if (logsOpen) requestServerLogsNow()
+            } else {
+                logDirtyWhileSelecting = false
+                tvLogBody.text = logLines.joinToString("\n")
+            }
+        }
+        btnRefreshServerLogs.setOnClickListener { v ->
+            if (!MotionTokens.isReducedMotion(this)) {
+                v.animate().cancel()
+                v.rotation = 0f
+                v.animate().rotation(360f).setDuration(MotionTokens.DUR_FLUID_NAV)
+                    .setInterpolator(MotionTokens.EASE_OUT).start()
+            }
+            if (ClientService.instance?.requestServerLogs(80) != true) {
+                Toast.makeText(this, getString(R.string.toast_server_offline), Toast.LENGTH_SHORT).show()
+            }
+        }
+        btnShareLogs.setOnClickListener {
+            shareDiagnosticLogs()
+        }
+        btnClearLog.setOnClickListener {
+            it.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+            logLines.clear()
+            logDirtyWhileSelecting = false
+            if (!showingServerLogs) tvLogBody.text = ""
+            Toast.makeText(this, getString(R.string.toast_logs_cleared), Toast.LENGTH_SHORT).show()
+        }
         findViewById<View>(R.id.llLogsHeader).setOnClickListener {
             val open = tvLogBody.visibility != View.VISIBLE
             MotionTokens.beginExpandTransition(llSettingsContent)
+            if (open) {
+                if (showingServerLogs) {
+                    tvLogBody.text = lastServerLogsContent.ifBlank { getString(R.string.logs_server_loading) }
+                    requestServerLogsNow()
+                } else if ((logDirtyWhileSelecting || logDirtyWhileHidden) && !tvLogBody.hasSelection()) {
+                    tvLogBody.text = logLines.joinToString("\n")
+                    logDirtyWhileSelecting = false
+                    logDirtyWhileHidden = false
+                }
+            }
             tvLogBody.visibility = if (open) View.VISIBLE else View.GONE
+            llLogsControls.visibility = if (open) View.VISIBLE else View.GONE
+            btnShareLogs.visibility = if (open) View.VISIBLE else View.GONE
+            btnClearLog.visibility = if (open && !showingServerLogs) View.VISIBLE else View.GONE
             MotionTokens.animateChevron(ivLogChev, open)
         }
 
@@ -1010,7 +1193,7 @@ class MainActivity : AppCompatActivity() {
         findViewById<MaterialButton>(R.id.btnDiagIncoming).apply {
             MotionTokens.attachPressSquash(this, 0.96f)
             setOnClickListener {
-                if (ClientLogic.isToneRelayCallBlocked(prefs.connectionMode, prefs.turnUrl)) {
+                if (ClientService.isToneRelayCallBlocked(prefs)) {
                     MotionTokens.shakeError(this)
                     Toast.makeText(this@MainActivity, getString(R.string.toast_tone_relay_no_turn), Toast.LENGTH_LONG).show()
                 } else if (ClientService.instance?.startDiagIncomingCall() != true) {
@@ -1023,7 +1206,7 @@ class MainActivity : AppCompatActivity() {
         findViewById<MaterialButton>(R.id.btnDiagOutgoing).apply {
             MotionTokens.attachPressSquash(this, 0.96f)
             setOnClickListener {
-                if (ClientLogic.isToneRelayCallBlocked(prefs.connectionMode, prefs.turnUrl)) {
+                if (ClientService.isToneRelayCallBlocked(prefs)) {
                     MotionTokens.shakeError(this)
                     Toast.makeText(this@MainActivity, getString(R.string.toast_tone_relay_no_turn), Toast.LENGTH_LONG).show()
                 } else if (ClientService.instance?.startDiagOutgoingCall() != true) {
@@ -1033,101 +1216,87 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        findViewById<MaterialButton>(R.id.btnDiagSmsIncoming).apply {
+            MotionTokens.attachPressSquash(this, 0.96f)
+            setOnClickListener {
+                val slot = ClientLogic.resolveSelectedSim(prefs.defaultSimSlot, prefs.activeSimSlots)
+                val ok = ClientService.instance?.startDiagIncomingSms(
+                    simSlot = slot,
+                    address = getString(R.string.diag_sms_sender),
+                    body = getString(R.string.diag_sms_body)
+                ) == true
+                if (ok) {
+                    Toast.makeText(this@MainActivity, getString(R.string.toast_diag_sms_sent), Toast.LENGTH_SHORT).show()
+                } else {
+                    MotionTokens.shakeError(this)
+                    Toast.makeText(this@MainActivity, getString(R.string.toast_server_offline), Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+
         findViewById<MaterialButton>(R.id.btnSupportAuthor).setOnClickListener {
-            DonationDialog.show(this)
+            trackDialog(DonationDialog.show(this))
         }
         findViewById<MaterialButton>(R.id.btnLicenses).setOnClickListener {
             val isRu = resources.configuration.locales[0]?.language.equals("ru", ignoreCase = true)
-            LicensesDialog.show(
-                this,
-                LicensesDialog.ThemeColors(
-                    surfaceHigh = ContextCompat.getColor(this, R.color.surface_high),
-                    outline = ContextCompat.getColor(this, R.color.outline),
-                    onSurface = ContextCompat.getColor(this, R.color.on_surface),
-                    onSurfaceMuted = ContextCompat.getColor(this, R.color.on_surface_muted),
-                    primary = ContextCompat.getColor(this, R.color.primary)
-                ),
-                isRussian = isRu
+            trackDialog(
+                LicensesDialog.show(
+                    this,
+                    LicensesDialog.ThemeColors(
+                        surfaceHigh = ContextCompat.getColor(this, R.color.surface_high),
+                        outline = ContextCompat.getColor(this, R.color.outline),
+                        onSurface = ContextCompat.getColor(this, R.color.on_surface),
+                        onSurfaceMuted = ContextCompat.getColor(this, R.color.on_surface_muted),
+                        primary = ContextCompat.getColor(this, R.color.primary)
+                    ),
+                    isRussian = isRu
+                )
             )
         }
     }
 
-    private fun refreshConnBackupStatus() {
-        connController?.refresh(forceFullRebind = false)
+    private fun shareDiagnosticLogs() {
+        val t = ClientService.lastTelemetry
+        val header = buildString {
+            appendLine("Tone Diagnostic Report")
+            appendLine("Client: v${AppUpdater.installedVersionName(this@MainActivity)} | Server: v${t?.optString("app_version")?.ifBlank { "?" } ?: "?"}")
+            appendLine("Active channel: ${TransportProfile.shortTitle(prefs.connectionMode)} (online=${ClientService.phoneOnline})")
+            if (t != null) {
+                appendLine("Battery: ${t.optInt("battery_pct", -1)}% (charging=${t.optBoolean("is_charging")}) | Net: ${t.optString("net_type")}")
+            }
+            appendLine()
+            appendLine("--- Client logs ---")
+            appendLine(logLines.joinToString("\n").ifBlank { "(empty)" })
+            if (lastServerLogsContent.isNotBlank()) {
+                appendLine()
+                appendLine("--- Server logs ---")
+                appendLine(lastServerLogsContent)
+            }
+        }
+        val redacted = header
+            .replace(Regex("""(?i)(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}"""), "$1<redacted>")
+            .replace(Regex("""(?i)((?:phone_token|client_token|api_token|token|password|secret)\s*[:=]\s*)[A-Za-z0-9._~+/=-]{8,}"""), "$1<redacted>")
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, getString(R.string.logs_share_subject))
+            putExtra(Intent.EXTRA_TEXT, redacted)
+        }
+        runCatching { startActivity(Intent.createChooser(intent, getString(R.string.logs_share_chooser))) }
     }
 
     private fun showConnectionHealthCheck() {
-        ClientService.instance?.probeToneRelayAsync(force = false)
-        val lines = mutableListOf<String>()
-        val mode = prefs.connectionMode
-        val modeTitle = TransportProfile.shortTitle(mode)
-        lines.add(
-            when {
-                ClientService.phoneOnline -> getString(R.string.diag_health_link_ok, modeTitle)
-                ClientService.connected -> getString(R.string.diag_health_link_wait, modeTitle)
-                else -> getString(R.string.diag_health_link_off, modeTitle)
-            }
+        activeHealthCheckSheet?.dismiss()
+        val sheet = HealthCheckSheet(
+            activity = this,
+            prefs = prefs,
+            onOpenSetupWizard = { startActivity(Intent(this, SetupActivity::class.java)) }
         )
-        lines.add(
-            when {
-                mode == "p2p" -> getString(R.string.diag_health_calls_p2p)
-                mode == "cf" || mode == "vps" -> getString(R.string.diag_health_calls_relay, modeTitle)
-                ClientLogic.isToneRelayCallBlocked(mode, prefs.turnUrl) -> getString(R.string.diag_health_calls_turn_missing)
-                else -> getString(R.string.diag_health_calls_turn_ok)
-            }
-        )
-        val t = ClientService.lastTelemetry
-        lines.add(
-            when {
-                !ClientService.phoneOnline || t == null || !t.has("priv_audio_ready") ->
-                    getString(R.string.diag_health_audio_unknown)
-                t.optBoolean("priv_audio_ready") ->
-                    getString(R.string.diag_health_audio_ok)
-                else ->
-                    getString(R.string.diag_health_audio_missing)
-            }
-        )
-        if (ClientService.phoneOnline && t != null && t.has("battery_pct")) {
-            val pct = t.optInt("battery_pct")
-            val temp = t.optDouble("battery_temp_c", 0.0)
-            val chargeMode = t.optString("charge_limit_mode").trim()
-            val paused = t.optBoolean("charge_limit_paused", false)
-            val ma = if (t.has("battery_current_ma") && !t.isNull("battery_current_ma")) " (${t.optInt("battery_current_ma")} mA)" else ""
-            val modeText = when {
-                paused && chargeMode == "discharge" -> getString(R.string.charge_status_discharge, ma)
-                paused && chargeMode == "idle" -> getString(R.string.charge_status_idle, ma)
-                t.optBoolean("is_charging") -> getString(R.string.charge_status_charging, ma)
-                else -> "${String.format(Locale.US, "%.1f", temp)}°C"
-            }
-            val icon = if (pct <= 15 || temp >= 42.0) "!" else "✓"
-            lines.add(getString(R.string.diag_health_power_fmt, icon, pct, modeText))
+        activeHealthCheckSheet = sheet
+        val dlg = sheet.show()
+        trackDialog(dlg) {
+            sheet.markDismissed()
+            if (activeHealthCheckSheet === sheet) activeHealthCheckSheet = null
         }
-        val missingPerms = mutableListOf<String>()
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            missingPerms.add("Mic")
-        }
-        if (Build.VERSION.SDK_INT >= 33 &&
-            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) {
-            missingPerms.add("Notifications")
-        }
-        lines.add(
-            if (missingPerms.isEmpty()) getString(R.string.diag_health_perms_ok)
-            else getString(R.string.diag_health_perms_missing, missingPerms.joinToString(", "))
-        )
-        val cOk = ClientService.clientMqttProbeOk
-        val cMs = ClientService.clientMqttProbeMs
-        if (cOk != null) {
-            val probeLabel = if (cOk && cMs > 0L) "${cMs} ms" else getString(R.string.conn_relay_probe_err)
-            lines.add(getString(R.string.diag_health_probe_fmt, probeLabel))
-        }
-        trackDialog(
-            AlertDialog.Builder(this)
-                .setTitle(getString(R.string.diag_health_title))
-                .setMessage(lines.joinToString("\n\n"))
-                .setPositiveButton(getString(R.string.btn_close), null)
-                .show()
-        )
     }
 
     private fun refreshServerChargeLimitSwitch() {
@@ -1140,49 +1309,45 @@ class MainActivity : AppCompatActivity() {
             sw.isChecked = prefs.serverChargeLimitEnabled
             updatingChargeLimitUi = false
         }
-        val baseTitle = getString(R.string.sw_server_charge_limit)
         val t = ClientService.lastTelemetry
         val chargeMode = t?.optString("charge_limit_mode")?.trim().orEmpty()
         val chargePaused = t?.optBoolean("charge_limit_paused", false) == true
         val isCharging = t?.optBoolean("is_charging", false) == true
-        val statusRes = when {
+        val ivChargeSub = findViewById<ImageView>(R.id.ivChargeLimitSubIcon)
+        val tvChargeSub = findViewById<TextView>(R.id.tvChargeLimitSub)
+        val subRes = when {
             !prefs.serverChargeLimitEnabled || t == null -> null
-            chargePaused && chargeMode == "discharge" -> R.string.charge_status_discharge
-            chargePaused && chargeMode == "idle" -> R.string.charge_status_idle
-            !chargePaused && (isCharging || chargeMode.isNotEmpty()) -> R.string.charge_status_charging
-            chargeMode == "discharge" -> R.string.charge_status_discharge
-            chargeMode == "idle" -> R.string.charge_status_idle
+            chargePaused && chargeMode == "discharge" -> R.string.charge_sub_discharge
+            chargePaused && chargeMode == "idle" -> R.string.charge_sub_idle
+            !chargePaused && (isCharging || chargeMode.isNotEmpty()) -> R.string.charge_sub_charging
+            chargeMode == "discharge" -> R.string.charge_sub_discharge
+            chargeMode == "idle" -> R.string.charge_sub_idle
             else -> null
         }
-        if (statusRes != null) {
+        if (subRes != null) {
             val ma = if (t != null && t.has("battery_current_ma") && !t.isNull("battery_current_ma")) {
-                " (${t.optInt("battery_current_ma")} mA)"
+                " · ${t.optInt("battery_current_ma")} mA"
             } else ""
-            val suffix = getString(statusRes, ma)
-            val full = "$baseTitle | $suffix"
-            val span = android.text.SpannableString(full)
-            val muted = ContextCompat.getColor(this, R.color.on_surface_muted)
-            span.setSpan(
-                android.text.style.ForegroundColorSpan(muted),
-                baseTitle.length,
-                full.length,
-                android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+            tvChargeSub.text = getString(subRes, ma)
+            val isEcoMode = subRes == R.string.charge_sub_discharge || subRes == R.string.charge_sub_idle
+            ivChargeSub.setImageResource(if (isEcoMode) R.drawable.ic_eco else R.drawable.ic_bolt)
+            ivChargeSub.imageTintList = ContextCompat.getColorStateList(
+                this,
+                if (isEcoMode) R.color.success else R.color.primary
             )
-            span.setSpan(
-                android.text.style.RelativeSizeSpan(0.86f),
-                baseTitle.length,
-                full.length,
-                android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
-            )
-            sw.text = span
+            ivChargeSub.visibility = View.VISIBLE
         } else {
-            sw.text = baseTitle
+            ivChargeSub.visibility = View.GONE
+            tvChargeSub.text = getString(R.string.sw_server_charge_limit_sub_off)
         }
+
+        val oemRow = findViewById<View>(R.id.llOemKillerRow)
+        val tvOemTitle = findViewById<TextView>(R.id.tvOemKillerTitle)
         val swOem = findViewById<MaterialSwitch>(R.id.swServerOemKiller)
-        val oemName = ClientService.lastTelemetry?.optString("oem_killer_name")?.trim().orEmpty()
+        val oemName = t?.optString("oem_killer_name")?.trim().orEmpty()
         if (oemName.isNotEmpty()) {
-            swOem.visibility = View.VISIBLE
-            swOem.text = getString(R.string.sw_server_oem_killer_named, oemName)
+            oemRow.visibility = View.VISIBLE
+            tvOemTitle.text = getString(R.string.sw_server_oem_killer_named, oemName)
             val oemPending = ClientService.pendingOemKillerAction
             swOem.isEnabled = !oemPending
             swOem.alpha = if (oemPending) 0.6f else 1f
@@ -1192,24 +1357,24 @@ class MainActivity : AppCompatActivity() {
                 updatingOemKillerUi = false
             }
         } else {
-            swOem.visibility = View.GONE
+            oemRow.visibility = View.GONE
         }
-        val tvUptime = findViewById<TextView>(R.id.tvServerUptime)
+
+        val strip = findViewById<View>(R.id.llServerTelemetryStrip)
         val devUp = t?.optLong("device_uptime_sec", -1L) ?: -1L
         val svcUp = t?.optLong("service_uptime_sec", -1L) ?: -1L
         if (ClientService.phoneOnline && devUp >= 0L && svcUp >= 0L) {
             val isRu = resources.configuration.locales[0]?.language.equals("ru", ignoreCase = true)
             val devModel = t?.optString("device_model")?.trim()?.takeIf { it.isNotEmpty() }
                 ?: getString(R.string.server_device_fallback)
-            tvUptime.text = getString(
-                R.string.server_uptime_fmt,
-                ClientLogic.formatUptime(svcUp, isRu),
-                devModel,
-                ClientLogic.formatUptime(devUp, isRu)
-            )
-            tvUptime.visibility = View.VISIBLE
+            findViewById<TextView>(R.id.tvServerDeviceModel).text = devModel
+            findViewById<TextView>(R.id.tvServerUptimeSvc).text =
+                getString(R.string.server_uptime_service_lbl, ClientLogic.formatUptime(svcUp, isRu))
+            findViewById<TextView>(R.id.tvServerUptimePhone).text =
+                getString(R.string.server_uptime_phone_lbl, ClientLogic.formatUptime(devUp, isRu))
+            strip.visibility = View.VISIBLE
         } else {
-            tvUptime.visibility = View.GONE
+            strip.visibility = View.GONE
         }
     }
 
@@ -1228,7 +1393,7 @@ class MainActivity : AppCompatActivity() {
         PairQr.parseJson(raw).onSuccess { p ->
             val appCtx = applicationContext
             val appPrefs = ClientPrefs(appCtx)
-            Toast.makeText(this, getString(R.string.toast_qr_exchanging, p.mode.uppercase()), Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, getString(R.string.toast_qr_exchanging, TransportProfile.shortTitle(p.mode)), Toast.LENGTH_SHORT).show()
             Thread {
                 val res = PairClaimer.claim(p)
                 res.onSuccess { g ->
@@ -1303,17 +1468,37 @@ class MainActivity : AppCompatActivity() {
                         updatingClientEnabledUi = true
                         swEnabled.isChecked = true
                         updatingClientEnabledUi = false
-                        refreshConnBackupStatus()
                         Toast.makeText(this, getString(R.string.toast_qr_paired), Toast.LENGTH_LONG).show()
                         fluidNav.selectTab(R.id.nav_call)
                     }.onFailure { err ->
-                        Toast.makeText(this, err.message ?: getString(R.string.toast_qr_error), Toast.LENGTH_LONG).show()
+                        Toast.makeText(this, localizePairError(err, R.string.toast_qr_error), Toast.LENGTH_LONG).show()
                     }
                 }
             }.start()
         }.onFailure { err ->
-            Toast.makeText(this, err.message ?: getString(R.string.toast_qr_read_error), Toast.LENGTH_LONG).show()
+            Toast.makeText(this, localizePairError(err, R.string.toast_qr_read_error), Toast.LENGTH_LONG).show()
         }
+    }
+
+    private fun localizePairError(err: Throwable, fallbackRes: Int): String = when (err) {
+        is ru.gsmbridge.shared.PairQrShared.ParseException -> when (err.code) {
+            ru.gsmbridge.shared.PairQrShared.ErrorCode.OUTDATED_QR -> getString(R.string.qr_err_outdated)
+            ru.gsmbridge.shared.PairQrShared.ErrorCode.UNKNOWN_MODE -> getString(R.string.qr_err_unknown_mode)
+            ru.gsmbridge.shared.PairQrShared.ErrorCode.MISSING_EXP -> getString(R.string.qr_err_missing_exp)
+            ru.gsmbridge.shared.PairQrShared.ErrorCode.MISSING_ADDR -> getString(R.string.qr_err_missing_addr)
+            ru.gsmbridge.shared.PairQrShared.ErrorCode.MISSING_KEY -> getString(R.string.qr_err_missing_key)
+        }
+        is PairClaimer.PairClaimException -> when (err.code) {
+            PairClaimer.ErrorCode.INVALID_P2P_ADDR -> getString(R.string.pair_err_invalid_p2p)
+            PairClaimer.ErrorCode.RESOLVE_FAILED -> getString(R.string.pair_err_resolve)
+            PairClaimer.ErrorCode.NON_TAILSCALE_P2P -> getString(R.string.pair_err_non_tailscale)
+            PairClaimer.ErrorCode.SERVER_CLOSED_PAIRING -> getString(R.string.pair_err_server_closed)
+            PairClaimer.ErrorCode.QR_USED_OR_EXPIRED -> getString(R.string.pair_err_used_or_expired)
+            PairClaimer.ErrorCode.UNREACHABLE -> getString(R.string.pair_err_unreachable, err.detail)
+            PairClaimer.ErrorCode.TIMEOUT -> getString(R.string.pair_err_timeout, err.detail)
+            PairClaimer.ErrorCode.EMPTY_RESPONSE -> getString(R.string.pair_err_empty)
+        }
+        else -> err.message ?: getString(fallbackRes)
     }
 
     private fun toggleTailscale(enable: Boolean) {
@@ -1326,6 +1511,7 @@ class MainActivity : AppCompatActivity() {
     private fun refreshHeader() {
         val dot = findViewById<View>(R.id.viewOnlineDot)
         val enabled = prefs.clientEnabled
+        val online = enabled && ClientService.phoneOnline
         val dotColor = when {
             !enabled -> R.color.on_surface_muted
             ClientService.phoneOnline -> R.color.success
@@ -1336,26 +1522,40 @@ class MainActivity : AppCompatActivity() {
         val t = ClientService.lastTelemetry
         val status = when {
             !enabled -> getString(R.string.status_off)
-            ClientService.phoneOnline -> "${getString(R.string.status_online)} · ${TransportProfile.shortTitle(prefs.connectionMode)}"
+            ClientService.phoneOnline -> TransportProfile.shortTitle(prefs.connectionMode)
             ClientService.connected && prefs.connectionMode == "vps" -> getString(R.string.status_vps_wait)
             ClientService.connected && prefs.connectionMode == "cf" -> getString(R.string.status_cf_wait)
             ClientService.connected && prefs.connectionMode == "mqtt" -> getString(R.string.status_mqtt_wait)
             else -> getString(R.string.status_offline)
         }
-        val bat = if (enabled && t != null) {
-            " · " + ClientLogic.formatBatteryBadge(
-                batteryPct = t.optInt("battery_pct"),
-                isCharging = t.optBoolean("is_charging"),
-                chargeLimitActive = t.optBoolean("charge_limit_enabled"),
-                chargePaused = t.optBoolean("charge_limit_paused")
-            )
-        } else ""
-        val netType = if (enabled && t != null) {
-            t.optString("net_type").trim().ifBlank { if (t.optBoolean("wifi_connected")) "Wi-Fi" else "" }
-        } else ""
-        val net = if (netType.isNotEmpty()) " · $netType" else ""
-        findViewById<TextView>(R.id.tvHeaderStatus).text = "$status$bat$net"
-        findViewById<TextView>(R.id.tvHeaderSims).text = prefs.activeSimSlots.joinToString("  |  ") { prefs.formatSimShort(it) }
+        findViewById<TextView>(R.id.tvHeaderStatus).text = status
+
+        val llTelemetry = findViewById<View>(R.id.llHeaderTelemetry)
+        val viewSpacer = findViewById<View>(R.id.viewHeaderSpacer)
+        if (online && t != null && t.has("battery_pct")) {
+            val pct = t.optInt("battery_pct")
+            val isCharging = t.optBoolean("is_charging")
+            val chargeLimitActive = t.optBoolean("charge_limit_enabled")
+            val chargePaused = t.optBoolean("charge_limit_paused")
+            val ivBat = findViewById<ImageView>(R.id.ivHeaderBatteryIcon)
+            val (iconRes, tintRes) = when {
+                chargeLimitActive && chargePaused -> R.drawable.ic_eco to R.color.success
+                isCharging -> R.drawable.ic_bolt to R.color.primary
+                pct in 0..ClientLogic.LOW_BATTERY_THRESHOLD_PCT -> R.drawable.ic_battery_std to R.color.danger_text
+                else -> R.drawable.ic_battery_std to R.color.on_surface_muted
+            }
+            ivBat.setImageResource(iconRes)
+            ivBat.imageTintList = ContextCompat.getColorStateList(this, tintRes)
+            val netType = t.optString("net_type").trim().ifBlank { if (t.optBoolean("wifi_connected")) "Wi-Fi" else "" }
+            findViewById<TextView>(R.id.tvHeaderTelemetry).text =
+                if (netType.isNotEmpty()) "$pct% · $netType" else "$pct%"
+            llTelemetry.visibility = View.VISIBLE
+            viewSpacer.visibility = View.GONE
+        } else {
+            llTelemetry.visibility = View.GONE
+            viewSpacer.visibility = View.VISIBLE
+        }
+        findViewById<TextView>(R.id.tvHeaderSims).text = prefs.activeSimSlots.joinToString(" | ") { prefs.formatSimShort(it) }
     }
 
     private fun makeSimPill(label: String, active: Boolean, fgRes: Int, bgRes: Int, minHeightDp: Int = 48): MaterialButton {
@@ -1470,6 +1670,7 @@ class MainActivity : AppCompatActivity() {
         val requestedSlot = smsSimSlot
         val query = smsSearchQuery.lowercase(Locale.getDefault())
         val activeSlots = prefs.activeSimSlots
+        val prevSmsSnap = smsAdapter.currentSnapshot()
         runDb {
             val slots = ClientLogic.mergeSimSlots(activeSlots, db.listSmsSimSlots())
             val unreadBySlot = db.countUnreadSmsBySlot()
@@ -1480,6 +1681,7 @@ class MainActivity : AppCompatActivity() {
                     r.optString("address").lowercase(Locale.getDefault()).contains(query) ||
                     r.optString("last_body").lowercase(Locale.getDefault()).contains(query)
             }
+            val (nextSmsSnap, smsDiff) = smsAdapter.computeUpdateOnWorker(items, prevSmsSnap)
             val totalUnread = unreadBySlot.values.sum()
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
@@ -1502,7 +1704,7 @@ class MainActivity : AppCompatActivity() {
                 if (effSlot == shownSlot) {
                     findViewById<View>(R.id.rvSmsThreads).visibility = if (items.isEmpty()) View.GONE else View.VISIBLE
                     findViewById<TextView>(R.id.tvSmsEmpty).visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
-                    smsAdapter.update(items)
+                    smsAdapter.applyPrecomputed(prevSmsSnap, nextSmsSnap, smsDiff)
                 }
                 applySmsBadge(totalUnread)
             }
@@ -1523,11 +1725,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshContacts(q: String) {
+        val prevContactsSnap = contactsAdapter.currentSnapshot()
         runDb {
             val rows = db.searchContacts(q)
+            val (nextContactsSnap, contactsDiff) = contactsAdapter.computeUpdateOnWorker(rows, prevContactsSnap)
             runOnUiThread {
                 if (!isFinishing && !isDestroyed) {
-                    contactsAdapter.update(rows)
+                    contactsAdapter.applyPrecomputed(prevContactsSnap, nextContactsSnap, contactsDiff)
                     val showEmpty = rows.isEmpty()
                     findViewById<View>(R.id.rvContacts).visibility = if (showEmpty) View.GONE else View.VISIBLE
                     findViewById<View>(R.id.llContactsEmpty).visibility = if (showEmpty) View.VISIBLE else View.GONE
@@ -1541,6 +1745,7 @@ class MainActivity : AppCompatActivity() {
         val fltMissed = historyMissedOnly
         val query = historySearchQuery.lowercase(Locale.getDefault())
         val activeSlots = prefs.activeSimSlots
+        val prevEntries = historyAdapter.currentEntriesSnapshot()
         runDb {
             val slots = ClientLogic.mergeSimSlots(activeSlots, db.listCallSimSlots())
             val effSim = reqSim?.takeIf { it in slots }
@@ -1549,12 +1754,13 @@ class MainActivity : AppCompatActivity() {
                 r.optString("contact_name").lowercase(Locale.getDefault()).contains(query) ||
                     r.optString("remote_number").lowercase(Locale.getDefault()).contains(query)
             }
+            val (nextEntries, histDiff) = historyAdapter.computeUpdateOnWorker(rows, prevEntries)
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 if (reqSim != null && reqSim !in slots) historyFilterSim = null
                 renderHistoryFilters(slots, historyFilterSim, historyMissedOnly)
                 if (effSim == historyFilterSim && fltMissed == historyMissedOnly) {
-                    historyAdapter.updateWithHeaders(rows)
+                    historyAdapter.applyPrecomputed(prevEntries, nextEntries, histDiff)
                     val showEmpty = rows.isEmpty()
                     findViewById<View>(R.id.rvHistory).visibility = if (showEmpty) View.GONE else View.VISIBLE
                     findViewById<View>(R.id.llHistoryEmpty).visibility = if (showEmpty) View.VISIBLE else View.GONE
@@ -1564,6 +1770,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderHistoryFilters(slots: List<Int>, activeSim: Int?, missedOnly: Boolean) {
+        val filtersKey = "${slots.joinToString(",")}#$activeSim#$missedOnly"
+        if (filtersKey == lastHistoryFiltersKey) return
+        lastHistoryFiltersKey = filtersKey
         val container = findViewById<LinearLayout>(R.id.llHistoryFilters)
         val d = resources.displayMetrics.density
         val gap = (6 * d).toInt()
@@ -1643,9 +1852,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        activeHealthCheckSheet?.dismiss()
+        activeHealthCheckSheet = null
         activeDialog?.dismiss()
         activeDialog = null
-        callBannerHandler.removeCallbacks(callBannerTick)
+        mainHandler.removeCallbacks(callBannerTick)
+        mainHandler.removeCallbacks(historySearchDebounce)
+        mainHandler.removeCallbacks(smsSearchDebounce)
+        mainHandler.removeCallbacks(contactSearchDebounce)
         ClientService.removeEventListener(serviceEventListener)
         if (ClientService.onLog === logListener) ClientService.onLog = null
         logListener = null

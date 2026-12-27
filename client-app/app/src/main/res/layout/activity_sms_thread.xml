@@ -10,11 +10,13 @@
     <!-- Top bar -->
     <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="60dp"
+        android:layout_height="wrap_content"
+        android:minHeight="60dp"
         android:background="@color/surface"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingHorizontal="8dp">
+        android:paddingHorizontal="8dp"
+        android:paddingVertical="6dp">
 
         <ImageButton
             android:id="@+id/btnThreadBack"
@@ -92,6 +94,7 @@
             android:layout_weight="1"
             android:background="@drawable/bg_card"
             android:hint="@string/hint_message"
+            android:inputType="textCapSentences|textMultiLine"
             android:maxLines="4"
             android:minHeight="48dp"
             android:paddingHorizontal="14dp"

@@ -237,16 +237,17 @@ class BridgeLogicTest {
         val promoted = ru.gsmbridge.shared.TransportProfile.promotePrimary(again, customMqtt)
         assertEquals(listOf("mqtt", "p2p"), promoted.map { it.type })
         assertEquals(listOf(0, 1), promoted.map { it.priority })
+        assertTrue(promoted[0].enabled)
 
-        // Move priority & toggle backup participation (primary stays enabled)
-        val moved = ru.gsmbridge.shared.TransportProfile.movePriority(withBackup, 1, -1)
-        assertEquals(listOf("mqtt", "p2p"), moved.map { it.id })
-        assertTrue(moved[0].enabled)
-        val toggledBackup = ru.gsmbridge.shared.TransportProfile.setBackupEnabled(moved, 1, false)
-        assertFalse(toggledBackup[1].enabled)
-        // Primary cannot be disabled
-        val primaryLocked = ru.gsmbridge.shared.TransportProfile.setBackupEnabled(moved, 0, false)
-        assertTrue(primaryLocked[0].enabled)
+        // promotePrimary normalizes unsorted input so backup ordering stays deterministic
+        val unsorted = listOf(
+            p2p.copy(priority = 5),
+            ru.gsmbridge.shared.TransportProfile(id = "cf", type = "cf", priority = 2, addr = "https://c.example", relayPhoneToken = "pt", relayClientToken = "ct", e2eKey = "k"),
+            customMqtt.copy(priority = 9)
+        )
+        val promotedUnsorted = ru.gsmbridge.shared.TransportProfile.promotePrimary(unsorted, customMqtt)
+        assertEquals(listOf("mqtt", "cf", "p2p"), promotedUnsorted.map { it.type })
+        assertEquals(listOf(0, 1, 2), promotedUnsorted.map { it.priority })
     }
 
     @Test
@@ -282,17 +283,15 @@ class BridgeLogicTest {
     }
 
     @Test
-    fun normalizeBatteryCurrentMa_enforcesPositiveChargeAndNegativeDischargeAcrossHals() {
+    fun normalizeBatteryCurrentWithPolarity_enforcesSignAcrossHalsAndIdle() {
         // MediaTek/Redmi inverted HAL (negative when charging, positive when discharging)
-        assertEquals(1600, ru.gsmbridge.shared.SharedHelpers.normalizeBatteryCurrentMa(-1600, isCharging = true, isDischarging = false))
-        assertEquals(-70, ru.gsmbridge.shared.SharedHelpers.normalizeBatteryCurrentMa(70, isCharging = false, isDischarging = true))
+        assertEquals(1600, ru.gsmbridge.shared.SharedHelpers.normalizeBatteryCurrentWithPolarity(-1600, chargingCurrentSign = -1, isCharging = true, isDischarging = false))
+        assertEquals(-70, ru.gsmbridge.shared.SharedHelpers.normalizeBatteryCurrentWithPolarity(70, chargingCurrentSign = -1, isCharging = false, isDischarging = true))
         // Standard Pixel/Qualcomm HAL (positive when charging, negative when discharging)
-        assertEquals(1600, ru.gsmbridge.shared.SharedHelpers.normalizeBatteryCurrentMa(1600, isCharging = true, isDischarging = false))
-        assertEquals(-70, ru.gsmbridge.shared.SharedHelpers.normalizeBatteryCurrentMa(-70, isCharging = false, isDischarging = true))
-        // Idle / bypass preserves raw reading
-        assertEquals(0, ru.gsmbridge.shared.SharedHelpers.normalizeBatteryCurrentMa(0, isCharging = false, isDischarging = false))
-
-        // Polarity-aware helper fixes sign even during idle/bypass on MediaTek
+        assertEquals(1600, ru.gsmbridge.shared.SharedHelpers.normalizeBatteryCurrentWithPolarity(1600, chargingCurrentSign = 1, isCharging = true, isDischarging = false))
+        assertEquals(-70, ru.gsmbridge.shared.SharedHelpers.normalizeBatteryCurrentWithPolarity(-70, chargingCurrentSign = 1, isCharging = false, isDischarging = true))
+        // Idle / bypass preserves zero and flips inverted MediaTek sign
+        assertEquals(0, ru.gsmbridge.shared.SharedHelpers.normalizeBatteryCurrentWithPolarity(0, chargingCurrentSign = 1, isCharging = false, isDischarging = false))
         assertEquals(-183, ru.gsmbridge.shared.SharedHelpers.normalizeBatteryCurrentWithPolarity(183, chargingCurrentSign = -1, isCharging = false, isDischarging = false))
         assertEquals(50, ru.gsmbridge.shared.SharedHelpers.normalizeBatteryCurrentWithPolarity(-50, chargingCurrentSign = -1, isCharging = false, isDischarging = false))
         assertEquals(-183, ru.gsmbridge.shared.SharedHelpers.normalizeBatteryCurrentWithPolarity(-183, chargingCurrentSign = 1, isCharging = false, isDischarging = false))
@@ -339,8 +338,13 @@ class BridgeLogicTest {
     fun sharedHelpers_sanitizeTurnUrlAndIdempotentPreferOpusFec() {
         assertEquals("turn:turn.example.com:3478", ru.gsmbridge.shared.SharedHelpers.sanitizeTurnUrl("  turn:turn.example.com:3478 "))
         assertEquals("turns:t.example:5349?transport=tcp", ru.gsmbridge.shared.SharedHelpers.sanitizeTurnUrl("turns:t.example:5349?transport=tcp"))
+        assertEquals("turn:[2001:db8::1]:3478", ru.gsmbridge.shared.SharedHelpers.sanitizeTurnUrl("turn:[2001:db8::1]:3478"))
         assertNull(ru.gsmbridge.shared.SharedHelpers.sanitizeTurnUrl("turn.example.com:3478"))
         assertNull(ru.gsmbridge.shared.SharedHelpers.sanitizeTurnUrl("http://bad.example"))
+        assertNull(ru.gsmbridge.shared.SharedHelpers.sanitizeTurnUrl("stun:stun.example.com:3478"))
+        assertNull(ru.gsmbridge.shared.SharedHelpers.sanitizeTurnUrl("turn://bad.example:3478"))
+        assertNull(ru.gsmbridge.shared.SharedHelpers.sanitizeTurnUrl("turn:t.example:99999"))
+        assertNull(ru.gsmbridge.shared.SharedHelpers.sanitizeTurnUrl("turn:t.example:0"))
         assertNull(ru.gsmbridge.shared.SharedHelpers.sanitizeTurnUrl("turn:a:3478,turn:b:3478"))
 
         val sdp = "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=rtpmap:111 opus/48000/2\r\na=fmtp:111 minptime=10;useinbandfec=1\r\n"
@@ -357,5 +361,130 @@ class BridgeLogicTest {
         assertEquals("Pixel 7", BridgeService.formatDeviceModel("Pixel 7", "panther", "Google"))
         assertEquals("Sony X1", BridgeService.formatDeviceModel("X1", "x1", "Sony"))
         assertEquals("begonia", BridgeService.formatDeviceModel("", "begonia", ""))
+    }
+
+    @Test
+    fun bridgeConfig_resolveDefaultMode_picksMqttWhenTailscaleAbsent() {
+        assertEquals("mqtt", BridgeConfig.resolveDefaultMode(null, null))
+        assertEquals("mqtt", BridgeConfig.resolveDefaultMode("", ""))
+        assertEquals("p2p", BridgeConfig.resolveDefaultMode(null, "100.81.85.11"))
+        assertEquals("cf", BridgeConfig.resolveDefaultMode("cf", null))
+        assertEquals("p2p", BridgeConfig.resolveDefaultMode("p2p", null))
+    }
+
+    @Test
+    fun offlineRaceDecision_lifecycleTriggersCollapsesAndFallsBackCleanly() {
+        // Online or single-channel: never start race
+        assertEquals(
+            BridgeService.OfflineRaceDecision.NONE,
+            BridgeService.decideOfflineRaceAction(
+                pcOnline = true, enabledCount = 3, offlineDurationMs = 20_000L,
+                raceActive = false, raceDurationMs = 0L, raceCollapsed = false, forceImmediate = false
+            )
+        )
+        assertEquals(
+            BridgeService.OfflineRaceDecision.NONE,
+            BridgeService.decideOfflineRaceAction(
+                pcOnline = false, enabledCount = 1, offlineDurationMs = 20_000L,
+                raceActive = false, raceDurationMs = 0L, raceCollapsed = false, forceImmediate = true
+            )
+        )
+        // Below 6s grace without forceImmediate: wait
+        assertEquals(
+            BridgeService.OfflineRaceDecision.NONE,
+            BridgeService.decideOfflineRaceAction(
+                pcOnline = false, enabledCount = 3, offlineDurationMs = 5_000L,
+                raceActive = false, raceDurationMs = 0L, raceCollapsed = false, forceImmediate = false
+            )
+        )
+        // Server Tailscale dropped (forceImmediate=true): start race at 0s
+        assertEquals(
+            BridgeService.OfflineRaceDecision.START_RACE,
+            BridgeService.decideOfflineRaceAction(
+                pcOnline = false, enabledCount = 3, offlineDurationMs = 0L,
+                raceActive = false, raceDurationMs = 0L, raceCollapsed = false, forceImmediate = true
+            )
+        )
+        // Normal offline >= 6s: start race
+        assertEquals(
+            BridgeService.OfflineRaceDecision.START_RACE,
+            BridgeService.decideOfflineRaceAction(
+                pcOnline = false, enabledCount = 3, offlineDurationMs = 6_000L,
+                raceActive = false, raceDurationMs = 0L, raceCollapsed = false, forceImmediate = false
+            )
+        )
+        // While race active < 3m: hold steady
+        assertEquals(
+            BridgeService.OfflineRaceDecision.NONE,
+            BridgeService.decideOfflineRaceAction(
+                pcOnline = false, enabledCount = 3, offlineDurationMs = 90_000L,
+                raceActive = true, raceDurationMs = 84_000L, raceCollapsed = false, forceImmediate = false
+            )
+        )
+        // Race active >= 3m: collapse to battery-saving standby
+        assertEquals(
+            BridgeService.OfflineRaceDecision.COLLAPSE_TO_STANDBY,
+            BridgeService.decideOfflineRaceAction(
+                pcOnline = false, enabledCount = 3, offlineDurationMs = 190_000L,
+                raceActive = true, raceDurationMs = 180_000L, raceCollapsed = false, forceImmediate = false
+            )
+        )
+        // After collapse: fall back to single-active canonical UTC slots
+        assertEquals(
+            BridgeService.OfflineRaceDecision.FALLBACK_UTC_SLOT,
+            BridgeService.decideOfflineRaceAction(
+                pcOnline = false, enabledCount = 3, offlineDurationMs = 210_000L,
+                raceActive = false, raceDurationMs = 0L, raceCollapsed = true, forceImmediate = false
+            )
+        )
+    }
+
+    @Test
+    fun clientOfflineSweep_skipsDisabledVpnAndDeprioritizesCooldownWithoutFightingPriority() {
+        val p2p = ru.gsmbridge.shared.TransportProfile(id = "p2p", type = "p2p", priority = 0, addr = "100.64.0.1:8765", e2eKey = "k")
+        val cf = ru.gsmbridge.shared.TransportProfile(id = "cf", type = "cf", priority = 1, addr = "https://c.example", relayClientToken = "ct", e2eKey = "k")
+        val mqtt = ru.gsmbridge.shared.TransportProfile(id = "mqtt", type = "mqtt", priority = 2, e2eKey = "k")
+        val all = listOf(p2p, cf, mqtt)
+
+        // When p2p is skipped (VPN down), jumps off p2p immediately to cf even at t=0
+        val pick1 = ru.gsmbridge.shared.FailoverScheduler.selectClientOfflineSweepProfile(
+            enabledProfiles = all,
+            currentProfileId = "p2p",
+            attemptStartedMs = 10_000L,
+            nowMs = 10_500L,
+            skippedTypes = setOf("p2p")
+        )
+        assertEquals("cf", pick1?.id)
+
+        // While on cf for <7s, stays on cf (never fights Auto-Priority!)
+        val pick2 = ru.gsmbridge.shared.FailoverScheduler.selectClientOfflineSweepProfile(
+            enabledProfiles = all,
+            currentProfileId = "cf",
+            attemptStartedMs = 10_000L,
+            nowMs = 14_000L,
+            skippedTypes = setOf("p2p")
+        )
+        assertEquals("cf", pick2?.id)
+
+        // After 7s on cf, rotates to mqtt (never back to skipped p2p)
+        val pick3 = ru.gsmbridge.shared.FailoverScheduler.selectClientOfflineSweepProfile(
+            enabledProfiles = all,
+            currentProfileId = "cf",
+            attemptStartedMs = 10_000L,
+            nowMs = 17_500L,
+            skippedTypes = setOf("p2p")
+        )
+        assertEquals("mqtt", pick3?.id)
+
+        // When cf is in cooldown and p2p is skipped, stays exclusively on mqtt
+        val pick4 = ru.gsmbridge.shared.FailoverScheduler.selectClientOfflineSweepProfile(
+            enabledProfiles = all,
+            currentProfileId = "cf",
+            attemptStartedMs = 10_000L,
+            nowMs = 11_000L,
+            skippedTypes = setOf("p2p"),
+            cooldownTypes = setOf("cf")
+        )
+        assertEquals("mqtt", pick4?.id)
     }
 }

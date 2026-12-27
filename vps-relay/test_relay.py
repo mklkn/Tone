@@ -254,6 +254,80 @@ def main() -> None:
             relay.COTURN_URLS = orig_urls
             relay.COTURN_SECRET = orig_secret
 
+        # 7. Phone replacement closes previous phone socket with code 4000 and reason "replaced"
+        with c.websocket_connect("/ws/bridge/phone", headers=ph) as pw1:
+            pw1.receive_json()
+            with c.websocket_connect("/ws/bridge/phone", headers=ph) as pw2:
+                pw2.receive_json()
+                try:
+                    pw1.receive_text()
+                    raise AssertionError("Old phone socket should be closed on replacement")
+                except WebSocketDisconnect as e:
+                    assert e.code == 4000, e.code
+                    assert e.reason == "replaced", e.reason
+
+        # 8. Oversized main and pair frames are dropped without breaking the connection
+        with c.websocket_connect("/ws/bridge/phone", headers=ph) as pw:
+            pw.receive_json()
+            with c.websocket_connect("/ws/bridge/web", headers=wh) as w1:
+                w1.receive_json()
+                pw.receive_json()
+                pw.send_text("X" * (relay.MAX_WS_MSG_BYTES + 1))
+                pw.send_text("v1:AFTER_OVERSIZE==")
+                assert w1.receive_text() == "v1:AFTER_OVERSIZE=="
+
+        pair_room2 = "abcdef0123456789abcdef0123456789"
+        with c.websocket_connect(f"/ws/bridge/pair?room={pair_room2}&role=server", headers=ph) as ps:
+            with c.websocket_connect(f"/ws/bridge/pair?room={pair_room2}&role=client") as pc:
+                pc.send_text("Y" * (relay.MAX_PAIR_MSG_BYTES + 1))
+                pc.send_text("PAIR_OK_AFTER_OVERSIZE")
+                assert ps.receive_text() == "PAIR_OK_AFTER_OVERSIZE"
+
+        # 9. PairSession uses monotonic clock expiry and rejects expired client attach
+        orig_ttl = relay.PAIR_TTL_S
+        try:
+            relay.PAIR_TTL_S = 1
+            pair_room3 = "11112222333344445555666677778888"
+            with c.websocket_connect(f"/ws/bridge/pair?room={pair_room3}&role=server", headers=ph) as ps:
+                assert relay.hub.pair_session is not None
+                relay.hub.pair_session.expires_at = relay.time.monotonic() - 0.1
+                try:
+                    with c.websocket_connect(f"/ws/bridge/pair?room={pair_room3}&role=client") as ws:
+                        ws.receive_text()
+                    raise AssertionError("Expired pair room should reject client")
+                except WebSocketDisconnect as e:
+                    assert e.code == 4410, e.code
+        finally:
+            relay.PAIR_TTL_S = orig_ttl
+
+        # 10. Slow-client queue overflow evicts slow client without blocking healthy client
+        import asyncio
+
+        class _DummyWs:
+            def __init__(self) -> None:
+                self.closed: list[tuple[int, str]] = []
+
+            async def close(self, code: int = 1000, reason: str = "") -> None:
+                self.closed.append((code, reason))
+
+        async def _verify_slow_eviction() -> None:
+            test_hub = relay.RelayHub()
+            slow_ws = _DummyWs()
+            fast_ws = _DummyWs()
+            slow_entry = relay.ClientConn(cid="slow", ws=slow_ws, queue=asyncio.Queue(maxsize=2))
+            fast_entry = relay.ClientConn(cid="fast", ws=fast_ws, queue=asyncio.Queue(maxsize=4))
+            test_hub.clients["slow"] = slow_entry
+            test_hub.clients["fast"] = fast_entry
+            for idx in range(3):
+                await test_hub.broadcast_clients_raw(f"v1:MSG_{idx}==")
+            await asyncio.sleep(0)
+            assert "slow" not in test_hub.clients
+            assert "fast" in test_hub.clients
+            assert fast_entry.queue.qsize() == 3
+            assert slow_ws.closed and slow_ws.closed[0][0] == 1008
+
+        asyncio.run(_verify_slow_eviction())
+
     print("ALL TONE RELAY SMOKE TESTS PASSED!")
 
 

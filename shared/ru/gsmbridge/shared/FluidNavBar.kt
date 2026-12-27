@@ -188,6 +188,7 @@ class FluidNavBar @JvmOverloads constructor(
             val slot = FrameLayout(context).apply {
                 isClickable = true
                 isFocusable = true
+                this.isSelected = isSelected
                 contentDescription = spec.label
                 clipChildren = false
                 clipToPadding = false
@@ -341,11 +342,18 @@ class FluidNavBar @JvmOverloads constructor(
             row.layoutParams = rowLp
         }
         holders.forEachIndexed { idx, h ->
+            val active = idx == activeIdx
             val w = widths[idx]
             h.root.layoutParams = (h.root.layoutParams as LinearLayout.LayoutParams).apply { width = w }
-            val tx = iconOffsetFor(w, idx == activeIdx)
+            h.root.isSelected = active
+            val tx = iconOffsetFor(w, active)
             h.icon.translationX = tx
+            h.icon.setColorFilter(if (active) activeFgColor else inactiveFgColor)
+            h.label.alpha = if (active) 1f else 0f
+            h.label.isHorizontalFadingEdgeEnabled = false
             h.badge.translationX = tx
+            h.badge.scaleX = 1f
+            h.badge.scaleY = 1f
         }
         pillView.layoutParams = (pillView.layoutParams as LayoutParams).apply { width = widths[activeIdx] }
         pillView.translationX = pillXFor(widths, activeIdx)
@@ -357,14 +365,7 @@ class FluidNavBar @JvmOverloads constructor(
         val targetWidths = computeSlotWidths(toIdx)
 
         if (!spatial) {
-            holders.forEachIndexed { idx, h ->
-                val active = idx == toIdx
-                h.icon.setColorFilter(if (active) activeFgColor else inactiveFgColor)
-                h.label.animate().cancel()
-                h.label.isHorizontalFadingEdgeEnabled = false
-                h.label.animate().alpha(if (active) 1f else 0f)
-                    .setDuration(MotionTokens.DUR_FAST).start()
-            }
+            holders.forEach { it.label.animate().cancel() }
             applyLayoutSnapshot(targetWidths, toIdx)
             return
         }
@@ -379,9 +380,11 @@ class FluidNavBar @JvmOverloads constructor(
 
         // Decoupled two-phase label choreography (0..140ms exit, 140..420ms reveal).
         holders.forEachIndexed { idx, h ->
-            h.icon.setColorFilter(if (idx == toIdx) activeFgColor else inactiveFgColor)
+            val active = idx == toIdx
+            h.root.isSelected = active
+            h.icon.setColorFilter(if (active) activeFgColor else inactiveFgColor)
             h.label.animate().cancel()
-            if (idx == toIdx) {
+            if (active) {
                 h.label.isHorizontalFadingEdgeEnabled = true
                 h.label.alpha = 0f
                 h.label.animate()

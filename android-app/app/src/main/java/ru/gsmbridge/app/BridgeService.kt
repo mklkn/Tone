@@ -24,6 +24,7 @@ import android.telephony.SmsManager
 import androidx.core.app.NotificationCompat
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -42,12 +43,14 @@ import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 import org.webrtc.PeerConnection
+import ru.gsmbridge.shared.ChannelProbes
 import ru.gsmbridge.shared.FailoverScheduler
 import ru.gsmbridge.shared.MqttE2eClient
 import ru.gsmbridge.shared.MqttE2eCodec
 import ru.gsmbridge.shared.ReplayGuard
 import ru.gsmbridge.shared.SharedHelpers
 import ru.gsmbridge.shared.TransportProfile
+import ru.gsmbridge.shared.TurnProfile
 import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
@@ -59,6 +62,8 @@ import java.util.concurrent.atomic.AtomicInteger
 
 class BridgeService : Service() {
 
+    internal enum class OfflineRaceDecision { NONE, START_RACE, COLLAPSE_TO_STANDBY, FALLBACK_UTC_SLOT }
+
     companion object {
         const val CHANNEL_ID = "gsm_bridge_channel"
         const val NOTIF_ID = 1001
@@ -67,8 +72,11 @@ class BridgeService : Service() {
         const val ACTION_RELOAD_TRANSPORT = "ru.gsmbridge.app.RELOAD_TRANSPORT"
         private const val RECONNECT_DELAY_MS = 5_000L
         private const val ICE_REFRESH_INTERVAL_MS = 30 * 60_000L
+        private const val CF_ICE_BG_REFRESH_MS = 4 * 3600_000L
+        private const val CF_ICE_CACHE_TTL_MS = 20 * 3600_000L
         private const val MAX_PENDING_SMS = 50
-        private const val PRE_CONNECT_TTL_MS = 15_000L
+        private const val PENDING_SMS_MAX_AGE_MS = 24 * 3600_000L
+        private const val PRE_CONNECT_TTL_MS = 18_000L
         private const val PRE_OFFER_ICE_TTL_MS = 30_000L
         private const val PRE_OFFER_ICE_MAX_PER_CALL = 32
         private const val PRE_OFFER_ICE_MAX_CALLS = 8
@@ -99,6 +107,32 @@ class BridgeService : Service() {
             instance?.chargeLimit?.resetSupport()
         }
 
+        internal fun shouldForwardLogToPeer(mode: String, msg: String): Boolean {
+            val isRtcOrPre = msg.contains("WebRTC", ignoreCase = true) || msg.contains("Pre-connect", ignoreCase = true)
+            if (!isRtcOrPre) return false
+            if (mode == "p2p") return true
+            // Keep relay WebRTC signaling compact (<16 KB ISP limit): forward milestones, keep per-candidate spam in server.log.
+            return msg.contains("offer received", ignoreCase = true) ||
+                msg.contains("ICE: CONNECTED", ignoreCase = true) ||
+                msg.contains("ICE: FAILED", ignoreCase = true) ||
+                msg.contains("ICE: DISCONNECTED", ignoreCase = true) ||
+                msg.contains("handleOffer err", ignoreCase = true) ||
+                msg.contains("Pre-connect", ignoreCase = true) ||
+                msg.contains("decrypt or replay drop", ignoreCase = true)
+        }
+
+        internal fun shouldSendPeriodicTelemetry(
+            mode: String,
+            lastSentMonoMs: Long,
+            nowMonoMs: Long,
+            lastSignature: String,
+            currentSignature: String
+        ): Boolean {
+            if (mode != "cf" && mode != "mqtt") return true
+            if (lastSentMonoMs == 0L || currentSignature != lastSignature) return true
+            return (nowMonoMs - lastSentMonoMs) >= 60_000L
+        }
+
         internal fun formatDeviceModel(model: String?, device: String?, manufacturer: String?): String {
             val raw = model?.trim().orEmpty().ifBlank { device?.trim().orEmpty() }
             if (raw.isBlank()) return ""
@@ -109,12 +143,39 @@ class BridgeService : Service() {
                 raw
             }
         }
+
+        internal fun decideOfflineRaceAction(
+            pcOnline: Boolean,
+            enabledCount: Int,
+            offlineDurationMs: Long,
+            raceActive: Boolean,
+            raceDurationMs: Long,
+            raceCollapsed: Boolean,
+            forceImmediate: Boolean
+        ): OfflineRaceDecision {
+            if (pcOnline || enabledCount <= 1) return OfflineRaceDecision.NONE
+            if (raceActive) {
+                return if (raceDurationMs >= FailoverScheduler.OFFLINE_RACE_MAX_DURATION_MS) {
+                    OfflineRaceDecision.COLLAPSE_TO_STANDBY
+                } else {
+                    OfflineRaceDecision.NONE
+                }
+            }
+            if (raceCollapsed) return OfflineRaceDecision.FALLBACK_UTC_SLOT
+            if (forceImmediate || offlineDurationMs >= FailoverScheduler.OFFLINE_RACE_TRIGGER_MS) {
+                return OfflineRaceDecision.START_RACE
+            }
+            return OfflineRaceDecision.NONE
+        }
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val rtcExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "tone-rtc") }
     private val rtcDispatcher = rtcExecutor.asCoroutineDispatcher()
+    private val logExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "tone-log") }
+    private val serverLogStore by lazy { ServerLogStore(File(filesDir, "server.log")) }
     private val transportLock = Any()
+    private val pairLock = Any()
     private val pairStore = PairQr.OneTimePairStore()
     private var pairMqttClient: MqttE2eClient? = null
     private var pairCfSocket: WebSocket? = null
@@ -125,11 +186,13 @@ class BridgeService : Service() {
     private lateinit var telephony: TelephonyController
     private lateinit var webRtc: WebRtcBridge
     private lateinit var diagEcho: DiagEchoBridge
+    private lateinit var otaReceiver: OtaDataChannelReceiver
     private lateinit var chargeLimit: ChargeLimitController
 
     @Volatile private var relayClient: CfE2eWsClient? = null
     @Volatile private var mqttClient: MqttE2eClient? = null
     @Volatile private var p2pServer: P2pWsServer? = null
+    @Volatile private var stunServer: P2pStunServer? = null
     @Volatile private var probeP2pServer: P2pWsServer? = null
     @Volatile private var probeTargetProfile: TransportProfile? = null
     @Volatile private var updateServer: BridgeUpdateServer? = null
@@ -150,6 +213,15 @@ class BridgeService : Service() {
     @Volatile private var pendingSwitchRollbackProfile: TransportProfile? = null
     @Volatile private var clientOfflineSinceMs: Long = 0L
     @Volatile private var lastMqttClientSeenMs: Long = 0L
+    @Volatile private var raceStartedMonoMs: Long = 0L
+    @Volatile private var raceCollapsedForOutage: Boolean = false
+    private val raceRelayClients = LinkedHashMap<String, Pair<TransportProfile, CfE2eWsClient>>()
+    private var raceMqttPair: Pair<TransportProfile, MqttE2eClient>? = null
+    private var raceP2pPair: Pair<TransportProfile, P2pWsServer>? = null
+    private val raceRelayClientTokens = ConcurrentHashMap<String, String>()
+    private val serverChannelHealth = ConcurrentHashMap<String, Boolean>()
+    private val serverChannelHealthCheckedMonoMs = ConcurrentHashMap<String, Long>()
+    private val serverChannelHealthProbing = AtomicBoolean(false)
     private data class PendingPreConnect(
         val callId: String,
         val intent: String,
@@ -178,13 +250,24 @@ class BridgeService : Service() {
     @Volatile private var mqttProbeOk: Boolean? = null
     @Volatile private var mqttProbeMs: Long = -1L
     @Volatile private var dynamicIceServers: List<PeerConnection.IceServer> = emptyList()
-    private val pendingSmsParts = ConcurrentHashMap<String, AtomicInteger>()
-    private val pendingSmsFailed = ConcurrentHashMap.newKeySet<String>()
+    @Volatile private var dynamicIceUpdatedMonoMs: Long = 0L
+    @Volatile private var cachedCfTurnIce: List<PeerConnection.IceServer> = emptyList()
+    @Volatile private var clientSupportsSmsAck: Boolean = false
+    private data class PendingSmsTracker(val remaining: AtomicInteger, val createdMonoMs: Long)
+    private val unackedSmsJobs = ConcurrentHashMap<String, Job>()
+    private val pendingSmsParts = ConcurrentHashMap<String, PendingSmsTracker>()
+    private val pendingSmsFailed = ConcurrentHashMap<String, Long>()
     private val pendingSmsLock = Any()
     private val flushingPendingSms = AtomicBoolean(false)
     private val pendingSmsFile by lazy { File(filesDir, "pending_sms.json") }
 
-    private fun monoMs(): Long = System.nanoTime() / 1_000_000L
+    private fun monoMs(): Long = SharedHelpers.monoMs()
+
+    private fun pruneStalePendingSmsParts(now: Long = monoMs()) {
+        val cutoff = now - 5 * 60_000L
+        pendingSmsParts.entries.removeIf { it.value.createdMonoMs < cutoff }
+        pendingSmsFailed.entries.removeIf { it.value < cutoff }
+    }
 
     private fun maskPhone(raw: String): String {
         val clean = raw.trim()
@@ -195,8 +278,10 @@ class BridgeService : Service() {
         override fun onReceive(context: Context, intent: Intent) {
             val extId = intent.getStringExtra("external_id") ?: return
             val total = intent.getIntExtra("parts_total", 1).coerceAtLeast(1)
+            val now = monoMs()
+            pruneStalePendingSmsParts(now)
             val failedNow = resultCode != Activity.RESULT_OK
-            if (failedNow && pendingSmsFailed.add(extId)) {
+            if (failedNow && pendingSmsFailed.putIfAbsent(extId, now) == null) {
                 val err = when (resultCode) {
                     SmsManager.RESULT_ERROR_NO_SERVICE -> "NO_SERVICE"
                     SmsManager.RESULT_ERROR_RADIO_OFF -> "RADIO_OFF"
@@ -211,10 +296,11 @@ class BridgeService : Service() {
                 })
                 emitLog("SMS send failed ($err)")
             }
-            val left = pendingSmsParts.computeIfAbsent(extId) { AtomicInteger(total) }.decrementAndGet()
+            val tracker = pendingSmsParts.computeIfAbsent(extId) { PendingSmsTracker(AtomicInteger(total), now) }
+            val left = tracker.remaining.decrementAndGet()
             if (left <= 0) {
                 pendingSmsParts.remove(extId)
-                if (!pendingSmsFailed.remove(extId) && !failedNow) {
+                if (pendingSmsFailed.remove(extId) == null && !failedNow) {
                     sendPeer("sms.status", JSONObject().apply {
                         put("external_id", extId)
                         put("status", "sent")
@@ -232,6 +318,10 @@ class BridgeService : Service() {
         config = BridgeConfig(this)
         config.migrateLegacyVpsTokenIfNeeded()
         config.syncLegacyFieldsIntoProfiles(makeCurrentPrimary = false)
+        clientSupportsSmsAck = config.clientSupportsSmsAck
+        val currentBootCount = runCatching {
+            android.provider.Settings.Global.getInt(contentResolver, android.provider.Settings.Global.BOOT_COUNT, -1)
+        }.getOrDefault(-1)
         chargeLimit = ChargeLimitController(
             isEnabled = { config.chargeLimitEnabled },
             setEnabledConfig = { config.chargeLimitEnabled = it },
@@ -239,6 +329,9 @@ class BridgeService : Service() {
             initialMode = config.chargeLimitModeState,
             initialLastTarget = config.lastChargeTargetState,
             initialUnsupported = chargeLimitUnsupported,
+            initialBootCount = config.chargeLimitBootCount,
+            currentBootCount = currentBootCount,
+            onBootCountChanged = { config.chargeLimitBootCount = it },
             persistState = { paused, mode, target ->
                 config.chargeLimitPausedState = paused
                 config.chargeLimitModeState = mode
@@ -250,7 +343,7 @@ class BridgeService : Service() {
             setCharging = { enabled, skip, pref, mode ->
                 RootHelper.setChargingEnabled(enabled, skip, pref, mode)
             },
-            isDischargingNow = { RootHelper.isDischargingNow(this, chargeLimitPaused = chargeLimit.paused == true) },
+            isDischargingNow = { RootHelper.isDischargingNow(this, chargeLimitPaused = chargeLimit.isPauseOrProbing) },
             restoreAllCharging = { RootHelper.restoreAllChargingNodes() },
             onLog = { emitLog(it) }
         )
@@ -260,18 +353,29 @@ class BridgeService : Service() {
         activeMode = config.mode
         activeProfileId = config.activeProfileId.ifBlank { activeMode }
         activeBearerToken = config.bearerToken
+        loadCachedCfTurnFromConfig()
         clientOfflineSinceMs = monoMs()
         dualSim = DualSimManager(this)
         telephony = TelephonyController(this, dualSim)
         webRtc = WebRtcBridge(
             context = this,
-            sendSignal = { type, payload -> sendPeer(type, payload) },
+            sendSignal = { type, payload ->
+                if (type == "webrtc.ice" && SharedHelpers.shouldSkipIceCandidateForRelay(activeMode, payload.optString("candidate"))) {
+                    return@WebRtcBridge
+                }
+                sendPeer(type, payload)
+            },
             onLog = { emitLog(it) },
             onIceConnected = { cid -> scope.launch(rtcDispatcher) { handlePreConnectIceReady(cid) } }
         )
         diagEcho = DiagEchoBridge.acquire(
             context = this,
-            sendSignal = { type, payload -> sendPeer(type, payload) },
+            sendSignal = { type, payload ->
+                if (type == "webrtc.ice" && SharedHelpers.shouldSkipIceCandidateForRelay(activeMode, payload.optString("candidate"))) {
+                    return@acquire
+                }
+                sendPeer(type, payload)
+            },
             onLog = { emitLog(it) },
             onIceConnected = { cid ->
                 scope.launch {
@@ -286,6 +390,16 @@ class BridgeService : Service() {
                     emitLog("Diag echo call active ($cid)")
                 }
             }
+        )
+        otaReceiver = OtaDataChannelReceiver(
+            context = this,
+            sendSignal = { type, payload ->
+                if (type == "ota.rtc_ice" && SharedHelpers.shouldSkipIceCandidateForRelay(activeMode, payload.optString("candidate"))) {
+                    return@OtaDataChannelReceiver
+                }
+                sendPeer(type, payload)
+            },
+            onLog = { emitLog(it) }
         )
 
         createNotificationChannel()
@@ -306,7 +420,10 @@ class BridgeService : Service() {
             val carrier = dualSim.getCarrierNameForSlot(slot) ?: ""
             val subId = dualSim.getSubscriptionIdForSlot(slot) ?: -1
             if (event == "call.incoming") {
-                if (activeMode == "cf" || activeMode == "vps") relayClient?.requestIceRefresh()
+                if (activeMode == "cf") {
+                    relayClient?.rotateIfBytesAtLeast(CfE2eWsClient.CF_ROTATE_PRECALL_BYTES)
+                }
+                maybeRequestRelayIceRefresh()
                 val contactName = telephony.lookupContactName(number)
                 sendPeer("call.incoming", JSONObject().apply {
                     put("call_id", callId)
@@ -376,7 +493,6 @@ class BridgeService : Service() {
             mqttProbeMs = res.rttMs
             lastMqttProbeOk = res.ok
             lastMqttProbeMs = res.rttMs
-            emitLog("Tone Relay probe: ok=${res.ok} (${if (res.ok) "${res.rttMs}ms" else res.detail})")
             if (pcOnline) sendPeer("phone.telemetry", buildTelemetry())
         }
     }
@@ -483,17 +599,345 @@ class BridgeService : Service() {
     }
 
     private fun stopCurrentTransportLocked() {
+        stopOfflineRaceLocked(resetCollapsed = true)
         stopProbeP2pLocked()
         stopNonP2pTransportsLocked()
         p2pRetryJob?.cancel()
         p2pRetryJob = null
         updateServer?.stop()
         updateServer = null
+        stunServer?.stop()
+        stunServer = null
         runCatching { p2pServer?.stop(400) }
         p2pServer = null
         wssConnected = false
         pcOnline = false
         lastClientCount = 0
+    }
+
+    private fun recordServerChannelHealth(type: String, ok: Boolean) {
+        if (type != "cf" && type != "vps") return
+        serverChannelHealth[type] = ok
+        serverChannelHealthCheckedMonoMs[type] = monoMs()
+    }
+
+    private fun maybeProbeBackupServerChannelsAsync() {
+        if (!isRunning || !pcOnline || BridgeInCallService.currentCall != null) return
+        val now = monoMs()
+        val candidates = config.getTransportProfiles().filter { prof ->
+            prof.enabled && (prof.type == "cf" || prof.type == "vps") &&
+                prof.id != activeProfileId && prof.isValidForServer() &&
+                (now - (serverChannelHealthCheckedMonoMs[prof.type] ?: 0L)) >= 5 * 60_000L
+        }
+        if (candidates.isEmpty() || !serverChannelHealthProbing.compareAndSet(false, true)) return
+        scope.launch {
+            try {
+                for (prof in candidates) {
+                    if (!isRunning) break
+                    val res = ChannelProbes.probeHttpHealth(prof.addr, timeoutMs = 4_000L)
+                    recordServerChannelHealth(prof.type, res.ok)
+                }
+            } finally {
+                serverChannelHealthProbing.set(false)
+            }
+        }
+    }
+
+    private fun stopOfflineRaceLocked(resetCollapsed: Boolean = false) {
+        val relays = raceRelayClients.values.map { it.second }.toList()
+        raceRelayClients.clear()
+        val mqtt = raceMqttPair?.second
+        raceMqttPair = null
+        val p2p = raceP2pPair?.second
+        raceP2pPair = null
+        raceRelayClientTokens.clear()
+        raceStartedMonoMs = 0L
+        if (resetCollapsed) raceCollapsedForOutage = false
+        if (relays.isNotEmpty() || mqtt != null || p2p != null) {
+            scope.launch {
+                relays.forEach { runCatching { it.disconnect() } }
+                runCatching { mqtt?.disconnect() }
+                runCatching { p2p?.stop(400) }
+            }
+        }
+    }
+
+    private fun startOfflineRaceLocked(enabled: List<TransportProfile>) {
+        if (!isRunning || raceStartedMonoMs > 0L) return
+        val standby = enabled.filter { it.id != activeProfileId }
+        if (standby.isEmpty()) return
+        raceStartedMonoMs = monoMs()
+        val startedLabels = mutableListOf<String>()
+        for (prof in standby) {
+            when (prof.type) {
+                "cf", "vps" -> {
+                    val mode = prof.type
+                    val label = if (mode == "vps") "VPS" else "Cloudflare"
+                    var c: CfE2eWsClient? = null
+                    val created = CfE2eWsClient(
+                        config = config,
+                        mode = mode,
+                        profile = prof,
+                        onControl = { type, p ->
+                            val cur = c ?: return@CfE2eWsClient
+                            if (relayClient === cur) {
+                                handleActiveRelayControl(mode, label, type, p)
+                            } else if (raceRelayClients[prof.id]?.second === cur) {
+                                if (type == "relay.welcome") {
+                                    val ct = p.optString("client_token").trim()
+                                    if (ct.isNotBlank()) raceRelayClientTokens[prof.id] = ct
+                                    p.optJSONArray("ice_servers")?.let { parseIceServers(it) }
+                                    if (p.optBoolean("pc_online", false)) {
+                                        cur.send("phone.telemetry", buildTelemetry())
+                                    }
+                                } else if (type == "relay.presence" && p.optBoolean("online", false)) {
+                                    cur.send("phone.telemetry", buildTelemetry())
+                                }
+                            }
+                        },
+                        onMessage = { type, payload ->
+                            val cur = c ?: return@CfE2eWsClient
+                            if (relayClient === cur) {
+                                handleActiveRelayMessage(type, payload)
+                            } else if (raceRelayClients[prof.id]?.second === cur) {
+                                promoteOfflineRaceWinner(prof, type, payload)
+                            }
+                        },
+                        onStateChange = { connected, detail ->
+                            val cur = c ?: return@CfE2eWsClient
+                            recordServerChannelHealth(mode, connected)
+                            if (relayClient === cur) {
+                                handleActiveRelayState(mode, label, cur, connected, detail)
+                            } else if (raceRelayClients[prof.id]?.second === cur) {
+                                if (connected) emitLog("[Race] $detail")
+                            }
+                        },
+                        onLog = { msg ->
+                            val cur = c
+                            if (cur != null && relayClient === cur) emitLog(msg)
+                        }
+                    )
+                    c = created
+                    raceRelayClients[prof.id] = prof to created
+                    created.connect()
+                    startedLabels.add(prof.displayTitle())
+                }
+                "mqtt" -> {
+                    if (mqttClient == null && raceMqttPair == null) {
+                        var c: MqttE2eClient? = null
+                        val created = MqttE2eClient(
+                            role = "server",
+                            secret = prof.e2eKey.ifBlank { config.bearerToken },
+                            customBrokerUrl = prof.mqttBrokerUrl,
+                            initialBrokerIdx = config.lastWorkingMqttBrokerIdx,
+                            onBrokerConfirmed = { idx -> config.lastWorkingMqttBrokerIdx = idx },
+                            onMessage = { type, payload ->
+                                val cur = c ?: return@MqttE2eClient
+                                if (mqttClient === cur) {
+                                    handleActiveMqttMessage(type, payload)
+                                } else if (raceMqttPair?.second === cur) {
+                                    promoteOfflineRaceWinner(prof, type, payload)
+                                }
+                            },
+                            onStateChange = { connected, detail ->
+                                val cur = c ?: return@MqttE2eClient
+                                if (mqttClient === cur) {
+                                    handleActiveMqttState(connected, detail)
+                                } else if (raceMqttPair?.second === cur && connected) {
+                                    emitLog("[Race] $detail")
+                                    cur.send("phone.telemetry", buildTelemetry())
+                                }
+                            },
+                            onLog = { msg ->
+                                val cur = c
+                                if (cur != null && mqttClient === cur) emitLog(msg)
+                            }
+                        )
+                        c = created
+                        raceMqttPair = prof to created
+                        created.connect()
+                        startedLabels.add(prof.displayTitle())
+                    }
+                }
+                "p2p" -> {
+                    if (p2pServer == null && probeP2pServer == null && raceP2pPair == null &&
+                        BridgeConfig.detectTailscaleIp() != null
+                    ) {
+                        var srv: P2pWsServer? = null
+                        val created = P2pWsServer(
+                            port = prof.p2pPort,
+                            expectedToken = prof.e2eKey.ifBlank { config.bearerToken },
+                            onClientMessage = { type, payload ->
+                                val cur = srv ?: return@P2pWsServer
+                                if (p2pServer === cur) {
+                                    if (!pcOnline) onClientPresenceChanged(true)
+                                    handlePeerMessage(type, payload)
+                                } else if (raceP2pPair?.second === cur) {
+                                    promoteOfflineRaceWinner(prof, type, payload)
+                                }
+                            },
+                            onClientCountChange = { count ->
+                                val cur = srv ?: return@P2pWsServer
+                                if (p2pServer === cur && activeMode == "p2p") {
+                                    handleActiveP2pCountChange(prof.p2pPort, count)
+                                } else if (raceP2pPair?.second === cur && count > 0) {
+                                    promoteOfflineRaceWinner(prof, null, null)
+                                }
+                            },
+                            onLog = { msg ->
+                                val cur = srv
+                                if (cur != null && p2pServer === cur) emitLog(msg)
+                            },
+                            onPairRedeem = { candidate -> redeemPairSession(candidate, "p2p") },
+                            onStarted = {
+                                val cur = srv ?: return@P2pWsServer
+                                if (p2pServer === cur && activeMode == "p2p") wssConnected = true
+                            },
+                            onFatalError = { ex ->
+                                val cur = srv ?: return@P2pWsServer
+                                if (p2pServer === cur && activeMode == "p2p") {
+                                    wssConnected = false
+                                    emitLog("P2P WS fatal error: ${ex.message}")
+                                    if (isRunning) scheduleP2pRetry(cur)
+                                }
+                            }
+                        )
+                        srv = created
+                        raceP2pPair = prof to created
+                        scope.launch {
+                            runCatching {
+                                synchronized(transportLock) {
+                                    if (!isRunning || raceP2pPair?.second !== created) return@launch
+                                    created.start()
+                                }
+                            }.onFailure { emitLog("[Race] P2P start err: ${it.message}") }
+                        }
+                        startedLabels.add(prof.displayTitle())
+                    }
+                }
+            }
+        }
+        if (startedLabels.isEmpty()) {
+            raceStartedMonoMs = 0L
+        } else {
+            emitLog("Offline race started: standing by on [${startedLabels.joinToString(", ")}]")
+        }
+    }
+
+    private fun promoteOfflineRaceWinner(
+        winner: TransportProfile,
+        triggerType: String?,
+        triggerPayload: JSONObject?
+    ) {
+        val losersRelays = mutableListOf<CfE2eWsClient>()
+        var loserMqtt: MqttE2eClient? = null
+        var loserP2p: P2pWsServer? = null
+        var promoted = false
+        synchronized(transportLock) {
+            if (!isRunning || raceStartedMonoMs == 0L) return@synchronized
+            val winRelay = if (winner.type == "cf" || winner.type == "vps") {
+                raceRelayClients.remove(winner.id)?.second ?: return@synchronized
+            } else null
+            val winMqtt = if (winner.type == "mqtt") {
+                val pair = raceMqttPair?.takeIf { it.first.id == winner.id } ?: return@synchronized
+                raceMqttPair = null
+                pair.second
+            } else null
+            val winP2p = if (winner.type == "p2p") {
+                val pair = raceP2pPair?.takeIf { it.first.id == winner.id } ?: return@synchronized
+                raceP2pPair = null
+                pair.second
+            } else null
+
+            // Collect previous active + losing race transports to close outside transportLock
+            relayClient?.let { losersRelays.add(it) }
+            mqttClient?.let { loserMqtt = it }
+            p2pServer?.let { loserP2p = it }
+            raceRelayClients.values.forEach { losersRelays.add(it.second) }
+            raceRelayClients.clear()
+            raceMqttPair?.second?.let { oldRaceMqtt ->
+                val prev = loserMqtt
+                if (prev != null) scope.launch { runCatching { prev.disconnect() } }
+                loserMqtt = oldRaceMqtt
+            }
+            raceMqttPair = null
+            raceP2pPair?.second?.let { oldRaceP2p ->
+                val prev = loserP2p
+                if (prev != null) scope.launch { runCatching { prev.stop(400) } }
+                loserP2p = oldRaceP2p
+            }
+            raceP2pPair = null
+
+            val winClientTok = raceRelayClientTokens.remove(winner.id).orEmpty()
+            raceRelayClientTokens.clear()
+            mqttReconnectJob?.cancel(); mqttReconnectJob = null
+            p2pRetryJob?.cancel(); p2pRetryJob = null
+            stopProbeP2pLocked()
+
+            relayClient = winRelay
+            mqttClient = winMqtt
+            p2pServer = winP2p
+            if (winP2p == null) {
+                updateServer?.stop(); updateServer = null
+                stunServer?.stop(); stunServer = null
+                lastClientCount = 0
+            } else {
+                updateServer?.stop()
+                updateServer = BridgeUpdateServer(this, winner.p2pPort + 1, winner.e2eKey.ifBlank { config.bearerToken }) { emitLog(it) }.also { it.start() }
+                stunServer?.stop()
+                stunServer = P2pStunServer(winner.p2pPort) { emitLog(it) }.also { it.start() }
+                lastClientCount = 1
+            }
+
+            config.applyProfile(winner)
+            activeMode = winner.type
+            activeProfileId = winner.id
+            activeBearerToken = config.bearerToken
+            activeRelayClientToken = winClientTok
+            when (winner.type) {
+                "cf" -> {
+                    activeCfWorkerUrl = config.cfWorkerUrl
+                    activeCfPhoneToken = config.cfPhoneToken
+                }
+                "vps" -> {
+                    activeVpsUrl = config.serverBaseUrl
+                    activeVpsPhoneToken = config.vpsPhoneToken
+                }
+                "mqtt" -> activeMqttBrokerUrl = config.mqttBrokerUrl
+            }
+            if (winClientTok.isNotBlank() && winner.relayClientToken != winClientTok) {
+                config.upsertProfile(winner.copy(relayClientToken = winClientTok))
+            }
+
+            raceStartedMonoMs = 0L
+            raceCollapsedForOutage = false
+            wssConnected = true
+            lastRelayClientSeenMs = monoMs()
+            lastMqttClientSeenMs = monoMs()
+            onClientPresenceChanged(true)
+            val notifText = when (winner.type) {
+                "p2p" -> getString(R.string.notif_p2p_clients, winner.p2pPort, 1)
+                "mqtt" -> getString(R.string.notif_relay_online, getString(R.string.mode_mqtt))
+                "vps" -> getString(R.string.notif_relay_online, getString(R.string.mode_vps))
+                else -> getString(R.string.notif_relay_online, getString(R.string.mode_cf))
+            }
+            updateNotification(notifText)
+            promoted = true
+        }
+        if (!promoted) return
+        emitLog("Offline race winner -> ${winner.displayTitle()} (${winner.type})")
+        sendPeer("phone.welcome", buildPhoneWelcome())
+        sendPeer("phone.telemetry", buildTelemetry())
+        scope.launch { flushPendingSms() }
+        if (triggerType != null && triggerPayload != null) {
+            handlePeerMessage(triggerType, triggerPayload)
+        }
+        scope.launch {
+            delay(150L)
+            losersRelays.forEach { runCatching { it.disconnect() } }
+            runCatching { loserMqtt?.disconnect() }
+            runCatching { loserP2p?.stop(400) }
+        }
     }
 
     private fun switchActiveProfile(profile: TransportProfile) {
@@ -544,6 +988,15 @@ class BridgeService : Service() {
         pcOnline = online
         if (online) {
             clientOfflineSinceMs = 0L
+            raceCollapsedForOutage = false
+            if (raceStartedMonoMs > 0L) {
+                synchronized(transportLock) {
+                    if (raceStartedMonoMs > 0L) {
+                        emitLog("Offline race stopped — active channel ($activeMode) recovered")
+                        stopOfflineRaceLocked(resetCollapsed = true)
+                    }
+                }
+            }
         } else {
             if (clientOfflineSinceMs == 0L) clientOfflineSinceMs = monoMs()
         }
@@ -553,28 +1006,45 @@ class BridgeService : Service() {
         failoverWatchJob?.cancel()
         failoverWatchJob = scope.launch {
             var mqttBeaconTick = 0
+            var mqttWaitingSinceMs = 0L
+            var lastMqttBrokerStepMs = 0L
             while (isActive) {
                 delay(2_000L)
                 if (!isRunning || managedSwitchRollbackJob?.isActive == true || pairExpiryJob?.isActive == true) continue
                 // If Tailscale TUN vanished while P2P was active, drop stale client presence immediately
-                // so Server enters the failover slot in lockstep with Client.
-                if (activeMode == "p2p" && pcOnline && BridgeConfig.detectTailscaleIp() == null) {
+                // so Server starts Offline Parallel Race without waiting 6s.
+                val serverTailscaleDropped = activeMode == "p2p" && BridgeConfig.detectTailscaleIp() == null
+                if (serverTailscaleDropped && pcOnline) {
                     emitLog("Tailscale interface down — marking P2P offline for failover")
                     onClientPresenceChanged(false)
                 }
                 if (pcOnline) {
                     mqttBeaconTick = 0
+                    mqttWaitingSinceMs = 0L
+                    maybeProbeBackupServerChannelsAsync()
                     continue
                 }
                 // While waiting for Client on Tone Relay (E2E), broadcast a telemetry beacon every 4s
-                // so both sides converge quickly within the 35s UTC failover slot.
+                // and step to the next fallback MQTT broker after 20s to heal EMQX/HiveMQ split-brain.
                 if (activeMode == "mqtt" && wssConnected) {
+                    val monoNowMqtt = monoMs()
+                    if (mqttWaitingSinceMs == 0L) mqttWaitingSinceMs = monoNowMqtt
                     mqttBeaconTick++
                     if (mqttBeaconTick % 2 == 0) {
                         sendPeer("phone.telemetry", buildTelemetry())
                     }
+                    if (monoNowMqtt - mqttWaitingSinceMs >= 20_000L &&
+                        (lastMqttBrokerStepMs == 0L || monoNowMqtt - lastMqttBrokerStepMs >= 25_000L)
+                    ) {
+                        lastMqttBrokerStepMs = monoNowMqtt
+                        if (mqttClient?.stepFallbackBroker() == true) {
+                            mqttWaitingSinceMs = 0L
+                            emitLog("Tone Relay: stepping fallback broker (waiting for client >20s)")
+                        }
+                    }
                 } else {
                     mqttBeaconTick = 0
+                    mqttWaitingSinceMs = 0L
                 }
                 if (BridgeInCallService.currentCall != null) continue
                 val enabled = config.getTransportProfiles().filter { it.enabled && it.isValidForServer() }
@@ -582,17 +1052,49 @@ class BridgeService : Service() {
                 val monoNow = monoMs()
                 if (clientOfflineSinceMs == 0L) clientOfflineSinceMs = monoNow
                 val offlineDurationMs = (monoNow - clientOfflineSinceMs).coerceAtLeast(0L)
-                if (offlineDurationMs < FailoverScheduler.DEFAULT_GRACE_MS) continue
-                val utcNow = System.currentTimeMillis()
-                val target = FailoverScheduler.pickFailoverProfile(
-                    enabledProfiles = enabled,
-                    currentProfileId = activeProfileId,
-                    disconnectedSinceMs = utcNow - offlineDurationMs,
-                    nowMs = utcNow
-                )
-                if (target != null && target.id != activeProfileId) {
-                    emitLog("Failover slot -> ${target.displayTitle()}")
-                    switchActiveProfile(target)
+                val raceActive = raceStartedMonoMs > 0L
+                val raceDurationMs = if (raceActive) (monoNow - raceStartedMonoMs).coerceAtLeast(0L) else 0L
+                when (
+                    decideOfflineRaceAction(
+                        pcOnline = pcOnline,
+                        enabledCount = enabled.size,
+                        offlineDurationMs = offlineDurationMs,
+                        raceActive = raceActive,
+                        raceDurationMs = raceDurationMs,
+                        raceCollapsed = raceCollapsedForOutage,
+                        forceImmediate = serverTailscaleDropped
+                    )
+                ) {
+                    OfflineRaceDecision.START_RACE -> {
+                        synchronized(transportLock) {
+                            if (isRunning && !pcOnline && raceStartedMonoMs == 0L) {
+                                startOfflineRaceLocked(enabled)
+                            }
+                        }
+                    }
+                    OfflineRaceDecision.COLLAPSE_TO_STANDBY -> {
+                        synchronized(transportLock) {
+                            if (isRunning && raceStartedMonoMs > 0L) {
+                                emitLog("Offline race collapsed after 3m — battery-saving standby")
+                                stopOfflineRaceLocked(resetCollapsed = false)
+                                raceCollapsedForOutage = true
+                            }
+                        }
+                    }
+                    OfflineRaceDecision.FALLBACK_UTC_SLOT -> {
+                        val utcNow = System.currentTimeMillis()
+                        val target = FailoverScheduler.pickFailoverProfile(
+                            enabledProfiles = enabled,
+                            currentProfileId = activeProfileId,
+                            disconnectedSinceMs = utcNow - offlineDurationMs,
+                            nowMs = utcNow
+                        )
+                        if (target != null && target.id != activeProfileId) {
+                            emitLog("Standby failover slot -> ${target.displayTitle()}")
+                            switchActiveProfile(target)
+                        }
+                    }
+                    OfflineRaceDecision.NONE -> {}
                 }
             }
         }
@@ -604,7 +1106,7 @@ class BridgeService : Service() {
             delay(PRE_CONNECT_TTL_MS)
             if (isDiag) {
                 if (diagEcho.activeCallId == callId) {
-                    emitLog("Diag WebRTC ICE timeout (15s) — closing ($callId)")
+                    emitLog("Diag WebRTC ICE timeout (${PRE_CONNECT_TTL_MS / 1000}s) — closing ($callId)")
                     scope.launch(rtcDispatcher) {
                         if (diagEcho.activeCallId == callId) diagEcho.close()
                     }
@@ -615,7 +1117,7 @@ class BridgeService : Service() {
                 }
             } else {
                 if (pendingPreConnect?.callId == callId) {
-                    emitLog("Pre-connect ICE timeout (15s) — cancelling ($callId)")
+                    emitLog("Pre-connect ICE timeout (${PRE_CONNECT_TTL_MS / 1000}s) — cancelling ($callId)")
                     pendingPreConnect = null
                     BridgeInCallService.clearPendingOutgoingCallId()
                     scope.launch(rtcDispatcher) {
@@ -722,7 +1224,7 @@ class BridgeService : Service() {
                 updateNotification(label)
             }
         }
-        if ((activeMode == "vps" || activeMode == "cf") && relayClient?.isConnected != true && relayClient?.shouldReconnect() == true) {
+        if ((activeMode == "vps" || activeMode == "cf") && relayClient?.hasActiveSocket() != true && relayClient?.shouldReconnect() == true) {
             scheduleMqttReconnect()
         } else if (activeMode == "mqtt" && mqttClient?.hasActiveSocket() != true) {
             scheduleMqttReconnect()
@@ -733,8 +1235,11 @@ class BridgeService : Service() {
         put("settings", settingsJson())
         put("pc_online", true)
         put("phone_online", true)
+        put("relay_ota_v", 2)
         BridgeInCallService.currentCallId?.let { put("active_call_id", it) }
         put("profiles", config.profilesJsonForClient(activeRelayClientToken))
+        put("turn_profiles", JSONArray(TurnProfile.encodeList(config.getTurnProfiles())))
+        put("sms_ack_v", 1)
         put("mqtt_backup_key", config.bearerToken)
         put("device_model", formatDeviceModel(Build.MODEL, Build.DEVICE, Build.MANUFACTURER))
         put("priv_audio_ready", SetupActivity.hasPrivAppAudioPerms(this@BridgeService))
@@ -754,11 +1259,22 @@ class BridgeService : Service() {
         }
     }
 
+    private fun handleActiveP2pCountChange(port: Int, count: Int) {
+        val prevCount = lastClientCount
+        lastClientCount = count
+        onClientPresenceChanged(count > 0)
+        updateNotification(getString(R.string.notif_p2p_clients, port, count))
+        if (count > prevCount) {
+            confirmPendingTransportSwitch("p2p")
+            sendPeer("phone.welcome", buildPhoneWelcome())
+            sendPeer("phone.telemetry", buildTelemetry())
+            scope.launch { flushPendingSms() }
+        }
+    }
+
     private fun createP2pServer(
         port: Int,
-        token: String,
-        onStartedSignal: (() -> Unit)? = null,
-        onFatalSignal: ((Exception) -> Unit)? = null
+        token: String
     ): P2pWsServer {
         var srv: P2pWsServer? = null
         val created = P2pWsServer(
@@ -766,30 +1282,20 @@ class BridgeService : Service() {
             expectedToken = token,
             onClientMessage = { type, payload ->
                 if (srv == null || p2pServer !== srv) return@P2pWsServer
+                if (!pcOnline) onClientPresenceChanged(true)
                 handlePeerMessage(type, payload)
             },
             onClientCountChange = { count ->
-                if (srv == null || p2pServer !== srv) return@P2pWsServer
-                if (activeMode != "p2p") return@P2pWsServer
-                lastClientCount = count
-                onClientPresenceChanged(count > 0)
-                updateNotification("P2P :$port | clients: $count")
-                if (count > 0) {
-                    confirmPendingTransportSwitch("p2p")
-                    sendPeer("phone.welcome", buildPhoneWelcome())
-                    sendPeer("phone.telemetry", buildTelemetry())
-                    scope.launch { flushPendingSms() }
-                }
+                if (srv == null || p2pServer !== srv || activeMode != "p2p") return@P2pWsServer
+                handleActiveP2pCountChange(port, count)
             },
             onLog = { emitLog(it) },
             onPairRedeem = { candidate -> redeemPairSession(candidate, "p2p") },
             onStarted = {
-                onStartedSignal?.invoke()
                 if (srv == null || p2pServer !== srv) return@P2pWsServer
                 if (activeMode == "p2p") wssConnected = true
             },
             onFatalError = { ex ->
-                onFatalSignal?.invoke(ex)
                 val cur = srv
                 if (cur == null || p2pServer !== cur) return@P2pWsServer
                 if (activeMode == "p2p") {
@@ -806,11 +1312,52 @@ class BridgeService : Service() {
     private fun startP2pServerLocked() {
         val created = createP2pServer(port = config.p2pPort, token = config.bearerToken)
         p2pServer = created
-        scope.launch { runCatching { created.start() }.onFailure { emitLog("P2P start err: ${it.message}") } }
+        scope.launch {
+            runCatching {
+                synchronized(transportLock) {
+                    if (!isRunning || p2pServer !== created) return@launch
+                    created.start()
+                }
+            }.onFailure { emitLog("P2P start err: ${it.message}") }
+        }
         updateServer?.stop()
         updateServer = BridgeUpdateServer(this, config.p2pPort + 1, config.bearerToken) { emitLog(it) }.also { it.start() }
-        val ip = BridgeConfig.detectTailscaleIp() ?: "IP not found"
-        updateNotification("P2P listening $ip:${config.p2pPort}")
+        stunServer?.stop()
+        stunServer = P2pStunServer(config.p2pPort) { emitLog(it) }.also { it.start() }
+        val ip = BridgeConfig.detectTailscaleIp() ?: getString(R.string.ip_not_found)
+        updateNotification(getString(R.string.notif_p2p_listening, ip, config.p2pPort))
+    }
+
+    private fun handleActiveMqttMessage(type: String, payload: JSONObject) {
+        lastMqttClientSeenMs = monoMs()
+        var shouldFlush = false
+        if (!pcOnline) {
+            onClientPresenceChanged(true)
+            emitLog("Client online (MQTT+E2E)")
+            shouldFlush = true
+        }
+        if (type == "sync.request") {
+            sendPeer("phone.welcome", buildPhoneWelcome())
+            sendPeer("phone.telemetry", buildTelemetry())
+            shouldFlush = true
+        }
+        if (shouldFlush) scope.launch { flushPendingSms() }
+        handlePeerMessage(type, payload)
+    }
+
+    private fun handleActiveMqttState(connected: Boolean, detail: String) {
+        wssConnected = connected
+        emitLog(detail)
+        val label = getString(R.string.mode_mqtt)
+        updateNotification(
+            getString(if (connected) R.string.notif_relay_online else R.string.notif_relay_reconnecting, label)
+        )
+        if (connected) {
+            relayReconnectAttempts.set(0)
+            sendPeer("phone.telemetry", buildTelemetry())
+        } else if (isRunning && activeMode == "mqtt") {
+            scheduleMqttReconnect()
+        }
     }
 
     private fun startMqttServerLocked() {
@@ -820,40 +1367,108 @@ class BridgeService : Service() {
             role = "server",
             secret = config.bearerToken,
             customBrokerUrl = config.mqttBrokerUrl,
+            initialBrokerIdx = config.lastWorkingMqttBrokerIdx,
+            onBrokerConfirmed = { idx -> config.lastWorkingMqttBrokerIdx = idx },
             onMessage = { type, payload ->
                 if (c == null || mqttClient !== c) return@MqttE2eClient
-                lastMqttClientSeenMs = monoMs()
-                var shouldFlush = false
-                if (!pcOnline) {
-                    onClientPresenceChanged(true)
-                    emitLog("Client online (MQTT+E2E)")
-                    shouldFlush = true
-                }
-                if (type == "sync.request") {
-                    sendPeer("phone.welcome", buildPhoneWelcome())
-                    sendPeer("phone.telemetry", buildTelemetry())
-                    shouldFlush = true
-                }
-                if (shouldFlush) scope.launch { flushPendingSms() }
-                handlePeerMessage(type, payload)
+                handleActiveMqttMessage(type, payload)
             },
             onStateChange = { connected, detail ->
                 if (c == null || mqttClient !== c) return@MqttE2eClient
-                wssConnected = connected
-                emitLog(detail)
-                updateNotification(if (connected) "Tone Relay (E2E) online" else "Tone Relay: reconnecting (5s)...")
-                if (connected) {
-                    sendPeer("phone.telemetry", buildTelemetry())
-                } else if (isRunning && activeMode == "mqtt") {
-                    scheduleMqttReconnect()
-                }
+                handleActiveMqttState(connected, detail)
             },
             onLog = { emitLog(it) }
         )
         c = created
         mqttClient = created
         created.connect()
-        updateNotification("Tone Relay (E2E) connecting...")
+        updateNotification(getString(R.string.notif_relay_connecting, getString(R.string.mode_mqtt)))
+    }
+
+    private fun handleActiveRelayControl(mode: String, label: String, type: String, p: JSONObject) {
+        when (type) {
+            "relay.welcome" -> {
+                val wasOnline = pcOnline
+                onClientPresenceChanged(p.optBoolean("pc_online", false))
+                val ct = p.optString("client_token").trim()
+                if (ct.isNotBlank()) {
+                    activeRelayClientToken = ct
+                    val curProfile = config.getTransportProfiles().firstOrNull { it.id == activeProfileId }
+                    if (curProfile != null && curProfile.relayClientToken != ct) {
+                        config.upsertProfile(curProfile.copy(relayClientToken = ct))
+                    }
+                }
+                p.optJSONArray("ice_servers")?.let { parseIceServers(it) }
+                if (pcOnline) {
+                    if (!wasOnline) {
+                        lastRelayClientSeenMs = monoMs()
+                        lastRelayPingSentMs = 0L
+                        sendPeer("phone.telemetry", buildTelemetry())
+                    }
+                    scope.launch { flushPendingSms() }
+                }
+                emitLog("$label welcome: client=${if (pcOnline) "online" else "offline"}")
+            }
+            "relay.presence" -> {
+                val wasOnline = pcOnline
+                onClientPresenceChanged(p.optBoolean("online", false))
+                if (pcOnline) {
+                    if (!wasOnline) {
+                        lastRelayClientSeenMs = monoMs()
+                        lastRelayPingSentMs = 0L
+                        sendPeer("phone.telemetry", buildTelemetry())
+                    }
+                    scope.launch { flushPendingSms() }
+                }
+                emitLog("Client presence ($label): ${if (pcOnline) "online" else "offline"}")
+            }
+            "relay.ice" -> p.optJSONArray("ice_servers")?.let { parseIceServers(it) }
+        }
+    }
+
+    private fun handleActiveRelayMessage(type: String, payload: JSONObject) {
+        lastRelayClientSeenMs = monoMs()
+        var shouldFlush = false
+        if (!pcOnline) {
+            onClientPresenceChanged(true)
+            sendPeer("phone.telemetry", buildTelemetry())
+            shouldFlush = true
+        }
+        if (type == "sync.request") {
+            sendPeer("phone.welcome", buildPhoneWelcome())
+            sendPeer("phone.telemetry", buildTelemetry())
+            shouldFlush = true
+        }
+        if (shouldFlush) scope.launch { flushPendingSms() }
+        handlePeerMessage(type, payload)
+    }
+
+    private fun handleActiveRelayState(
+        mode: String,
+        label: String,
+        cur: CfE2eWsClient,
+        connected: Boolean,
+        detail: String
+    ) {
+        wssConnected = connected
+        recordServerChannelHealth(mode, connected)
+        emitLog(detail)
+        val uiLabel = getString(if (mode == "vps") R.string.mode_vps else R.string.mode_cf)
+        updateNotification(
+            getString(if (connected) R.string.notif_relay_online else R.string.notif_relay_reconnecting, uiLabel)
+        )
+        if (connected) {
+            relayReconnectAttempts.set(0)
+            lastRelayClientSeenMs = monoMs()
+            lastRelayPingSentMs = 0L
+            if (pcOnline) sendPeer("phone.telemetry", buildTelemetry())
+        } else {
+            onClientPresenceChanged(false)
+            activeRelayClientToken = ""
+            if (isRunning && (activeMode == "cf" || activeMode == "vps") && cur.shouldReconnect()) {
+                scheduleMqttReconnect()
+            }
+        }
     }
 
     private fun startRelayServerLocked(mode: String) {
@@ -873,81 +1488,39 @@ class BridgeService : Service() {
             mode = mode,
             onControl = { type, p ->
                 if (c == null || relayClient !== c) return@CfE2eWsClient
-                when (type) {
-                    "relay.welcome" -> {
-                        val wasOnline = pcOnline
-                        onClientPresenceChanged(p.optBoolean("pc_online", false))
-                        val ct = p.optString("client_token").trim()
-                        if (ct.isNotBlank()) {
-                            activeRelayClientToken = ct
-                            val curProfile = config.getTransportProfiles().firstOrNull { it.id == activeProfileId }
-                            if (curProfile != null && curProfile.relayClientToken != ct) {
-                                config.upsertProfile(curProfile.copy(relayClientToken = ct))
-                            }
-                        }
-                        p.optJSONArray("ice_servers")?.let { parseIceServers(it) }
-                        if (pcOnline) {
-                            if (!wasOnline) sendPeer("phone.telemetry", buildTelemetry())
-                            scope.launch { flushPendingSms() }
-                        }
-                        emitLog("$label welcome: client=${if (pcOnline) "online" else "offline"}")
-                    }
-                    "relay.presence" -> {
-                        val wasOnline = pcOnline
-                        onClientPresenceChanged(p.optBoolean("online", false))
-                        if (pcOnline) {
-                            if (!wasOnline) sendPeer("phone.telemetry", buildTelemetry())
-                            scope.launch { flushPendingSms() }
-                        }
-                        emitLog("Client presence ($label): ${if (pcOnline) "online" else "offline"}")
-                    }
-                    "relay.ice" -> p.optJSONArray("ice_servers")?.let { parseIceServers(it) }
-                }
+                handleActiveRelayControl(mode, label, type, p)
             },
             onMessage = { type, payload ->
                 if (c == null || relayClient !== c) return@CfE2eWsClient
-                var shouldFlush = false
-                if (!pcOnline) {
-                    onClientPresenceChanged(true)
-                    sendPeer("phone.telemetry", buildTelemetry())
-                    shouldFlush = true
-                }
-                if (type == "sync.request") {
-                    sendPeer("phone.welcome", buildPhoneWelcome())
-                    sendPeer("phone.telemetry", buildTelemetry())
-                    shouldFlush = true
-                }
-                if (shouldFlush) scope.launch { flushPendingSms() }
-                handlePeerMessage(type, payload)
+                handleActiveRelayMessage(type, payload)
             },
             onStateChange = { connected, detail ->
                 val cur = c
                 if (cur == null || relayClient !== cur) return@CfE2eWsClient
-                wssConnected = connected
-                emitLog(detail)
-                updateNotification(if (connected) "$label E2E online" else "$label: reconnecting (5s)...")
-                if (connected) {
-                    if (pcOnline) sendPeer("phone.telemetry", buildTelemetry())
-                } else {
-                    onClientPresenceChanged(false)
-                    activeRelayClientToken = ""
-                    if (isRunning && (activeMode == "cf" || activeMode == "vps") && cur.shouldReconnect()) {
-                        scheduleMqttReconnect()
-                    }
-                }
+                handleActiveRelayState(mode, label, cur, connected, detail)
             },
             onLog = { emitLog(it) }
         )
         c = created
         relayClient = created
         created.connect()
-        updateNotification("$label E2E connecting...")
+        val uiLabel = getString(if (isVps) R.string.mode_vps else R.string.mode_cf)
+        updateNotification(getString(R.string.notif_relay_connecting, uiLabel))
     }
+
+    private val relayReconnectAttempts = AtomicInteger(0)
+    @Volatile private var lastRelayClientSeenMs = 0L
+    @Volatile private var lastRelayPingSentMs = 0L
 
     private fun scheduleMqttReconnect() {
         if (mqttReconnectJob?.isActive == true) return
+        val waitMs = when (relayReconnectAttempts.getAndIncrement()) {
+            0 -> 500L
+            1 -> 1_500L
+            else -> 4_000L
+        }
         mqttReconnectJob = scope.launch {
-            delay(RECONNECT_DELAY_MS)
+            delay(waitMs)
             synchronized(transportLock) {
                 if (!isRunning) return@synchronized
                 if (activeMode == "mqtt" && mqttClient?.isConnected != true) mqttClient?.connect()
@@ -982,12 +1555,12 @@ class BridgeService : Service() {
                         put("address", address)
                         put("body", body)
                         put("ts", ts)
+                        put("queued_at", System.currentTimeMillis())
                     }
-                    val delivered = if (!pcOnline) false else sendPeer("sms.incoming", payload)
-                    if (delivered) {
-                        emitLog("Incoming SMS (SIM ${slot + 1}) sent")
+                    queuePendingSms(payload)
+                    if (pcOnline) {
+                        deliverSmsWithAckRetries(payload, slot)
                     } else {
-                        queuePendingSms(payload)
                         emitLog("Incoming SMS (SIM ${slot + 1}) queued offline")
                     }
                 }
@@ -1014,6 +1587,9 @@ class BridgeService : Service() {
             "cf", "vps" -> {
                 val url = p.optString("addr").trim().trimEnd('/')
                 val phoneTok = p.optString("phone_token").trim()
+                val customTurnUrl = if (p.has("turn_url")) p.optString("turn_url").trim() else existing?.turnUrl.orEmpty()
+                val customTurnUser = if (p.has("turn_user")) p.optString("turn_user").trim() else existing?.turnUser.orEmpty()
+                val customTurnPass = if (p.has("turn_pass")) p.optString("turn_pass").trim() else existing?.turnPass.orEmpty()
                 if (url.isBlank() || phoneTok.isBlank()) {
                     reply(false, "empty_url_or_token")
                     return
@@ -1034,7 +1610,12 @@ class BridgeService : Service() {
                         addr = url,
                         relayPhoneToken = phoneTok,
                         relayClientToken = liveClientTok,
-                        e2eKey = config.bearerToken
+                        e2eKey = config.bearerToken,
+                        turnUrl = if (type == "cf") customTurnUrl else existing?.turnUrl.orEmpty(),
+                        turnUser = if (type == "cf") customTurnUser else existing?.turnUser.orEmpty(),
+                        turnPass = if (type == "cf") customTurnPass else existing?.turnPass.orEmpty(),
+                        turnOrder = existing?.turnOrder ?: emptyList(),
+                        disabledTurnIds = existing?.disabledTurnIds ?: emptySet()
                     )
                     config.upsertProfile(prof)
                     emitLog("Provisioned $type relay OK (already_connected)")
@@ -1042,6 +1623,11 @@ class BridgeService : Service() {
                         put("addr", url)
                         put("client_token", liveClientTok)
                         put("e2e_key", config.bearerToken)
+                        if (type == "cf") {
+                            put("turn_url", customTurnUrl)
+                            put("turn_user", customTurnUser)
+                            put("turn_pass", customTurnPass)
+                        }
                     }
                     return
                 }
@@ -1069,7 +1655,10 @@ class BridgeService : Service() {
                     addr = url,
                     relayPhoneToken = phoneTok,
                     relayClientToken = clientTok,
-                    e2eKey = config.bearerToken
+                    e2eKey = config.bearerToken,
+                    turnUrl = if (type == "cf") customTurnUrl else existing?.turnUrl.orEmpty(),
+                    turnUser = if (type == "cf") customTurnUser else existing?.turnUser.orEmpty(),
+                    turnPass = if (type == "cf") customTurnPass else existing?.turnPass.orEmpty()
                 )
                 config.upsertProfile(prof)
                 emitLog("Provisioned $type relay OK ($url)")
@@ -1077,6 +1666,11 @@ class BridgeService : Service() {
                     put("addr", url)
                     put("client_token", clientTok)
                     put("e2e_key", config.bearerToken)
+                    if (type == "cf") {
+                        put("turn_url", customTurnUrl)
+                        put("turn_user", customTurnUser)
+                        put("turn_pass", customTurnPass)
+                    }
                 }
                 if (changedActive) {
                     delay(400L)
@@ -1110,7 +1704,9 @@ class BridgeService : Service() {
                     mqttBrokerUrl = broker,
                     turnUrl = turnUrl,
                     turnUser = turnUser,
-                    turnPass = turnPass
+                    turnPass = turnPass,
+                    turnOrder = existing?.turnOrder ?: emptyList(),
+                    disabledTurnIds = existing?.disabledTurnIds ?: emptySet()
                 )
                 config.upsertProfile(prof)
                 mqttProbeOk = true
@@ -1149,7 +1745,9 @@ class BridgeService : Service() {
                     priority = nextPrio,
                     addr = addr,
                     p2pPort = port,
-                    e2eKey = config.bearerToken
+                    e2eKey = config.bearerToken,
+                    turnOrder = existing?.turnOrder ?: emptyList(),
+                    disabledTurnIds = existing?.disabledTurnIds ?: emptySet()
                 )
                 config.upsertProfile(prof)
                 emitLog("Provisioned Tailscale P2P OK ($addr)")
@@ -1172,7 +1770,12 @@ class BridgeService : Service() {
             confirmPendingTransportSwitch(type)
         }
         when (type) {
-            "ping" -> sendPeer("pong", JSONObject())
+            "ping" -> {
+                val probeId = p.optString("probe_id").trim()
+                val pong = JSONObject()
+                if (probeId.isNotEmpty()) pong.put("probe_id", probeId)
+                sendPeer("pong", pong)
+            }
             "settings.updated" -> {
                 applySettings(p, fromClient = true)
                 if (p.has("routing_mode")) {
@@ -1181,7 +1784,7 @@ class BridgeService : Service() {
                 }
             }
             "call.dial" -> {
-                if (activeMode == "cf" || activeMode == "vps") relayClient?.requestIceRefresh()
+                maybeRequestRelayIceRefresh()
                 val num = p.optString("remote_number")
                 val slot = p.optInt("sim_slot", 0)
                 val callId = p.optString("call_id").ifBlank { UUID.randomUUID().toString() }
@@ -1251,6 +1854,7 @@ class BridgeService : Service() {
                 val body = p.optString("body")
                 pendingSmsParts.remove(extId)
                 pendingSmsFailed.remove(extId)
+                pruneStalePendingSmsParts()
                 telephony.sendSms(extId, address, body, slot) { st, err ->
                     sendPeer("sms.status", JSONObject().apply {
                         put("external_id", extId)
@@ -1302,7 +1906,35 @@ class BridgeService : Service() {
                     }
                 }
             }
-            "sync.request" -> scope.launch { pushSyncOverWs() }
+            "sync.request" -> {
+                if (p.optInt("sms_ack_v", 0) >= 1) {
+                    clientSupportsSmsAck = true
+                    if (!config.clientSupportsSmsAck) config.clientSupportsSmsAck = true
+                }
+                if (p.optBoolean("lite", false)) {
+                    emitLog("Lite sync.request acked ($activeMode)")
+                } else {
+                    scope.launch { pushSyncOverWs() }
+                }
+            }
+            "sms.ack" -> {
+                val extId = p.optString("external_id").trim()
+                if (extId.isNotBlank()) {
+                    clientSupportsSmsAck = true
+                    if (!config.clientSupportsSmsAck) config.clientSupportsSmsAck = true
+                    unackedSmsJobs.remove(extId)?.cancel()
+                    removePendingSmsByIds(setOf(extId))
+                }
+            }
+            "turn.sync" -> {
+                p.optJSONArray("turn_profiles")?.let { arr ->
+                    config.saveTurnProfiles(TurnProfile.decodeList(arr.toString()))
+                }
+                p.optJSONArray("cf_ice_servers")?.let { arr ->
+                    cacheCfIceServers(arr)
+                }
+                emitLog("Synced TURN profiles (${config.getTurnProfiles().size})")
+            }
             "contact.upsert" -> {
                 val name = p.optString("display_name").trim()
                 val phone = p.optString("phone").trim()
@@ -1334,35 +1966,116 @@ class BridgeService : Service() {
                     onDone = { sendPeer("phone.telemetry", buildTelemetry()) }
                 )
             }
+            "ota.manifest_req" -> {
+                val reqId = p.optString("request_id").trim()
+                scope.launch {
+                    val json = BridgeUpdateServer.loadInstalledManifestJson(this@BridgeService)
+                    sendPeer("ota.manifest_resp", JSONObject().apply {
+                        if (reqId.isNotEmpty()) put("request_id", reqId)
+                        put("ok", !json.isNullOrBlank())
+                        if (!json.isNullOrBlank()) put("manifest", json)
+                    })
+                }
+            }
+            "ota.rtc_offer" -> {
+                val sid = p.optString("session_id").trim()
+                val sdp = p.optString("sdp")
+                if (BridgeInCallService.currentCall != null) {
+                    sendPeer("ota.result", JSONObject().put("session_id", sid).put("ok", false).put("detail", "call_in_progress"))
+                    return
+                }
+                if (activeMode == "cf") relayClient?.freezeRotationForMs(12_000L)
+                maybeRequestRelayIceRefresh()
+                otaReceiver.handleOffer(sid, sdp, defaultIceServers())
+            }
+            "ota.rtc_ice" -> {
+                otaReceiver.addIceCandidate(
+                    sessionId = p.optString("session_id").trim(),
+                    candidate = p.optString("candidate"),
+                    sdpMid = p.optString("sdp_mid").ifBlank { null },
+                    mLineIndex = p.optInt("sdp_m_line_index", 0)
+                )
+            }
+            "ota.chunk_begin" -> {
+                if (BridgeInCallService.currentCall != null) {
+                    sendPeer("ota.chunk_ack", JSONObject().put("session_id", p.optString("session_id")).put("seq", -1).put("ok", false).put("detail", "call_in_progress"))
+                    return
+                }
+                otaReceiver.handleChunkBegin(p)
+            }
+            "ota.chunk_data" -> otaReceiver.handleChunkData(p)
+            "ota.chunk_commit" -> otaReceiver.handleChunkCommit(p)
+            "ota.chunk_abort" -> otaReceiver.handleChunkAbort(p)
+            "server.logs_req" -> {
+                val reqId = p.optString("request_id").trim()
+                val maxLines = p.optInt("max_lines", if (activeMode == "p2p") 120 else 60).coerceIn(10, 200)
+                val maxChars = if (activeMode == "p2p") 12_000 else 3_200
+                scope.launch {
+                    val text = serverLogStore.readTail(maxLines = maxLines, maxChars = maxChars)
+                    sendPeer("server.logs_resp", JSONObject().apply {
+                        if (reqId.isNotEmpty()) put("request_id", reqId)
+                        put("logs", text)
+                        put("text", text)
+                    })
+                }
+            }
             "webrtc.offer" -> {
                 val callId = p.optString("call_id")
                 val intent = p.optString("intent").trim()
+                val isIceRestart = p.optBoolean("ice_restart", false)
+                val isRetryOffer = p.optBoolean("retry_offer", false)
+                if (activeMode == "cf") {
+                    relayClient?.freezeRotationForMs(12_000L)
+                }
+                p.optJSONArray("cf_ice_servers")?.let { arr ->
+                    cacheCfIceServers(arr)
+                }
                 if (intent == "diag_answer" || intent == "diag_dial" || callId.startsWith("diag:")) {
                     if (BridgeInCallService.currentCall != null) {
                         emitLog("Diag offer ignored: real GSM call active")
                         return
                     }
-                    if (activeMode == "cf" || activeMode == "vps") relayClient?.requestIceRefresh()
+                    maybeRequestRelayIceRefresh()
                     val sdp = p.optString("sdp")
-                    val iceServers = defaultIceServers()
+                    val iceServers = resolveCallIceServers(activeMode, p)
                     val playBeeps = intent == "diag_answer"
-                    emitLog("Diag WebRTC offer (call=$callId, beeps=$playBeeps)")
+                    emitLog("Diag WebRTC offer (call=$callId, beeps=$playBeeps${if (isRetryOffer) ", retry" else ""})")
                     startPreConnectTimer(callId, isDiag = true)
                     scope.launch(rtcDispatcher) {
-                        diagEcho.handleOffer(callId, sdp, iceServers, playIntroBeeps = playBeeps)
-                        for (ice in drainPreOfferIce(callId)) {
-                            diagEcho.addIceCandidate(ice.candidate, ice.sdpMid, ice.mLineIndex)
+                        runCatching {
+                            diagEcho.handleOffer(callId, sdp, iceServers, playIntroBeeps = playBeeps)
+                            if (diagEcho.activeCallId == callId) {
+                                for (ice in drainPreOfferIce(callId)) {
+                                    diagEcho.addIceCandidate(ice.candidate, ice.sdpMid, ice.mLineIndex)
+                                }
+                            }
+                        }.onFailure { err ->
+                            emitLog("Diag WebRTC handleOffer err: ${err.javaClass.simpleName}: ${err.message}")
+                            cancelPreConnectTimer()
                         }
                     }
                     return
                 }
                 if (callId.isNotBlank() && webRtc.hasActivePeerFor(callId)) {
-                    emitLog("WebRTC duplicate offer ignored (call=$callId)")
-                    return
+                    if (isIceRestart) {
+                        val sdp = p.optString("sdp")
+                        val updatedIce = resolveCallIceServers(activeMode, p)
+                        scope.launch(rtcDispatcher) {
+                            runCatching { webRtc.handleIceRestartOffer(callId, sdp, updatedIce) }
+                                .onFailure { err -> emitLog("WebRTC ICE restart err: ${err.message}") }
+                        }
+                        return
+                    } else if (isRetryOffer && pendingPreConnect?.callId == callId) {
+                        emitLog("WebRTC retry offer accepted during pre-connect (call=$callId)")
+                        // Fall through to replace the stalled pre-connect PeerConnection cleanly.
+                    } else {
+                        emitLog("WebRTC duplicate offer ignored (call=$callId)")
+                        return
+                    }
                 }
                 val isPreConnect = intent == "answer" || intent == "dial"
                 if (isPreConnect) {
-                    if (activeMode == "cf" || activeMode == "vps") relayClient?.requestIceRefresh()
+                    maybeRequestRelayIceRefresh()
                     pendingPreConnect = PendingPreConnect(
                         callId = callId,
                         intent = intent,
@@ -1372,14 +2085,23 @@ class BridgeService : Service() {
                     startPreConnectTimer(callId, isDiag = false)
                 }
                 val sdp = p.optString("sdp")
-                val iceServers = defaultIceServers()
-                emitLog("WebRTC offer received (call=$callId${if (intent.isNotEmpty()) ", intent=$intent" else ""})")
+                val iceServers = resolveCallIceServers(activeMode, p)
+                emitLog("WebRTC offer received (call=$callId${if (intent.isNotEmpty()) ", intent=$intent" else ""}${if (isRetryOffer) ", retry" else ""})")
                 scope.launch(rtcDispatcher) {
                     if (isPreConnect && pendingPreConnect?.callId != callId) return@launch
-                    if (callId.isNotBlank() && webRtc.hasActivePeerFor(callId)) return@launch
-                    webRtc.handleOffer(callId, sdp, iceServers, preConnect = isPreConnect)
-                    for (ice in drainPreOfferIce(callId)) {
-                        webRtc.addIceCandidate(ice.candidate, ice.sdpMid, ice.mLineIndex)
+                    if (!isRetryOffer && callId.isNotBlank() && webRtc.hasActivePeerFor(callId)) return@launch
+                    runCatching {
+                        webRtc.handleOffer(callId, sdp, iceServers, preConnect = isPreConnect)
+                        for (ice in drainPreOfferIce(callId)) {
+                            webRtc.addIceCandidate(ice.candidate, ice.sdpMid, ice.mLineIndex)
+                        }
+                    }.onFailure { err ->
+                        emitLog("WebRTC handleOffer err: ${err.javaClass.simpleName}: ${err.message}")
+                        if (pendingPreConnect?.callId == callId) {
+                            pendingPreConnect = null
+                            cancelPreConnectTimer()
+                            BridgeInCallService.clearPendingOutgoingCallId()
+                        }
                     }
                 }
             }
@@ -1392,7 +2114,7 @@ class BridgeService : Service() {
                     return
                 }
                 if (dir == "incoming") {
-                    if (activeMode == "cf" || activeMode == "vps") relayClient?.requestIceRefresh()
+                    maybeRequestRelayIceRefresh()
                     scope.launch {
                         delay(350L)
                         sendPeer("call.incoming", JSONObject().apply {
@@ -1414,6 +2136,31 @@ class BridgeService : Service() {
                         if (cid.isBlank() || diagEcho.activeCallId == cid) diagEcho.close()
                     }
                     emitLog("Diag echo call ended")
+                }
+            }
+            "diag.sms_incoming" -> {
+                val slot = p.optInt("sim_slot", 0).coerceIn(0, 3)
+                val address = p.optString("address").trim().ifBlank { "Tone SMS Test" }
+                val body = p.optString("body").trim().ifBlank { "Tone SMS test. Code: 482910" }
+                val extId = "diag_sms:${UUID.randomUUID()}"
+                val delivered = sendPeer("sms.incoming", JSONObject().apply {
+                    put("external_id", extId)
+                    put("sim_slot", slot)
+                    put("carrier_name", dualSim.getCarrierNameForSlot(slot) ?: "")
+                    put("address", address)
+                    put("body", body)
+                    put("ts", System.currentTimeMillis())
+                    put("is_diag", true)
+                })
+                emitLog("Diag incoming SMS (SIM ${slot + 1}): sent=$delivered")
+            }
+            "diag.sms_check" -> {
+                val reqId = p.optString("request_id").trim()
+                scope.launch {
+                    val report = telephony.checkSmsReadiness()
+                    if (reqId.isNotEmpty()) report.put("request_id", reqId)
+                    sendPeer("diag.sms_status", report)
+                    emitLog("Diag SMS readiness: ok=${report.optBoolean("ok")}")
                 }
             }
             "call.preconnect_cancel" -> {
@@ -1486,6 +2233,7 @@ class BridgeService : Service() {
                     return
                 }
                 val previous = saved.firstOrNull { it.id == activeProfileId } ?: saved.firstOrNull { it.type == activeMode }
+                config.upsertProfile(target)
                 pendingSwitchTargetId = target.id
                 pendingSwitchP2pReady = false
                 managedSwitchRollbackJob?.cancel()
@@ -1533,6 +2281,8 @@ class BridgeService : Service() {
             }
             "transport.confirm" -> {
                 if (probeP2pServer != null && activeMode != "p2p") return
+                val confirmId = p.optString("profile_id").trim()
+                if (confirmId.isNotEmpty() && confirmId != activeProfileId) return
                 managedSwitchRollbackJob?.cancel()
                 managedSwitchRollbackJob = null
                 pendingSwitchRollbackProfile = null
@@ -1563,6 +2313,12 @@ class BridgeService : Service() {
                     .mapIndexed { idx, prof -> prof.copy(enabled = false, priority = mergedIncoming.size + idx) }
                 val merged = TransportProfile.normalizeOrder(mergedIncoming + serverOnly)
                 config.saveTransportProfiles(merged)
+                p.optJSONArray("turn_profiles")?.let { turnArr ->
+                    config.saveTurnProfiles(TurnProfile.decodeList(turnArr.toString()))
+                }
+                p.optJSONArray("cf_ice_servers")?.let { cfArr ->
+                    cacheCfIceServers(cfArr)
+                }
                 val mqttProf = merged.firstOrNull { it.id == activeProfileId && it.type == "mqtt" }
                     ?: merged.firstOrNull { it.type == "mqtt" }
                 if (mqttProf != null) {
@@ -1608,6 +2364,7 @@ class BridgeService : Service() {
                             put("timed_out", timedOut)
                             put("truncated", truncated)
                         })
+                        if (activeMode == "cf") relayClient?.rotateIfBytesAtLeast(CfE2eWsClient.CF_ROTATE_PRECALL_BYTES)
                     }
                 )
                 if (!started) {
@@ -1694,44 +2451,221 @@ class BridgeService : Service() {
         }
     }
 
+    private fun loadCachedCfTurnFromConfig() {
+        val raw = config.cfIceServersJson
+        val updatedAt = config.cfIceUpdatedAtMs
+        if (raw.isBlank() || updatedAt <= 0L) return
+        if ((System.currentTimeMillis() - updatedAt) >= CF_ICE_CACHE_TTL_MS) return
+        val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return
+        val parsed = SharedHelpers.parseIceServers(arr)
+        if (hasTurnServer(parsed)) {
+            cachedCfTurnIce = parsed
+            if (activeMode == "cf" && dynamicIceServers.isEmpty()) {
+                dynamicIceServers = parsed
+                dynamicIceUpdatedMonoMs = monoMs()
+            }
+        }
+    }
+
+    private fun hasTurnServer(servers: List<PeerConnection.IceServer>): Boolean =
+        servers.any { srv ->
+            srv.urls.any { u -> u.startsWith("turn:", ignoreCase = true) || u.startsWith("turns:", ignoreCase = true) }
+        }
+
+    private fun cacheCfIceServers(arr: JSONArray) {
+        val parsed = SharedHelpers.parseIceServers(arr)
+        if (hasTurnServer(parsed)) {
+            cachedCfTurnIce = parsed
+            config.cfIceServersJson = arr.toString()
+            config.cfIceUpdatedAtMs = System.currentTimeMillis()
+            if (activeMode == "cf") {
+                dynamicIceServers = parsed
+                dynamicIceUpdatedMonoMs = monoMs()
+            }
+        }
+    }
+
+    private fun maybeRequestRelayIceRefresh() {
+        if (activeMode != "cf" && activeMode != "vps") return
+        val maxAge = if (activeMode == "cf") CF_ICE_BG_REFRESH_MS else 15 * 60_000L
+        val emptyOrStale = dynamicIceServers.isEmpty() ||
+            (activeMode == "cf" && !hasTurnServer(dynamicIceServers)) ||
+            (monoMs() - dynamicIceUpdatedMonoMs) >= maxAge
+        if (emptyOrStale) relayClient?.requestIceRefresh()
+    }
+
     private fun parseIceServers(arr: JSONArray) {
         val out = SharedHelpers.parseIceServers(arr)
-        if (out.isNotEmpty()) dynamicIceServers = out
+        if (out.isNotEmpty()) {
+            dynamicIceServers = out
+            dynamicIceUpdatedMonoMs = monoMs()
+            if (activeMode == "cf" && hasTurnServer(out)) {
+                cachedCfTurnIce = out
+                config.cfIceServersJson = arr.toString()
+                config.cfIceUpdatedAtMs = System.currentTimeMillis()
+            }
+        }
+    }
+
+    private fun resolveCallIceServers(mode: String, offerPayload: JSONObject? = null): List<PeerConnection.IceServer> {
+        val batchIdx = offerPayload?.optInt("turn_batch", 0)?.coerceAtLeast(0) ?: 0
+        if (mode == "vps" && dynamicIceServers.isNotEmpty()) {
+            return dynamicIceServers
+        }
+        if (mode == "cf" || mode == "mqtt") {
+            val stuns = if (mode == "cf") {
+                listOf("stun:stun.cloudflare.com:3478")
+            } else {
+                listOf(
+                    "stun:stun.cloudflare.com:3478",
+                    "stun:stun.l.google.com:19302",
+                    "stun:stun.sipnet.ru:3478"
+                )
+            }
+            val out = stuns.map { PeerConnection.IceServer.builder(it).createIceServer() }.toMutableList()
+            val cachedCfFresh = config.cfIceUpdatedAtMs > 0L &&
+                (System.currentTimeMillis() - config.cfIceUpdatedAtMs) < CF_ICE_CACHE_TTL_MS
+            if (!cachedCfFresh && cachedCfTurnIce.isNotEmpty()) {
+                cachedCfTurnIce = emptyList()
+            }
+            val cfTurnList = when {
+                mode == "cf" && hasTurnServer(dynamicIceServers) -> dynamicIceServers
+                cachedCfFresh && hasTurnServer(cachedCfTurnIce) -> cachedCfTurnIce
+                else -> emptyList()
+            }
+            val cfBuiltInAvailable = cfTurnList.isNotEmpty()
+            val channelProf = config.getTransportProfiles().firstOrNull { it.type == mode }
+            val resolved = TurnProfile.resolveForChannel(
+                customLibrary = config.getTurnProfiles(),
+                channelProfile = channelProf,
+                cfBuiltInAvailable = cfBuiltInAvailable
+            )
+            val batch = TurnProfile.selectEnabledBatch(resolved, batchIndex = batchIdx, batchSize = 2)
+                .ifEmpty { TurnProfile.selectEnabledBatch(resolved, batchIndex = 0, batchSize = 2) }
+            for (tp in batch) {
+                if (tp.isBuiltInCf) {
+                    out.addAll(cfTurnList.filter { srv ->
+                        srv.urls.any { it.startsWith("turn:", ignoreCase = true) || it.startsWith("turns:", ignoreCase = true) }
+                    })
+                } else {
+                    val safeTurn = SharedHelpers.sanitizeTurnUrl(tp.url) ?: continue
+                    val b = PeerConnection.IceServer.builder(safeTurn)
+                    if (tp.user.isNotBlank() && tp.pass.isNotBlank()) {
+                        b.setUsername(tp.user).setPassword(tp.pass)
+                    }
+                    out.add(b.createIceServer())
+                }
+            }
+            // Fallback for older clients that only populated legacy turnUrl without syncing turn_profiles
+            if (batch.isEmpty()) {
+                val legacyUrl = channelProf?.turnUrl?.ifBlank { if (mode == "mqtt") config.turnUrl else "" }.orEmpty()
+                val legacyUser = channelProf?.turnUser?.ifBlank { if (mode == "mqtt") config.turnUser else "" }.orEmpty()
+                val legacyPass = channelProf?.turnPass?.ifBlank { if (mode == "mqtt") config.turnPass else "" }.orEmpty()
+                SharedHelpers.sanitizeTurnUrl(legacyUrl)?.let { cleanTurn ->
+                    val b = PeerConnection.IceServer.builder(cleanTurn)
+                    if (legacyUser.isNotBlank() && legacyPass.isNotBlank()) {
+                        b.setUsername(legacyUser).setPassword(legacyPass)
+                    }
+                    out.add(b.createIceServer())
+                }
+                if (mode == "cf" && cfTurnList.isNotEmpty()) {
+                    out.addAll(cfTurnList.filter { srv ->
+                        srv.urls.any { it.startsWith("turn:", ignoreCase = true) || it.startsWith("turns:", ignoreCase = true) }
+                    })
+                }
+            }
+            return out
+        }
+        return defaultIceServers()
     }
 
     private fun defaultIceServers(): List<PeerConnection.IceServer> {
-        if ((activeMode == "cf" || activeMode == "vps") && dynamicIceServers.isNotEmpty()) {
+        if (activeMode == "cf" || activeMode == "mqtt") {
+            return resolveCallIceServers(activeMode, null)
+        }
+        if (activeMode == "vps" && dynamicIceServers.isNotEmpty()) {
             return dynamicIceServers
         }
         val stunUrls = when (activeMode) {
-            "p2p" -> emptyList()
-            "cf" -> listOf("stun:stun.cloudflare.com:3478")
-            "mqtt" -> listOf(
-                "stun:stun.cloudflare.com:3478",
-                "stun:stun.l.google.com:19302",
-                "stun:stun.sipnet.ru:3478"
-            )
+            "p2p" -> buildList {
+                val tsIp = BridgeConfig.detectTailscaleIp()
+                if (!tsIp.isNullOrBlank()) {
+                    val host = if (':' in tsIp) "[$tsIp]" else tsIp
+                    val port = p2pServer?.port ?: config.p2pPort
+                    add("stun:$host:$port")
+                }
+                add("stun:stun.cloudflare.com:3478")
+                add("stun:stun.l.google.com:19302")
+            }
             else -> listOf("stun:stun.l.google.com:19302")
         }
-        val out = stunUrls.map { PeerConnection.IceServer.builder(it).createIceServer() }.toMutableList()
-        if (activeMode == "mqtt") {
-            SharedHelpers.sanitizeTurnUrl(config.turnUrl)?.let { cleanTurn ->
-                val b = PeerConnection.IceServer.builder(cleanTurn)
-                if (config.turnUser.isNotBlank() && config.turnPass.isNotBlank()) {
-                    b.setUsername(config.turnUser).setPassword(config.turnPass)
+        return stunUrls.map { PeerConnection.IceServer.builder(it).createIceServer() }
+    }
+
+    private fun deliverSmsWithAckRetries(payload: JSONObject, simSlot: Int, sendInitial: Boolean = true) {
+        val extId = payload.optString("external_id").trim()
+        var job: Job? = null
+        if (extId.isNotBlank()) {
+            unackedSmsJobs.remove(extId)?.cancel()
+            job = scope.launch(start = CoroutineStart.LAZY) {
+                val retryDelays = listOf(2_500L, 3_500L) // 2.5s and 6.0s cumulative
+                for (waitMs in retryDelays) {
+                    delay(waitMs)
+                    if (!isRunning || !unackedSmsJobs.containsKey(extId)) return@launch
+                    if (!pcOnline) return@launch
+                    sendPeer("sms.incoming", payload)
                 }
-                out.add(b.createIceServer())
+                // Backward compatibility: if connected client predates sms.ack, drop from disk after retries so it won't loop on reconnect.
+                if (!clientSupportsSmsAck && pcOnline && unackedSmsJobs.containsKey(extId)) {
+                    removePendingSmsByIds(setOf(extId))
+                }
+                unackedSmsJobs.remove(extId)
+            }
+            unackedSmsJobs[extId] = job
+        }
+        if (sendInitial) {
+            val sent = sendPeer("sms.incoming", payload)
+            if (sent) emitLog("Incoming SMS (SIM ${simSlot + 1}) sent")
+        }
+        job?.start()
+    }
+
+    private fun removePendingSmsByIds(ids: Set<String>) {
+        if (ids.isEmpty()) return
+        synchronized(pendingSmsLock) {
+            if (!pendingSmsFile.exists()) return
+            val latest = runCatching { JSONArray(pendingSmsFile.readText()) }.getOrDefault(JSONArray())
+            val remaining = JSONArray()
+            val cutoff = System.currentTimeMillis() - PENDING_SMS_MAX_AGE_MS
+            for (i in 0 until latest.length()) {
+                val obj = latest.optJSONObject(i) ?: continue
+                val id = obj.optString("external_id")
+                val queuedAt = obj.optLong("queued_at", obj.optLong("ts", System.currentTimeMillis()))
+                if (id !in ids && queuedAt >= cutoff) remaining.put(obj)
+            }
+            runCatching {
+                if (remaining.length() == 0) pendingSmsFile.delete()
+                else writePendingSmsAtomic(remaining.toString())
             }
         }
-        return out
     }
 
     private fun queuePendingSms(payload: JSONObject) {
+        val extId = payload.optString("external_id").trim()
         synchronized(pendingSmsLock) {
             val arr = runCatching {
                 if (pendingSmsFile.exists()) JSONArray(pendingSmsFile.readText()) else JSONArray()
             }.getOrDefault(JSONArray())
-            arr.put(payload)
+            var dup = false
+            if (extId.isNotBlank()) {
+                for (i in 0 until arr.length()) {
+                    if (arr.optJSONObject(i)?.optString("external_id") == extId) {
+                        dup = true
+                        break
+                    }
+                }
+            }
+            if (!dup) arr.put(payload)
             val trimmed = JSONArray()
             val start = (arr.length() - MAX_PENDING_SMS).coerceAtLeast(0)
             for (i in start until arr.length()) trimmed.put(arr.get(i))
@@ -1775,27 +2709,30 @@ class BridgeService : Service() {
             }
             if (items.length() == 0) return
             val sentIds = mutableSetOf<String>()
+            val cutoff = System.currentTimeMillis() - PENDING_SMS_MAX_AGE_MS
+            val expiredIds = mutableSetOf<String>()
             for (i in 0 until items.length()) {
                 if (!pcOnline) break
                 val obj = items.optJSONObject(i) ?: continue
                 val extId = obj.optString("external_id")
-                if (sendPeer("sms.incoming", obj) && extId.isNotBlank()) sentIds.add(extId)
+                val queuedAt = obj.optLong("queued_at", obj.optLong("ts", System.currentTimeMillis()))
+                if (queuedAt < cutoff && extId.isNotBlank()) {
+                    expiredIds.add(extId)
+                    continue
+                }
+                if (sendPeer("sms.incoming", obj) && extId.isNotBlank()) {
+                    sentIds.add(extId)
+                    if (clientSupportsSmsAck && !unackedSmsJobs.containsKey(extId)) {
+                        val slot = obj.optInt("sim_slot", 0)
+                        deliverSmsWithAckRetries(obj, slot, sendInitial = false)
+                    }
+                }
             }
+            if (expiredIds.isNotEmpty()) removePendingSmsByIds(expiredIds)
             if (sentIds.isEmpty()) return
-            // Re-read under lock so SMS queued while flushing are never dropped
-            synchronized(pendingSmsLock) {
-                val latest = runCatching {
-                    if (pendingSmsFile.exists()) JSONArray(pendingSmsFile.readText()) else JSONArray()
-                }.getOrDefault(JSONArray())
-                val remaining = JSONArray()
-                for (i in 0 until latest.length()) {
-                    val obj = latest.optJSONObject(i) ?: continue
-                    if (obj.optString("external_id") !in sentIds) remaining.put(obj)
-                }
-                runCatching {
-                    if (remaining.length() == 0) pendingSmsFile.delete()
-                    else writePendingSmsAtomic(remaining.toString())
-                }
+            // New clients remove entries upon sms.ack; legacy clients without sms.ack remove after flush.
+            if (!clientSupportsSmsAck) {
+                removePendingSmsByIds(sentIds)
             }
             emitLog("Flushed queued SMS: ${sentIds.size}")
         } finally {
@@ -1828,6 +2765,7 @@ class BridgeService : Service() {
                         return@P2pWsServer
                     }
                     if (p2pServer === self && activeMode == "p2p") {
+                        if (!pcOnline) onClientPresenceChanged(true)
                         handlePeerMessage(type, payload)
                     }
                 },
@@ -1842,15 +2780,7 @@ class BridgeService : Service() {
                         return@P2pWsServer
                     }
                     if (p2pServer !== self || activeMode != "p2p") return@P2pWsServer
-                    lastClientCount = count
-                    onClientPresenceChanged(count > 0)
-                    updateNotification("P2P :$bindPort | clients: $count")
-                    if (count > 0) {
-                        confirmPendingTransportSwitch("p2p")
-                        sendPeer("phone.welcome", buildPhoneWelcome())
-                        sendPeer("phone.telemetry", buildTelemetry())
-                        scope.launch { flushPendingSms() }
-                    }
+                    handleActiveP2pCountChange(bindPort, count)
                 },
                 onLog = { emitLog(it) },
                 onPairRedeem = { candidate -> redeemPairSession(candidate, "p2p") },
@@ -1873,7 +2803,15 @@ class BridgeService : Service() {
             probeP2pServer = srv
             probeTargetProfile = target
             scope.launch {
-                runCatching { srv.start() }.onFailure {
+                runCatching {
+                    synchronized(transportLock) {
+                        if (!isRunning || probeP2pServer !== srv) {
+                            bindReady.complete(false)
+                            return@launch
+                        }
+                        srv.start()
+                    }
+                }.onFailure {
                     emitLog("P2P probe start err: ${it.message}")
                     bindReady.complete(false)
                 }
@@ -1945,7 +2883,9 @@ class BridgeService : Service() {
             onClientPresenceChanged(true)
             updateServer?.stop()
             updateServer = BridgeUpdateServer(this, config.p2pPort + 1, config.bearerToken) { emitLog(it) }.also { it.start() }
-            updateNotification("P2P :${config.p2pPort} | clients: 1")
+            stunServer?.stop()
+            stunServer = P2pStunServer(config.p2pPort) { emitLog(it) }.also { it.start() }
+            updateNotification(getString(R.string.notif_p2p_clients, config.p2pPort, 1))
         }
         emitLog("Transport -> ${target.displayTitle()} (p2p, verified make-before-break :${config.p2pPort})")
         sendPeer("phone.welcome", buildPhoneWelcome())
@@ -1991,6 +2931,12 @@ class BridgeService : Service() {
                 return
             }
             emitLog("Switch -> Tailscale woke up: IP $tsIp")
+        } else {
+            // Immediately ACK so Client doesn't time out while P2P probe socket binds (can take 1-3s).
+            sendPeer("transport.switch_preparing", JSONObject().apply {
+                put("profile_id", target.id)
+                put("reason", "binding_p2p")
+            })
         }
 
         // Make-before-break: open temporary P2P probe listener while keeping the active relay 100% live.
@@ -2140,22 +3086,38 @@ class BridgeService : Service() {
         val tempC: Double
     )
 
+    private fun telemetryChangeSignature(t: JSONObject): String = listOf(
+        t.optInt("battery_pct", -1),
+        t.optBoolean("is_charging", false),
+        t.optBoolean("battery_plugged", false),
+        t.optString("net_type"),
+        t.optString("routing_mode"),
+        t.optBoolean("charge_limit_enabled", false),
+        t.optBoolean("charge_limit_paused", false),
+        t.optString("charge_limit_mode"),
+        t.optBoolean("oem_killer_disabled", false),
+        t.optString("active_call_id"),
+        t.optLong("last_ota_seq", 0L),
+        t.optJSONArray("sims")?.toString().orEmpty()
+    ).joinToString("|")
+
     private fun startTelemetryLoop() {
         telemetryJob?.cancel()
         telemetryJob = scope.launch {
             var lastIceRefreshMonoMs = monoMs()
+            var lastTelemetrySentMonoMs = 0L
+            var lastTelemetrySig = ""
             while (isActive) {
                 val bat = readBatteryInfo()
                 if (chargeJob?.isActive != true) {
                     chargeJob = scope.launch { chargeLimit.check(bat.pct, bat.plugged, bat.activelyCharging) }
                 }
-                val now = System.currentTimeMillis()
                 val monoNow = monoMs()
                 // Tailscale watchdog whenever P2P is active or configured as a profile
                 if (wantsTailscale() && tsWatchdogJob?.isActive != true) {
                     val hasNet = hasActiveInternet()
                     val hasTs = BridgeConfig.detectTailscaleIp() != null
-                    when (tailscaleWatchdog.evaluate(now, hasNet, hasTs)) {
+                    when (tailscaleWatchdog.evaluate(monoNow, hasNet, hasTs)) {
                         TailscaleWatchdog.Action.SOFT_RECONNECT -> {
                             tsWatchdogJob = scope.launch {
                                 emitLog("Tailscale watchdog: triggering soft reconnect...")
@@ -2182,8 +3144,22 @@ class BridgeService : Service() {
                     if (activeMode == "vps" && !pcOnline) {
                         relayClient?.sendControl("relay.ping")
                     }
-                    // Refresh time-limited coturn TURN credentials every 30 min while idle.
-                    if (monoNow - lastIceRefreshMonoMs >= ICE_REFRESH_INTERVAL_MS) {
+                    // Server-side E2E heartbeat while client is reported online (catches half-open sockets)
+                    if (pcOnline && lastRelayClientSeenMs > 0L) {
+                        val silenceMs = (monoNow - lastRelayClientSeenMs).coerceAtLeast(0L)
+                        if (silenceMs >= 55_000L && lastRelayPingSentMs > 0L) {
+                            emitLog("Relay E2E heartbeat timeout ($activeMode, ${silenceMs / 1000}s) — recycling socket")
+                            lastRelayClientSeenMs = monoNow
+                            lastRelayPingSentMs = 0L
+                            relayClient?.connect()
+                        } else if (silenceMs >= 20_000L && (lastRelayPingSentMs == 0L || monoNow - lastRelayPingSentMs >= 15_000L)) {
+                            lastRelayPingSentMs = monoNow
+                            sendPeer("ping", JSONObject())
+                        }
+                    }
+                    // Refresh time-limited TURN credentials while idle (30 min for VPS coturn, 4h for CF 24h TURN).
+                    val refreshInterval = if (activeMode == "cf") CF_ICE_BG_REFRESH_MS else ICE_REFRESH_INTERVAL_MS
+                    if (monoNow - lastIceRefreshMonoMs >= refreshInterval) {
                         if (relayClient?.requestIceRefresh() == true) {
                             lastIceRefreshMonoMs = monoNow
                         }
@@ -2195,7 +3171,16 @@ class BridgeService : Service() {
                     "cf", "vps" -> relayClient?.isConnected == true && pcOnline
                     else -> false
                 }
-                if (shouldSend) sendPeer("phone.telemetry", buildTelemetry(bat))
+                if (shouldSend) {
+                    val telemetry = buildTelemetry(bat)
+                    val sig = telemetryChangeSignature(telemetry)
+                    if (shouldSendPeriodicTelemetry(activeMode, lastTelemetrySentMonoMs, monoNow, lastTelemetrySig, sig)) {
+                        if (sendPeer("phone.telemetry", telemetry)) {
+                            lastTelemetrySentMonoMs = monoNow
+                            lastTelemetrySig = sig
+                        }
+                    }
+                }
                 delay(20_000)
             }
         }
@@ -2223,6 +3208,9 @@ class BridgeService : Service() {
 
     fun startPairSession(mode: String): Pair<String, Long> {
         cancelPairSession()
+        synchronized(transportLock) {
+            if (raceStartedMonoMs > 0L) stopOfflineRaceLocked(resetCollapsed = false)
+        }
         val pairKey = BridgeConfig.generateToken()
         val exp = pairStore.create(pairKey, mode)
         pairExpiryJob = scope.launch {
@@ -2330,22 +3318,32 @@ class BridgeService : Service() {
     }
 
     fun cancelPairSession() {
-        pairExpiryJob?.cancel()
-        pairExpiryJob = null
-        pairStore.clear()
-        pairMqttClient?.disconnect()
-        pairMqttClient = null
-        pairCfSocket?.close(1000, "cancelled")
-        pairCfSocket = null
+        val oldMqtt: MqttE2eClient?
+        val oldCf: WebSocket?
+        synchronized(pairLock) {
+            pairExpiryJob?.cancel()
+            pairExpiryJob = null
+            pairStore.clear()
+            oldMqtt = pairMqttClient
+            pairMqttClient = null
+            oldCf = pairCfSocket
+            pairCfSocket = null
+        }
+        oldMqtt?.disconnect()
+        oldCf?.close(1000, "cancelled")
         if (!pcOnline) clientOfflineSinceMs = monoMs()
     }
 
     private fun redeemPairSession(candidate: String, mode: String): JSONObject? {
-        val relayToken = activeRelayClientToken
+        val relayToken = activeRelayClientToken.ifBlank {
+            config.getTransportProfiles().firstOrNull { it.type == mode }?.relayClientToken.orEmpty()
+        }
         if ((mode == "cf" || mode == "vps") && relayToken.isBlank()) return null
-        if (!pairStore.redeem(candidate, mode)) return null
-        pairExpiryJob?.cancel()
-        pairExpiryJob = null
+        synchronized(pairLock) {
+            if (!pairStore.redeem(candidate, mode)) return null
+            pairExpiryJob?.cancel()
+            pairExpiryJob = null
+        }
         if (!pcOnline) clientOfflineSinceMs = monoMs()
         val ip = BridgeConfig.detectTailscaleIp()
         val grant = JSONObject().apply {
@@ -2387,13 +3385,15 @@ class BridgeService : Service() {
 
         return JSONObject().apply {
             put("app_version", runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull() ?: "?")
+            put("relay_ota_v", 2)
             put("device_model", formatDeviceModel(Build.MODEL, Build.DEVICE, Build.MANUFACTURER))
             put("priv_audio_ready", SetupActivity.hasPrivAppAudioPerms(this@BridgeService))
             put("audio_backend", if (SharedHelpers.isMediaTekHal()) "mtk_webrtc_incall" else "aosp_webrtc_incall")
             val isPaused = chargeLimit.paused == true
-            val rawCurrentMa = RootHelper.readBatteryCurrentMa(this@BridgeService, chargeLimitPaused = isPaused)
-            val actuallyDischarging = RootHelper.isDischargingNow(this@BridgeService, chargeLimitPaused = isPaused)
-            val effectiveCharging = !actuallyDischarging && (bat.activelyCharging || (bat.plugged && !isPaused))
+            val isPausedOrProbing = chargeLimit.isPauseOrProbing
+            val rawCurrentMa = RootHelper.readBatteryCurrentMa(this@BridgeService, chargeLimitPaused = isPausedOrProbing)
+            val actuallyDischarging = RootHelper.isDischargingNow(this@BridgeService, chargeLimitPaused = isPausedOrProbing)
+            val effectiveCharging = !actuallyDischarging && (bat.activelyCharging || (bat.plugged && !isPausedOrProbing))
             put("battery_pct", bat.pct)
             put("is_charging", effectiveCharging)
             put("battery_plugged", bat.plugged)
@@ -2428,13 +3428,18 @@ class BridgeService : Service() {
             }
             mqttProbeOk?.let { put("mqtt_probe_ok", it) }
             if (mqttProbeMs >= 0L) put("mqtt_probe_ms", mqttProbeMs)
+            if (serverChannelHealth.isNotEmpty()) {
+                val healthObj = JSONObject()
+                for ((k, v) in serverChannelHealth) healthObj.put(k, v)
+                put("server_channel_health", healthObj)
+            }
             if (BridgeUpdateServer.lastOtaStatus.isNotBlank()) put("last_ota_status", BridgeUpdateServer.lastOtaStatus)
             if (BridgeUpdateServer.lastOtaSeq > 0L) put("last_ota_seq", BridgeUpdateServer.lastOtaSeq)
             put("sims", dualSim.buildSimsJson())
         }
     }
 
-    private fun sendJsonArrayChunked(arr: JSONArray, batchSize: Int, sendBatch: (idx: Int, chunk: JSONArray) -> Unit) {
+    private inline fun sendJsonArrayChunked(arr: JSONArray, batchSize: Int, sendBatch: (idx: Int, chunk: JSONArray) -> Unit) {
         if (arr.length() == 0) {
             sendBatch(0, JSONArray())
             return
@@ -2451,13 +3456,15 @@ class BridgeService : Service() {
         }
     }
 
-    private fun pushSyncOverWs() {
+    private suspend fun pushSyncOverWs() {
         val isMqtt = activeMode == "mqtt"
+        val paceDelayMs = if (activeMode == "p2p") 0L else 40L
         val callsLimit = if (isMqtt) 50 else 100
         val smsLimit = if (isMqtt) 50 else 100
         val contactsLimit = if (isMqtt) 150 else 500
         val calls = telephony.readRecentCalls(callsLimit)
-        sendJsonArrayChunked(calls, 50) { _, chunk ->
+        sendJsonArrayChunked(calls, 50) { idx, chunk ->
+            if (paceDelayMs > 0L && idx > 0) delay(paceDelayMs)
             sendPeer("sync.calls", JSONObject().put("items", chunk))
         }
         val readIds = config.readSmsIds()
@@ -2467,10 +3474,12 @@ class BridgeService : Service() {
             if (o.optString("external_id") in readIds) o.put("is_read", true)
         }
         sendJsonArrayChunked(sms, 20) { _, chunk ->
+            if (paceDelayMs > 0L) delay(paceDelayMs)
             sendPeer("sync.sms", JSONObject().put("items", chunk))
         }
         val contacts = telephony.readContacts(contactsLimit)
         sendJsonArrayChunked(contacts, 100) { idx, chunk ->
+            if (paceDelayMs > 0L) delay(paceDelayMs)
             sendPeer("sync.contacts", JSONObject().put("items", chunk).put("is_partial", idx > 0 || isMqtt))
         }
         emitLog("WS/MQTT sync sent: calls=${calls.length()}, SMS=${sms.length()}, contacts=${contacts.length()}")
@@ -2504,8 +3513,13 @@ class BridgeService : Service() {
             acquire()
         }
         val wm = applicationContext.getSystemService(WIFI_SERVICE) as WifiManager
-        @Suppress("DEPRECATION")
-        wifiLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "gsmbridge:wifilock").apply {
+        val lockMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+        } else {
+            @Suppress("DEPRECATION")
+            WifiManager.WIFI_MODE_FULL_HIGH_PERF
+        }
+        wifiLock = wm.createWifiLock(lockMode, "gsmbridge:wifilock").apply {
             setReferenceCounted(false)
             acquire()
         }
@@ -2533,9 +3547,11 @@ class BridgeService : Service() {
     }
 
     private fun emitLog(msg: String) {
+        runCatching { android.util.Log.i("ToneServer", msg) }
+        runCatching { if (!logExecutor.isShutdown) logExecutor.execute { serverLogStore.append(msg) } }
         onLog?.invoke(msg)
-        if (activeMode == "p2p" && msg.contains("WebRTC", ignoreCase = true)) {
-            p2pServer?.sendToClients("bridge.log", JSONObject().put("msg", msg))
+        if (shouldForwardLogToPeer(activeMode, msg)) {
+            sendPeer("bridge.log", JSONObject().put("msg", msg))
         }
     }
 
@@ -2573,6 +3589,8 @@ class BridgeService : Service() {
         pendingPreConnect = null
         BridgeInCallService.clearPendingOutgoingCallId()
         cancelPreConnectTimer()
+        unackedSmsJobs.values.forEach { it.cancel() }
+        unackedSmsJobs.clear()
         synchronized(preOfferIceLock) { preOfferIce.clear() }
         failoverWatchJob?.cancel()
         managedSwitchRollbackJob?.cancel()
@@ -2593,6 +3611,7 @@ class BridgeService : Service() {
         pairCfHttp?.connectionPool?.evictAll()
         pairCfHttp = null
         scope.cancel()
+        if (::otaReceiver.isInitialized) runCatching { otaReceiver.release() }
         runCatching {
             rtcExecutor.submit {
                 diagEcho.close()
@@ -2600,11 +3619,12 @@ class BridgeService : Service() {
                 webRtc.release()
             }.get(2, TimeUnit.SECONDS)
         }.onFailure {
-            diagEcho.close()
-            diagEcho.clearCallbacks()
-            webRtc.release()
+            runCatching { diagEcho.close() }
+            runCatching { diagEcho.clearCallbacks() }
+            runCatching { webRtc.release() }
         }
         rtcExecutor.shutdownNow()
+        logExecutor.shutdownNow()
         runCatching { wakeLock?.release() }
         runCatching { wifiLock?.release() }
         instance = null

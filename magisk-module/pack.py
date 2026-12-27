@@ -3,13 +3,17 @@
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import sys
 import zipfile
 from pathlib import Path
+
+VERSION_RE = re.compile(r"^v[0-9A-Za-z._-]+$")
 
 
 def to_lf_bytes(path: Path) -> bytes:
@@ -31,6 +35,8 @@ def read_module_prop(module_prop: Path) -> tuple[str, int]:
                     raise SystemExit(f"Invalid versionCode={raw_code!r} in {module_prop}") from exc
     if not version:
         raise SystemExit(f"Missing version= in {module_prop}")
+    if not VERSION_RE.fullmatch(version):
+        raise SystemExit(f"Invalid version={version!r} in {module_prop}: must match ^v[0-9A-Za-z._-]+$")
     if version_code is None:
         raise SystemExit(f"Missing versionCode= in {module_prop}")
     return version, version_code
@@ -70,7 +76,7 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def warn_if_debug_signed(root: Path, apks: list[tuple[str, Path]]) -> None:
+def warn_if_debug_signed(root: Path, apks: list[tuple[str, Path]], strict: bool = False) -> bool:
     has_keystore_cfg = (root / "keystore.properties").is_file() or bool(os.getenv("TONE_KEYSTORE_PATH", "").strip())
     if not has_keystore_cfg:
         print(
@@ -78,6 +84,7 @@ def warn_if_debug_signed(root: Path, apks: list[tuple[str, Path]]) -> None:
             "release APKs may be signed with the Android debug key.",
             file=sys.stderr,
         )
+    debug_signed: list[str] = []
     for label, apk_path in apks:
         try:
             with zipfile.ZipFile(apk_path, "r") as zf:
@@ -87,6 +94,7 @@ def warn_if_debug_signed(root: Path, apks: list[tuple[str, Path]]) -> None:
                 ]
                 for entry in cert_entries:
                     if b"Android Debug" in zf.read(entry):
+                        debug_signed.append(f"{label} ({apk_path.name})")
                         print(
                             f"WARNING: {label} ({apk_path.name}) is signed with the Android DEBUG certificate "
                             f"({entry})! Configure keystore.properties before distributing.",
@@ -95,9 +103,29 @@ def warn_if_debug_signed(root: Path, apks: list[tuple[str, Path]]) -> None:
                         break
         except Exception as exc:
             print(f"WARNING: Could not inspect signing certificate for {label}: {exc}", file=sys.stderr)
+    if strict and debug_signed:
+        raise SystemExit(
+            "ERROR: Refusing to package debug-signed APK(s) in strict mode (--strict-sign / CI=true): "
+            + ", ".join(debug_signed)
+        )
+    return bool(debug_signed)
 
 
-def main() -> int:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Packages release APKs into dist/tone-server-privapp-<version>.zip and dist/tone-client.apk."
+    )
+    parser.add_argument(
+        "--strict-sign",
+        action="store_true",
+        help="Exit non-zero if any APK is debug-signed (also enabled when CI=true).",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv)
+    strict_sign = args.strict_sign or os.getenv("CI", "").strip().lower() in ("true", "1")
     root = Path(__file__).resolve().parent.parent
     magisk = root / "magisk-module"
     server_apk = root / "android-app" / "app" / "build" / "outputs" / "apk" / "release" / "app-release.apk"
@@ -114,7 +142,7 @@ def main() -> int:
     if client_apk.is_file():
         verify_apk_metadata(client_apk, expected_version_name, version_code, "client-app")
         apks_to_check.append(("client-app", client_apk))
-    warn_if_debug_signed(root, apks_to_check)
+    warn_if_debug_signed(root, apks_to_check, strict=strict_sign)
     dist = root / "dist"
     dist.mkdir(exist_ok=True)
 
@@ -126,6 +154,7 @@ def main() -> int:
         so_bytes = apk_zf.read(so_entry)
 
     out_zip = dist / f"tone-server-privapp-{version}.zip"
+    tmp_zip = out_zip.with_suffix(".zip.tmp")
     entries = [
         ("module.prop", to_lf_bytes(magisk / "module.prop"), 0o644),
         ("service.sh", to_lf_bytes(magisk / "service.sh"), 0o755),
@@ -136,20 +165,30 @@ def main() -> int:
         ("system/priv-app/GsmBridge/lib/arm64/libjingle_peerconnection_so.so", so_bytes, 0o644),
     ]
 
-    with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
-        for arcname, data, mode in entries:
-            zi = zipfile.ZipInfo(arcname)
-            zi.compress_type = zipfile.ZIP_DEFLATED
-            zi.create_system = 3  # Unix
-            zi.external_attr = (0o100000 | (mode & 0o7777)) << 16
-            zf.writestr(zi, data)
+    try:
+        with zipfile.ZipFile(tmp_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+            for arcname, data, mode in entries:
+                zi = zipfile.ZipInfo(arcname)
+                zi.compress_type = zipfile.ZIP_DEFLATED
+                zi.create_system = 3  # Unix
+                zi.external_attr = (0o100000 | (mode & 0o7777)) << 16
+                zf.writestr(zi, data)
 
-    with zipfile.ZipFile(out_zip, "r") as zf:
-        bad = zf.testzip()
-        if bad is not None:
-            raise SystemExit(f"Corrupt ZIP entry: {bad}")
-        if len(zf.infolist()) != 7:
-            raise SystemExit(f"Expected 7 ZIP entries, got {len(zf.infolist())}")
+        with zipfile.ZipFile(tmp_zip, "r") as zf:
+            bad = zf.testzip()
+            if bad is not None:
+                raise SystemExit(f"Corrupt ZIP entry: {bad}")
+            if len(zf.infolist()) != 7:
+                raise SystemExit(f"Expected 7 ZIP entries, got {len(zf.infolist())}")
+
+        os.replace(tmp_zip, out_zip)
+    except BaseException:
+        if tmp_zip.exists():
+            try:
+                tmp_zip.unlink()
+            except OSError:
+                pass
+        raise
 
     outputs = [out_zip]
     out_client = dist / "tone-client.apk"

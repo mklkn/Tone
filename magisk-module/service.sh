@@ -22,7 +22,15 @@
   done
   log "boot_completed=$(getprop sys.boot_completed) wait=${i}x2s"
 
-  pm path ru.gsmbridge.app >/dev/null 2>&1 || exit 0
+  p=0
+  while ! pm path ru.gsmbridge.app >/dev/null 2>&1 && [ "$p" -lt 10 ]; do
+    sleep 2
+    p=$((p + 1))
+  done
+  if ! pm path ru.gsmbridge.app >/dev/null 2>&1; then
+    log "ru.gsmbridge.app not found via pm path after ${p}x2s, exiting"
+    exit 0
+  fi
 
   PREFS="/data/user/0/ru.gsmbridge.app/shared_prefs/gsm_bridge_prefs.xml"
   j=0
@@ -42,34 +50,53 @@
   fi
 
   for pkg in ru.gsmbridge.app com.tailscale.ipn; do
+    pm path "$pkg" >/dev/null 2>&1 || continue
     dumpsys deviceidle whitelist "+$pkg" >/dev/null 2>&1 || true
     cmd appops set "$pkg" RUN_IN_BACKGROUND allow >/dev/null 2>&1 || true
     cmd appops set "$pkg" RUN_ANY_IN_BACKGROUND allow >/dev/null 2>&1 || true
     am set-standby-bucket "$pkg" active >/dev/null 2>&1 || true
   done
 
-  OUT="$(am start-foreground-service --user 0 -n ru.gsmbridge.app/.BridgeService 2>&1 || am startservice --user 0 -n ru.gsmbridge.app/.BridgeService 2>&1 || true)"
+  start_bridge_service() {
+    OUT="$(am start-foreground-service --user 0 -n ru.gsmbridge.app/.BridgeService 2>&1)"
+    RC=$?
+    if [ "$RC" -ne 0 ]; then
+      OUT="$OUT | fallback: $(am startservice --user 0 -n ru.gsmbridge.app/.BridgeService 2>&1 || true)"
+    else
+      case "$OUT" in
+        *Error*|*Exception*)
+          OUT="$OUT | fallback: $(am startservice --user 0 -n ru.gsmbridge.app/.BridgeService 2>&1 || true)"
+          ;;
+      esac
+    fi
+  }
+
+  start_bridge_service
   log "start BridgeService: $OUT"
   sleep 3
   if ! pidof ru.gsmbridge.app >/dev/null 2>&1; then
-    OUT2="$(am start-foreground-service --user 0 -n ru.gsmbridge.app/.BridgeService 2>&1 || true)"
-    log "retry BridgeService: $OUT2"
+    start_bridge_service
+    log "retry BridgeService: $OUT"
   fi
 
   if grep -qE 'name="mode">p2p<|&quot;type&quot;:&quot;p2p&quot;[^}]*&quot;enabled&quot;:true|&quot;enabled&quot;:true[^}]*&quot;type&quot;:&quot;p2p&quot;|"type":"p2p"[^}]*"enabled":true|"enabled":true[^}]*"type":"p2p"' "$PREFS" 2>/dev/null; then
-    settings put secure always_on_vpn_app com.tailscale.ipn >/dev/null 2>&1 || true
-    settings put secure always_on_vpn_lockdown 0 >/dev/null 2>&1 || true
-    k=0
-    while [ "$k" -lt 6 ]; do
-      sleep 5
-      if ip -4 -o addr show 2>/dev/null | grep -qE ' (tun|tailscale)[0-9]* .* inet 100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.'; then
-        log "tailscale ip ready on check $k"
-        break
-      fi
-      am broadcast --user 0 --include-stopped-packages -n com.tailscale.ipn/.IPNReceiver -a com.tailscale.ipn.CONNECT_VPN >/dev/null 2>&1 || true
-      k=$((k + 1))
-    done
-    log "tailscale final pid=$(pidof com.tailscale.ipn 2>/dev/null || echo none)"
+    if pm path com.tailscale.ipn >/dev/null 2>&1; then
+      settings put secure always_on_vpn_app com.tailscale.ipn >/dev/null 2>&1 || true
+      settings put secure always_on_vpn_lockdown 0 >/dev/null 2>&1 || true
+      k=0
+      while [ "$k" -lt 6 ]; do
+        sleep 5
+        if ip -4 -o addr show 2>/dev/null | grep -qE ' (tun|tailscale)[0-9]* .* inet 100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.'; then
+          log "tailscale ip ready on check $k"
+          break
+        fi
+        am broadcast --user 0 --include-stopped-packages -n com.tailscale.ipn/.IPNReceiver -a com.tailscale.ipn.CONNECT_VPN >/dev/null 2>&1 || true
+        k=$((k + 1))
+      done
+      log "tailscale final pid=$(pidof com.tailscale.ipn 2>/dev/null || echo none)"
+    else
+      log "tailscale not installed, skipping always_on_vpn_app"
+    fi
   fi
   log "done"
 ) &

@@ -14,7 +14,7 @@ import kotlin.math.abs
 class ClientDb(context: Context) : SQLiteOpenHelper(context, "gsm_client.db", null, DB_VERSION) {
 
     companion object {
-        private const val DB_VERSION = 5
+        private const val DB_VERSION = 6
         private const val MAX_TOMBSTONES = 2000
         private const val SMS_DUP_WINDOW_MS = 90_000L
         private const val CALL_DUP_WINDOW_MS = 120_000L
@@ -146,8 +146,8 @@ class ClientDb(context: Context) : SQLiteOpenHelper(context, "gsm_client.db", nu
                 PRIMARY KEY (sim_slot, thread_key)
             )
         """.trimIndent())
-        db.execSQL("CREATE INDEX IF NOT EXISTS idx_sms_sim_addr_ts ON sms(sim_slot, address, ts DESC)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_sms_sim_thread_ts ON sms(sim_slot, thread_key, ts DESC)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_sms_unread ON sms(sim_slot) WHERE is_read = 0")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_calls_started ON calls(started_at DESC)")
         invalidateContactCache()
     }
@@ -189,6 +189,10 @@ class ClientDb(context: Context) : SQLiteOpenHelper(context, "gsm_client.db", nu
                 )
             """.trimIndent())
         }
+        if (oldVersion < 6) {
+            db.execSQL("DROP INDEX IF EXISTS idx_sms_sim_addr_ts")
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_sms_unread ON sms(sim_slot) WHERE is_read = 0")
+        }
         invalidateContactCache()
     }
 
@@ -226,7 +230,16 @@ class ClientDb(context: Context) : SQLiteOpenHelper(context, "gsm_client.db", nu
         } finally { db.endTransaction() }
     }
 
-    fun upsertCall(o: JSONObject) = upsertCall(writableDatabase, o)
+    fun upsertCall(o: JSONObject) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            upsertCall(db, o)
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
 
     private fun upsertCall(db: SQLiteDatabase, o: JSONObject) {
         val id = o.optString("call_id").ifBlank { return }
@@ -239,15 +252,17 @@ class ClientDb(context: Context) : SQLiteOpenHelper(context, "gsm_client.db", nu
         if (id.startsWith("android:")) {
             val incomingKey = ClientLogic.notificationKey(remote)
             val staleIds = ArrayList<String>()
+            val minTs = startedAt - CALL_DUP_WINDOW_MS
+            val maxTs = startedAt + CALL_DUP_WINDOW_MS
             db.rawQuery(
                 """
                 SELECT call_id, remote_number FROM calls
-                WHERE call_id NOT GLOB 'android:*'
+                WHERE started_at BETWEEN ? AND ?
+                  AND call_id NOT GLOB 'android:*'
                   AND sim_slot = ?
                   AND direction = ?
-                  AND ABS(started_at - ?) <= ?
                 """.trimIndent(),
-                arrayOf(slot.toString(), dir, startedAt.toString(), CALL_DUP_WINDOW_MS.toString())
+                arrayOf(minTs.toString(), maxTs.toString(), slot.toString(), dir)
             ).use { c ->
                 while (c.moveToNext()) {
                     if (ClientLogic.notificationKey(c.getString(1) ?: "") == incomingKey) {
@@ -309,8 +324,17 @@ class ClientDb(context: Context) : SQLiteOpenHelper(context, "gsm_client.db", nu
         } finally { db.endTransaction() }
     }
 
-    fun upsertSms(o: JSONObject, isRead: Int = extractIsRead(o, 1)): Boolean =
-        upsertSms(writableDatabase, o, isRead)
+    fun upsertSms(o: JSONObject, isRead: Int = extractIsRead(o, 1)): Boolean {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val inserted = upsertSms(db, o, isRead)
+            db.setTransactionSuccessful()
+            return inserted
+        } finally {
+            db.endTransaction()
+        }
+    }
 
     private fun upsertSms(db: SQLiteDatabase, o: JSONObject, defaultRead: Int): Boolean {
         val id = o.optString("external_id").ifBlank { return false }
@@ -558,8 +582,20 @@ class ClientDb(context: Context) : SQLiteOpenHelper(context, "gsm_client.db", nu
         return out
     }
 
-    fun deletePendingSmsRead(simSlot: Int, threadKey: String) {
-        writableDatabase.delete("pending_sms_read", "sim_slot = ? AND thread_key = ?", arrayOf(simSlot.toString(), threadKey))
+    fun deletePendingSmsRead(simSlot: Int, threadKey: String, upToTs: Long? = null) {
+        if (upToTs != null) {
+            writableDatabase.delete(
+                "pending_sms_read",
+                "sim_slot = ? AND thread_key = ? AND up_to_ts <= ?",
+                arrayOf(simSlot.toString(), threadKey, upToTs.toString())
+            )
+        } else {
+            writableDatabase.delete(
+                "pending_sms_read",
+                "sim_slot = ? AND thread_key = ?",
+                arrayOf(simSlot.toString(), threadKey)
+            )
+        }
     }
 
     fun countUnreadSms(simSlot: Int? = null): Int {
@@ -676,19 +712,19 @@ class ClientDb(context: Context) : SQLiteOpenHelper(context, "gsm_client.db", nu
     fun replaceContacts(items: JSONArray, isPartial: Boolean = false) {
         if (isPartial && items.length() == 0) return
         val db = writableDatabase
-        val deletedIds = HashSet<String>()
-        db.rawQuery("SELECT contact_id FROM deleted_remote_contacts", null).use { c ->
-            while (c.moveToNext()) deletedIds.add(c.getString(0))
-        }
-        val pendingRemoteEdits = HashMap<String, String>()
-        db.rawQuery(
-            "SELECT contact_id, display_name FROM contacts WHERE is_local = 1 AND contact_id NOT GLOB 'local:*'",
-            null
-        ).use { c ->
-            while (c.moveToNext()) pendingRemoteEdits[c.getString(0)] = c.getString(1) ?: ""
-        }
         db.beginTransaction()
         try {
+            val deletedIds = HashSet<String>()
+            db.rawQuery("SELECT contact_id FROM deleted_remote_contacts", null).use { c ->
+                while (c.moveToNext()) deletedIds.add(c.getString(0))
+            }
+            val pendingRemoteEdits = HashMap<String, String>()
+            db.rawQuery(
+                "SELECT contact_id, display_name FROM contacts WHERE is_local = 1 AND contact_id NOT GLOB 'local:*'",
+                null
+            ).use { c ->
+                while (c.moveToNext()) pendingRemoteEdits[c.getString(0)] = c.getString(1) ?: ""
+            }
             // Preserve local contacts (and previously synced remote contacts on partial MQTT syncs)
             if (!isPartial) db.delete("contacts", "is_local = 0", null)
             for (i in 0 until items.length()) {
@@ -849,23 +885,33 @@ class ClientDb(context: Context) : SQLiteOpenHelper(context, "gsm_client.db", nu
                 needleDigits.substring(1)
             else -> needleDigits
         }
-        val all = queryJson("SELECT * FROM contacts ORDER BY display_name ASC", emptyArray())
         val matched = ArrayList<JSONObject>()
-        for (row in all) {
-            val name = row.optString("display_name")
-            val phoneDisplay = row.optString("phone_display")
-            val phoneNorm = row.optString("phone_norm")
-            var hit = name.lowercase(Locale.ROOT).contains(needle) ||
-                phoneDisplay.lowercase(Locale.ROOT).contains(needle) ||
-                phoneNorm.lowercase(Locale.ROOT).contains(needle)
-            if (!hit && needleDigits.isNotEmpty()) {
-                val pDigits = phoneNorm.filter { it.isDigit() }.ifEmpty { phoneDisplay.filter { it.isDigit() } }
-                val pTail = if (pDigits.length >= 10) pDigits.takeLast(10) else pDigits
-                hit = pDigits.contains(needleDigits) || (canonicalNeedle.isNotEmpty() && pTail.contains(canonicalNeedle))
-            }
-            if (hit) {
-                matched.add(row)
-                if (matched.size >= limit) break
+        readableDatabase.rawQuery(
+            "SELECT contact_id, phone_norm, phone_display, display_name, is_local FROM contacts ORDER BY display_name ASC",
+            emptyArray()
+        ).use { c ->
+            while (c.moveToNext()) {
+                val name = c.getString(3) ?: ""
+                val phoneDisplay = c.getString(2) ?: ""
+                val phoneNorm = c.getString(1) ?: ""
+                var hit = name.lowercase(Locale.ROOT).contains(needle) ||
+                    phoneDisplay.lowercase(Locale.ROOT).contains(needle) ||
+                    phoneNorm.lowercase(Locale.ROOT).contains(needle)
+                if (!hit && needleDigits.isNotEmpty()) {
+                    val pDigits = phoneNorm.filter { it.isDigit() }.ifEmpty { phoneDisplay.filter { it.isDigit() } }
+                    val pTail = if (pDigits.length >= 10) pDigits.takeLast(10) else pDigits
+                    hit = pDigits.contains(needleDigits) || (canonicalNeedle.isNotEmpty() && pTail.contains(canonicalNeedle))
+                }
+                if (hit) {
+                    matched.add(JSONObject().apply {
+                        put("contact_id", c.getString(0) ?: "")
+                        put("phone_norm", phoneNorm)
+                        put("phone_display", phoneDisplay)
+                        put("display_name", name)
+                        put("is_local", c.getInt(4))
+                    })
+                    if (matched.size >= limit) break
+                }
             }
         }
         return matched
@@ -900,6 +946,17 @@ class ClientDb(context: Context) : SQLiteOpenHelper(context, "gsm_client.db", nu
             }
         }
         return map
+    }
+
+    fun hasAnySyncedData(): Boolean {
+        val tables = arrayOf("calls", "sms", "contacts")
+        for (table in tables) {
+            val hasRow = runCatching {
+                readableDatabase.rawQuery("SELECT 1 FROM $table LIMIT 1", null).use { it.moveToFirst() }
+            }.getOrDefault(false)
+            if (hasRow) return true
+        }
+        return false
     }
 
     private fun queryJson(sql: String, args: Array<String>): List<JSONObject> {

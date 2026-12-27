@@ -27,12 +27,25 @@ class MqttAndQrTest {
     @Test
     fun mqttCodec_roundTripsPublishAndRejectsTruncatedFrame() {
         val frame = MqttCodec.encodePublish("tone/123/c2s", byteArrayOf(1, 2, 3, 4))
-        val pkt = MqttCodec.decodeNext(frame)!!
+        val pkt = (MqttCodec.decodeNextChecked(frame) as MqttCodec.DecodeResult.Ok).packet
         assertEquals(frame.size, pkt.consumed)
         val (topic, data) = MqttCodec.decodePublish(pkt.header, pkt.body)!!
         assertEquals("tone/123/c2s", topic)
         assertArrayEquals(byteArrayOf(1, 2, 3, 4), data)
-        assertNull(MqttCodec.decodeNext(frame.copyOfRange(0, 3)))
+        assertEquals(MqttCodec.DecodeResult.Incomplete, MqttCodec.decodeNextChecked(frame.copyOfRange(0, 3)))
+    }
+
+    @Test
+    fun replayGuard_rejectsDuplicatesOldFloorAndClockSkew() {
+        val now = 1_766_000_000_000L
+        val guard = ru.gsmbridge.shared.ReplayGuard(maxSize = 2)
+        assertTrue(guard.accept("id-1", now, now))
+        assertFalse(guard.accept("id-1", now, now))
+        assertFalse(guard.accept("id-skew", now + 400_000L, now))
+        assertTrue(guard.accept("id-2", now + 100L, now + 100L))
+        assertTrue(guard.accept("id-3", now + 200L, now + 200L))
+        // id-1 was evicted, pushing minAcceptedTsMs above `now`
+        assertFalse(guard.accept("id-old", now, now + 200L))
     }
 
     @Test

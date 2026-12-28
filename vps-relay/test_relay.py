@@ -328,7 +328,62 @@ def main() -> None:
 
         asyncio.run(_verify_slow_eviction())
 
+        # 11. Authenticated GET /status (401 unauthorized, 200 offline/online, Cache-Control: no-store)
+        r_unauth = c.get("/status")
+        assert r_unauth.status_code == 401, r_unauth.status_code
+        assert r_unauth.headers.get("cache-control") == "no-store"
+
+        r_bad = c.get("/status", headers={"X-Web-Token": "wrong"})
+        assert r_bad.status_code == 401, r_bad.status_code
+
+        r_off_web = c.get("/status", headers=wh)
+        assert r_off_web.status_code == 200, r_off_web.status_code
+        assert r_off_web.headers.get("cache-control") == "no-store"
+        assert r_off_web.json() == {
+            "ok": True,
+            "mode": "vps-e2e-relay",
+            "auth": True,
+            "phone_online": False,
+        }, r_off_web.json()
+
+        r_off_phone = c.get("/status", headers=ph)
+        assert r_off_phone.status_code == 200, r_off_phone.status_code
+        assert r_off_phone.json()["phone_online"] is False
+
+        with c.websocket_connect("/ws/bridge/phone", headers=ph) as pw:
+            pw.receive_json()
+            r_on_bearer = c.get("/status", headers={"Authorization": f"Bearer {relay.WEB_TOKEN}"})
+            assert r_on_bearer.status_code == 200, r_on_bearer.status_code
+            assert r_on_bearer.headers.get("cache-control") == "no-store"
+            assert r_on_bearer.json() == {
+                "ok": True,
+                "mode": "vps-e2e-relay",
+                "auth": True,
+                "phone_online": True,
+            }, r_on_bearer.json()
+
+        # 12. MAX_CLIENTS rejects excess client with close code 4029
+        orig_max_clients = relay.MAX_CLIENTS
+        try:
+            relay.MAX_CLIENTS = 2
+            with c.websocket_connect("/ws/bridge/web", headers=wh) as w1:
+                w1.receive_json()
+                with c.websocket_connect("/ws/bridge/web", headers=wh) as w2:
+                    w2.receive_json()
+                    try:
+                        with c.websocket_connect("/ws/bridge/web", headers=wh) as w3:
+                            w3.receive_text()
+                        raise AssertionError("Should reject client above MAX_CLIENTS")
+                    except WebSocketDisconnect as e:
+                        assert e.code == 4029, e.code
+        finally:
+            relay.MAX_CLIENTS = orig_max_clients
+
     print("ALL TONE RELAY SMOKE TESTS PASSED!")
+
+
+def test_relay_smoke() -> None:
+    main()
 
 
 if __name__ == "__main__":

@@ -458,7 +458,6 @@ internal class ClientUpdateController(
                     onPickFile()
                 }
             }
-            .setOnDismissListener { toneRelayOtaDialog = null }
 
         when {
             fastChannels.size == 1 -> {
@@ -477,14 +476,15 @@ internal class ClientUpdateController(
                             ch.displayTitle()
                         }
                     }.toTypedArray()
-                    toneRelayOtaDialog = AlertDialog.Builder(activity)
+                    val pickDlg = AlertDialog.Builder(activity)
                         .setTitle(activity.getString(R.string.ota_mqtt_pick_channel_title))
                         .setItems(labels) { _, which ->
                             fastChannels.getOrNull(which)?.let { pickFastAndLaunch(it) }
                         }
                         .setNegativeButton(activity.getString(R.string.btn_cancel), null)
-                        .setOnDismissListener { toneRelayOtaDialog = null }
                         .show()
+                    toneRelayOtaDialog = pickDlg
+                    pickDlg.setOnDismissListener { if (toneRelayOtaDialog === pickDlg) toneRelayOtaDialog = null }
                 }
             }
             else -> {
@@ -493,7 +493,9 @@ internal class ClientUpdateController(
                 }
             }
         }
-        toneRelayOtaDialog = builder.show()
+        val dlg = builder.show()
+        toneRelayOtaDialog = dlg
+        dlg.setOnDismissListener { if (toneRelayOtaDialog === dlg) toneRelayOtaDialog = null }
     }
 
     fun uploadBridgeApk(uri: Uri) {

@@ -27,6 +27,10 @@ class TerminalActivity : AppCompatActivity() {
     private lateinit var tvOut: TextView
     private lateinit var tvStatus: TextView
     private lateinit var svOut: ScrollView
+    private lateinit var presetsBar: View
+    private lateinit var inputBar: View
+    private lateinit var btnCopy: ImageButton
+    private lateinit var btnClear: ImageButton
     private lateinit var etCmd: EditText
     private lateinit var swRoot: MaterialSwitch
     private lateinit var btnKill: MaterialButton
@@ -51,7 +55,7 @@ class TerminalActivity : AppCompatActivity() {
         { execId, chunk, isExit, exitCode, timedOut, truncated ->
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
-                if (activeExecId != null && activeExecId != execId) return@runOnUiThread
+                if (!authenticated || activeExecId == null || activeExecId != execId) return@runOnUiThread
                 if (chunk.isNotEmpty()) appendOutput(chunk)
                 if (isExit) {
                     val flags = buildString {
@@ -77,15 +81,19 @@ class TerminalActivity : AppCompatActivity() {
         swRoot = findViewById(R.id.swTermRoot)
         btnKill = findViewById(R.id.btnTermKill)
         btnRun = findViewById(R.id.btnTermRun)
-        svOut.visibility = View.INVISIBLE
+        presetsBar = (findViewById<View>(R.id.llTermPresets).parent as? View) ?: findViewById(R.id.llTermPresets)
+        inputBar = (etCmd.parent as? View) ?: etCmd
+        btnCopy = findViewById(R.id.btnTermCopy)
+        btnClear = findViewById(R.id.btnTermClear)
+        setAuthenticatedUi(false)
 
         findViewById<ImageButton>(R.id.btnTermBack).setOnClickListener { finish() }
-        findViewById<ImageButton>(R.id.btnTermClear).setOnClickListener {
+        btnClear.setOnClickListener {
             if (!authenticated) return@setOnClickListener
             outputBuf.setLength(0)
             tvOut.text = ""
         }
-        findViewById<ImageButton>(R.id.btnTermCopy).setOnClickListener {
+        btnCopy.setOnClickListener {
             if (!authenticated) return@setOnClickListener
             val txt = outputBuf.toString().trim()
             if (txt.isEmpty()) return@setOnClickListener
@@ -136,17 +144,29 @@ class TerminalActivity : AppCompatActivity() {
     override fun onStop() {
         ClientService.removeShellListener(shellListener)
         ClientService.removeEventListener(connectionListener)
-        cancelledInOnStop = true
+        if (!authPromptActive) {
+            cancelledInOnStop = true
+            setAuthenticatedUi(false)
+        }
+        super.onStop()
+    }
+
+    override fun onDestroy() {
         authCancelSignal?.cancel()
         authCancelSignal = null
         authPromptActive = false
-        setAuthenticatedUi(false)
-        super.onStop()
+        super.onDestroy()
     }
 
     private fun setAuthenticatedUi(ok: Boolean) {
         authenticated = ok
-        svOut.visibility = if (ok) View.VISIBLE else View.INVISIBLE
+        val vis = if (ok) View.VISIBLE else View.INVISIBLE
+        svOut.visibility = vis
+        presetsBar.visibility = vis
+        inputBar.visibility = vis
+        swRoot.visibility = vis
+        btnCopy.visibility = vis
+        btnClear.visibility = vis
     }
 
     private fun refreshConnectionState() {
@@ -210,7 +230,7 @@ class TerminalActivity : AppCompatActivity() {
             activity = this,
             title = getString(R.string.terminal_auth_title),
             subtitle = getString(R.string.terminal_auth_sub),
-            confirmDialogIfNoLock = false,
+            confirmDialogIfNoLock = true,
             onSuccess = {
                 authPromptActive = false
                 authCancelSignal = null

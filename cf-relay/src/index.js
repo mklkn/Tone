@@ -224,9 +224,20 @@ export class ToneRelayDO extends DurableObject {
     const url = new URL(request.url);
     const isRotate = url.searchParams.get("rotate") === "1";
     let seq = 0;
+    let cid = "";
+    let cidTag = "";
     if (role === "phone") {
       seq = (this.phoneUpgradeSeq || 0) + 1;
       this.phoneUpgradeSeq = seq;
+    } else {
+      const rawCid = (url.searchParams.get("cid") || request.headers.get("x-client-id") || "").trim();
+      cid = CLIENT_ID_RE.test(rawCid) ? rawCid : "";
+      cidTag = cid ? `cid:${cid}` : "";
+      if (cid) {
+        if (!this.clientUpgradeSeq) this.clientUpgradeSeq = new Map();
+        seq = (this.clientUpgradeSeq.get(cid) || 0) + 1;
+        this.clientUpgradeSeq.set(cid, seq);
+      }
     }
 
     const iceServers = isRotate ? null : await this.getCachedIceServers();
@@ -266,16 +277,16 @@ export class ToneRelayDO extends DurableObject {
       return new Response(null, { status: 101, webSocket: client });
     }
 
-    const rawCid = (url.searchParams.get("cid") || request.headers.get("x-client-id") || "").trim();
-    const cid = CLIENT_ID_RE.test(rawCid) ? rawCid : "";
-    const cidTag = cid ? `cid:${cid}` : "";
+    if (cid && this.clientUpgradeSeq?.get(cid) !== seq) {
+      return new Response("Superseded", { status: 409 });
+    }
     const tags = cidTag ? ["client", cidTag] : ["client"];
 
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
     const hadSameScope = cidTag ? this.openSockets(cidTag).length > 0 : this.openSockets("client").length > 0;
     this.ctx.acceptWebSocket(server, tags);
-    if (isRotate) {
+    if (cidTag || isRotate) {
       const toReplace = cidTag ? this.ctx.getWebSockets(cidTag) : this.ctx.getWebSockets("client");
       for (const old of toReplace) {
         if (old !== server) {

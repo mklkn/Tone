@@ -33,8 +33,8 @@ class SmsThreadActivity : AppCompatActivity() {
     private lateinit var prefs: ClientPrefs
     private lateinit var rv: RecyclerView
     private lateinit var msgAdapter: MsgAdapter
-    private var simSlot = 0
-    private var address = ""
+    @Volatile private var simSlot = 0
+    @Volatile private var address = ""
     private var activeDialog: AlertDialog? = null
     private var hasLoadedInitial = false
     private var lastSeenBottomId: String? = null
@@ -173,6 +173,46 @@ class SmsThreadActivity : AppCompatActivity() {
         runDb { reloadSync() }
     }
 
+    private data class MsgItem(
+        val raw: JSONObject,
+        val key: String,
+        val snapshot: String,
+        val incoming: Boolean,
+        val body: String,
+        val otp: String?,
+        val meta: String
+    )
+
+    private fun buildMsgItems(items: List<JSONObject>): List<MsgItem> = items.map { m ->
+        val incoming = m.optString("direction") == "incoming"
+        val body = m.optString("body")
+        val time = fmt.format(Date(m.optLong("ts")))
+        val rawStatus = m.optString("status")
+        val statusMark = when (rawStatus) {
+            "queued", "sending" -> "⏳"
+            "sent", "delivered" -> "✓"
+            "failed" -> "⚠"
+            else -> rawStatus
+        }
+        MsgItem(
+            raw = m,
+            key = m.optString("external_id").ifBlank { "${m.optLong("ts")}:${m.optString("direction")}" },
+            snapshot = m.toString(),
+            incoming = incoming,
+            body = body,
+            otp = ClientLogic.extractOtpCode(body),
+            meta = if (incoming) time else "$time · $statusMark"
+        )
+    }
+
+    private fun computeMsgDiff(oldItems: List<MsgItem>, newItems: List<MsgItem>): DiffUtil.DiffResult =
+        DiffUtil.calculateDiff(object : DiffUtil.Callback() {
+            override fun getOldListSize(): Int = oldItems.size
+            override fun getNewListSize(): Int = newItems.size
+            override fun areItemsTheSame(o: Int, n: Int): Boolean = oldItems[o].key == newItems[n].key
+            override fun areContentsTheSame(o: Int, n: Int): Boolean = oldItems[o].snapshot == newItems[n].snapshot
+        })
+
     private fun reloadSync() {
         val targetSlot = simSlot
         val targetAddr = address
@@ -181,7 +221,11 @@ class SmsThreadActivity : AppCompatActivity() {
         if (maxTs > 0L) {
             ClientService.instance?.markSmsRead(readIds, targetSlot, targetAddr, maxTs)
         }
-        val items = db.listSmsThread(targetSlot, targetAddr)
+        val rawItems = db.listSmsThread(targetSlot, targetAddr)
+        val newItems = buildMsgItems(rawItems)
+        val prevItems = msgAdapter.currentSnapshot()
+        val diff = computeMsgDiff(prevItems, newItems)
+        val newLastId = rawItems.lastOrNull()?.optString("external_id")
         runOnUiThread {
             if (isFinishing || isDestroyed) return@runOnUiThread
             if (targetSlot != simSlot || targetAddr != address) return@runOnUiThread
@@ -193,14 +237,13 @@ class SmsThreadActivity : AppCompatActivity() {
             val prevCount = msgAdapter.itemCount
             val lastVisible = lm?.findLastVisibleItemPosition() ?: RecyclerView.NO_POSITION
             val nearBottom = prevCount == 0 || lastVisible >= prevCount - 2
-            val newLastId = items.lastOrNull()?.optString("external_id")
             val newMessageArrived = newLastId != null && newLastId != lastSeenBottomId
-            msgAdapter.update(items)
+            msgAdapter.applyPrecomputed(prevItems, newItems, diff)
             val shouldScroll = !hasLoadedInitial || pendingScrollToBottom || (newMessageArrived && nearBottom)
             hasLoadedInitial = true
             pendingScrollToBottom = false
             lastSeenBottomId = newLastId
-            if (shouldScroll && items.isNotEmpty()) rv.scrollToPosition(items.size - 1)
+            if (shouldScroll && newItems.isNotEmpty()) rv.scrollToPosition(newItems.size - 1)
         }
     }
 
@@ -216,25 +259,14 @@ class SmsThreadActivity : AppCompatActivity() {
         private val onLong: (JSONObject) -> Unit
     ) : RecyclerView.Adapter<MsgAdapter.VH>() {
 
-        private var data: List<JSONObject> = emptyList()
-        private var keys: List<String> = emptyList()
-        private var snapshots: List<String> = emptyList()
+        @Volatile private var data: List<MsgItem> = emptyList()
 
-        fun update(items: List<JSONObject>) {
-            val newKeys = items.map { it.optString("external_id").ifBlank { "${it.optLong("ts")}:${it.optString("direction")}" } }
-            val newSnaps = items.map { it.toString() }
-            val oldKeys = keys
-            val oldSnaps = snapshots
-            val diff = DiffUtil.calculateDiff(object : DiffUtil.Callback() {
-                override fun getOldListSize(): Int = oldKeys.size
-                override fun getNewListSize(): Int = newKeys.size
-                override fun areItemsTheSame(o: Int, n: Int): Boolean = oldKeys[o] == newKeys[n]
-                override fun areContentsTheSame(o: Int, n: Int): Boolean = oldSnaps[o] == newSnaps[n]
-            })
-            data = items
-            keys = newKeys
-            snapshots = newSnaps
-            diff.dispatchUpdatesTo(this)
+        fun currentSnapshot(): List<MsgItem> = data
+
+        fun applyPrecomputed(expectedOld: List<MsgItem>, newItems: List<MsgItem>, diff: DiffUtil.DiffResult) {
+            val effectiveDiff = if (data === expectedOld) diff else computeMsgDiff(data, newItems)
+            data = newItems
+            effectiveDiff.dispatchUpdatesTo(this)
         }
 
         inner class VH(
@@ -314,7 +346,7 @@ class SmsThreadActivity : AppCompatActivity() {
 
         override fun onBindViewHolder(h: VH, pos: Int) {
             val m = data[pos]
-            val incoming = m.optString("direction") == "incoming"
+            val incoming = m.incoming
             val d = resources.displayMetrics.density
             h.root.gravity = if (incoming) Gravity.START else Gravity.END
             val r = 18 * d
@@ -328,19 +360,9 @@ class SmsThreadActivity : AppCompatActivity() {
                 }
             }
             h.tvBody.setTextColor(ContextCompat.getColor(this@SmsThreadActivity, if (incoming) R.color.on_surface else R.color.on_primary_container))
-            val body = m.optString("body")
-            val otp = ClientLogic.extractOtpCode(body)
-            h.tvBody.text = body
-            val time = fmt.format(Date(m.optLong("ts")))
-            val rawStatus = m.optString("status")
-            val statusMark = when (rawStatus) {
-                "queued", "sending" -> "⏳"
-                "sent", "delivered" -> "✓"
-                "failed" -> "⚠"
-                else -> rawStatus
-            }
-            val meta = if (incoming) time else "$time · $statusMark"
-            h.tvMeta.text = meta
+            h.tvBody.text = m.body
+            h.tvMeta.text = m.meta
+            val otp = m.otp
             if (otp != null) {
                 h.btnOtpChip.visibility = View.VISIBLE
                 h.btnOtpChip.text = otp
@@ -357,7 +379,7 @@ class SmsThreadActivity : AppCompatActivity() {
                     Toast.makeText(this@SmsThreadActivity, getString(R.string.toast_otp_copied_generic), Toast.LENGTH_SHORT).show()
                 }
             }
-            h.bubble.setOnLongClickListener { onLong(m); true }
+            h.bubble.setOnLongClickListener { onLong(m.raw); true }
         }
     }
 }

@@ -708,4 +708,60 @@ const env = makeEnv();
   assert.equal((await zOk.json()).phone_online, true);
 }
 
+// 18. Non-rotate reconnect with same cid closes old socket cleanly (no zombie or double presence count) and supersedes concurrent stale cid upgrade
+{
+  const rcEnv = makeEnv();
+  const rPhone = await worker.fetch(new Request("https://w.example/ws/bridge/phone", {
+    headers: { Upgrade: "websocket", Authorization: `Bearer ${phoneTok}` },
+  }), rcEnv);
+  const phoneWs = rPhone.webSocket.peer;
+  const mainEntry = rcEnv.RELAY_DO.get("main")._entry;
+
+  const cA1 = await worker.fetch(new Request("https://w.example/ws/bridge/web?cid=devA", {
+    headers: { Upgrade: "websocket", "X-Web-Token": clientTok },
+  }), rcEnv);
+  const cB = await worker.fetch(new Request("https://w.example/ws/bridge/web?cid=devB", {
+    headers: { Upgrade: "websocket", "X-Web-Token": clientTok },
+  }), rcEnv);
+  assert.equal(cA1.status, 101);
+  assert.equal(cB.status, 101);
+  assert.equal(mainEntry.inst.openSockets("client").length, 2);
+
+  // Non-rotate reconnect with same cid=devA replaces cA1, leaves cB open, and reports count=2 (not 3)
+  const cA2 = await worker.fetch(new Request("https://w.example/ws/bridge/web?cid=devA", {
+    headers: { Upgrade: "websocket", "X-Web-Token": clientTok },
+  }), rcEnv);
+  assert.equal(cA2.status, 101);
+  assert.equal(cA1.webSocket.peer.closed?.code, 4000);
+  assert.equal(cB.webSocket.peer.closed, null);
+  assert.equal(mainEntry.inst.openSockets("client").length, 2);
+  assert.equal(mainEntry.inst.openSockets("cid:devA").length, 1);
+  assert.deepEqual(JSON.parse(phoneWs.sent[phoneWs.sent.length - 1]), {
+    type: "relay.presence",
+    payload: { online: true, count: 2 },
+  });
+
+  // Closing the replaced zombie socket afterwards still keeps count=2
+  await mainEntry.inst.webSocketClose(cA1.webSocket.peer, 4000, "replaced");
+  assert.deepEqual(JSON.parse(phoneWs.sent[phoneWs.sent.length - 1]), {
+    type: "relay.presence",
+    payload: { online: true, count: 2 },
+  });
+
+  // Concurrent upgrade for same cid supersedes the slower handshake with 409
+  await mainEntry.ctx.storage.delete("ice_cache");
+  turnFetchDelayMs = 40;
+  const slowC = worker.fetch(new Request("https://w.example/ws/bridge/web?cid=devA", {
+    headers: { Upgrade: "websocket", "X-Web-Token": clientTok },
+  }), rcEnv);
+  const fastC = worker.fetch(new Request("https://w.example/ws/bridge/web?rotate=1&cid=devA", {
+    headers: { Upgrade: "websocket", "X-Web-Token": clientTok },
+  }), rcEnv);
+  const [slowRes, fastRes] = await Promise.all([slowC, fastC]);
+  assert.equal(fastRes.status, 101);
+  assert.equal(slowRes.status, 409);
+  assert.equal(fastRes.webSocket.peer.closed, null);
+  assert.equal(mainEntry.inst.openSockets("cid:devA").length, 1);
+}
+
 console.log("ALL CF-RELAY SMOKE TESTS PASSED!");

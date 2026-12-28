@@ -163,15 +163,25 @@ class ReplayGuard(private val maxSize: Int = 4096) {
         seen[id] = tsMs
         if (tsMs < oldestSeenTsMs) oldestSeenTsMs = tsMs
 
-        if (seen.size > maxSize) {
-            val evictIter = seen.entries.iterator()
-            while (seen.size > maxSize && evictIter.hasNext()) {
-                val evictedTs = evictIter.next().value
-                evictIter.remove()
-                val nextFloor = if (evictedTs < Long.MAX_VALUE) evictedTs + 1L else Long.MAX_VALUE
-                if (nextFloor > minAcceptedTsMs) {
-                    minAcceptedTsMs = nextFloor
+        while (seen.size > maxSize) {
+            var minKey: String? = null
+            var minTs = Long.MAX_VALUE
+            var secondMinTs = Long.MAX_VALUE
+            for ((k, v) in seen) {
+                if (minKey == null || v < minTs) {
+                    if (minKey != null && minTs < secondMinTs) secondMinTs = minTs
+                    minKey = k
+                    minTs = v
+                } else if (v < secondMinTs) {
+                    secondMinTs = v
                 }
+            }
+            if (minKey == null) break
+            seen.remove(minKey)
+            oldestSeenTsMs = secondMinTs
+            val nextFloor = if (minTs < Long.MAX_VALUE) minTs + 1L else Long.MAX_VALUE
+            if (nextFloor > minAcceptedTsMs) {
+                minAcceptedTsMs = nextFloor
             }
         }
         return true
@@ -415,7 +425,7 @@ class MqttE2eClient(
     private var handshakeFuture: ScheduledFuture<*>? = null
     private var rotateHandshakeFuture: ScheduledFuture<*>? = null
 
-    private fun monoMs(): Long = System.nanoTime() / 1_000_000L
+    private fun monoMs(): Long = SharedHelpers.monoMs()
 
     fun hasActiveSocket(): Boolean = synchronized(wsLock) { ws != null }
 

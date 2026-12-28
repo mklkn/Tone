@@ -765,8 +765,13 @@ class ClientWebRtc(
                                 val sent = (selectedPair.members["bytesSent"] as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
                                 val recv = (selectedPair.members["bytesReceived"] as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
                                 val pairBytes = sent + recv
-                                if (prevPairId == pairId && prevPairBytes >= 0L && pairBytes > prevPairBytes) {
-                                    runCatching { onRelayBytesDelta(localUrl, pairBytes - prevPairBytes) }
+                                val delta = when {
+                                    prevPairId != pairId -> pairBytes
+                                    prevPairBytes >= 0L && pairBytes > prevPairBytes -> pairBytes - prevPairBytes
+                                    else -> 0L
+                                }
+                                if (delta > 0L) {
+                                    runCatching { onRelayBytesDelta(localUrl, delta) }
                                 }
                                 prevPairId = pairId
                                 prevPairBytes = pairBytes

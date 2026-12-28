@@ -6,7 +6,7 @@
 
 **🇷🇺 [Русский](#русский) &nbsp;|&nbsp; EN [English](#english)**
 
-![Version](https://img.shields.io/badge/release-v1.1.1-0D7E3C)
+![Version](https://img.shields.io/badge/release-v1.1.2-0D7E3C)
 ![License](https://img.shields.io/badge/license-MIT%20%2B%20Commons%20Clause-blue)
 ![Server](https://img.shields.io/badge/Tone%20Server-Android%2010%2B%20(Magisk)-182031)
 ![Client](https://img.shields.io/badge/Tone%20Client-Android%2010%E2%80%9315-182031)
@@ -36,7 +36,8 @@
 - **Двусторонние GSM-звонки по WebRTC (Opus FEC/DTX)** с выбором SIM (поддержка 1–4 SIM / eSIM), полноэкранным окном входящего звонка, `Mute`, `Hold`, `DTMF`, автопереключением на **Bluetooth / проводную / USB-гарнитуру** и ручным переключением «Трубка / Динамик / Гарнитура».
 - **Полная тишина на серверном телефоне:** режим «Только этот телефон» глушит звонок, динамик и физический микрофон сервера (на MediaTek — через аппаратные параметры `Set_SpeechCall_DL_Mute`/`UL_Mute`, на других SoC — через стандартный AOSP audio mute).
 - **Единая карточка «Подключение», «Автоприоритет каналов» и быстрый Offline Parallel Race failover:** настройка, проверка задержки и бесшовное переключение между **Tailscale**, **Cloudflare**, **VPS** и **Tone Relay** в одном месте; мгновенное обнаружение отключения локального Tailscale VPN (`TRANSPORT_VPN`, ≤ 2 с) с автопропуском без отключения тумблера, быстрый 7-секундный перебор с временным cooldown (`150 с`) при сбоях, серверная параллельная гонка каналов при офлайне (`Offline Parallel Race` через 6 с, автосворачивание через 3 мин), авторизованная проверка Cloudflare `GET /status` + серверная телеметрия доступности каналов.
-- **Общие TURN-профили с параллельным фолбэком (Топ-2):** встроенный **Cloudflare Realtime TURN** (до 1 000 ГБ/мес бесплатно) и пользовательские TURN-профили делятся между Cloudflare и Tone Relay, проверяются прямым запросом при добавлении и запускаются попарно (Топ-2 включённых) для мгновенного фолбэка при звонках через 4G/5G.
+- **Общие TURN-профили с автоприоритетом и параллельным фолбэком (Топ-2):** встроенный **Cloudflare Realtime TURN** (до 1 000 ГБ/мес бесплатно, с графиком остатка через Cloudflare Analytics) и пользовательские TURN-профили (с дробными лимитами ГБ/мес и днём сброса) делятся между Cloudflare и Tone Relay, автоматически ранжируются по доступности, остатку квоты и пингу (`Авто`, по умолчанию включено) и запускаются попарно (Топ-2 включённых) для мгновенного фолбэка при звонках через 4G/5G.
+- **Профили, экспорт и импорт (`.tone.json`):** несколько независимых профилей на одном телефоне (все настройки, каналы, TURN, тема, язык и отдельная локальная БД звонков/SMS/контактов), автоимя по модели подключённого сервера (`Redmi Note 8 Pro`, `#1/#2` при дублях), экспорт с шифрованием секретов паролем (`AES-256-GCM + PBKDF2`) или без секретов, импорт в новый или поверх активного профиля.
 - **SMS по каждой SIM:** приём и отправка (включая длинные multipart SMS и буквенные имена отправителей), кнопка **«Копировать код»** для 2FA/OTP в пуше и чате, оффлайн-очередь на сервере и автоматическое снятие уведомлений после прочтения/перезвона.
 - **USSD, контакты и история вызовов:** синхронизация с сохранением локально добавленных/удалённых контактов, фильтры SIM/пропущенных, нормализация номеров со скобками/пробелами/тире.
 - **Быстрая привязка по одноразовому QR (5 минут):** постоянный ключ никогда не попадает в QR.
@@ -124,6 +125,13 @@
 - Тумблер **«Автообновление с GitHub»** включён по умолчанию: приложение проверяет новые релизы **каждые 12 часов** в фоне и присылает push-уведомление (можно отключить в Настройках). Прогресс скачивания, загрузки и установки отображается в шторке.
 - Как **обновления с GitHub**, так и **ручная OTA-отправка `.apk`/`.zip`** на `Tone Server` работают во **всех 4 режимах**: через прямой HTTP на Tailscale (порт `8766`), через быстрый **WebRTC DataChannel** (бинарная дельта FastCDC + gzip) на Cloudflare / VPS / Tone Relay (+TURN), либо через резервный E2E-поток чанков.
 
+#### Шаг 5 — Профили, экспорт и импорт (перенос на другой телефон или несколько серверов)
+- В **Tone Client → Настройки → Профили** (над карточкой «Автор и поддержка») можно создавать, переименовывать, переключать и удалять независимые профили.
+- **Полная изоляция:** каждый профиль хранит собственный набор каналов, TURN-серверов, настроек звонков, темы, языка и **отдельную локальную базу звонков, SMS и контактов** (`gsm_client_p_<id>.db`). При обновлении приложения текущие настройки и история без потерь становятся первым профилем.
+- **Автоимя и нумерация:** новый профиль стартует как `Профиль`, а после подключения автоматически берёт модель подключённого сервера (например `Redmi Note 8 Pro`), если его не переименовали вручную. Одинаковые имена автоматически нумеруются (`#1`, `#2`); если остаётся один профиль с таким именем — номер снимается.
+- **Экспорт (`.tone.json`):** выберите любой профиль и сохраните файл через системный файловый менеджер. Тумблер **«Включить ключи и пароли»** (включён по умолчанию) шифрует все токены и пароли внутри файла с помощью `AES-256-GCM` и `PBKDF2-HMAC-SHA256` (210 000 итераций) по заданному паролю; при выключении секреты в файл не попадают вовсе.
+- **Импорт:** выберите `.tone.json` на этом или другом телефоне — можно **создать новый профиль** (не трогая существующие) или **перезаписать активный профиль**. Импорт атомарен («всё или ничего»): повреждённый файл или неверный пароль не меняют текущие настройки, неизвестные поля новых версий пропускаются, а отсутствующие или некорректные значения заменяются значениями по умолчанию только для конкретного поля.
+
 ### Сборка из исходников и подпись релиза
 
 Требуются **JDK 17**, **Android SDK (API 34)** и **Gradle 8.14+**:
@@ -165,8 +173,8 @@ keyPassword=your-key-password
 - **E2E-шифрование (`AES-256-GCM`)** в режимах Cloudflare, VPS и Tone Relay (MQTT) с gzip-сжатием, привязкой направления (`AAD`: `c2s`/`s2c`), проверкой метки времени (±5 мин) и защитой от повторов (`ReplayGuard`).
 - **Одноразовый QR-обмен (5 мин):** QR содержит только временный ключ; постоянный ключ передаётся один раз и сгорает после первого использования.
 - **Защита многоканального OTA:** на Tailscale (порт `8766`) — доступ строго из диапазона `100.64.0.0/10` и loopback, постоянновременная проверка Bearer-токена, пиннинг разрешённого IP и запрет HTTP-редиректов; на релеях — шифрованный WebRTC DTLS/SCTP DataChannel или `AES-256-GCM` E2E-чанки. Во всех каналах на сервере проверяются `SHA-256`, `packageName` и сертификат подписи (`v1+v2`).
-- **Защита терминала сервера:** доступ к удалённому shell в Tone Client защищён системной биометрией / PIN-кодом устройства.
-- **Локальное хранилище:** оба приложения используют `android:allowBackup="false"`, `android:dataExtractionRules` (блокируя облачный и D2D-экспорт) и `MODE_PRIVATE` `SharedPreferences` (сознательный выбор для бесперебойного запуска по `BOOT_COMPLETED` после перезагрузки без ручной разблокировки). API-токен Cloudflare хранится зашифрованным в **Android Keystore (`AES-256-GCM`)** только локально на устройстве и удаляется кнопкой **«Очистить токен»**.
+- **Защита терминала и перезапусков сервера:** доступ к удалённому shell, перезапуск Tailscale и перезагрузка Tone Server в Tone Client защищены системной биометрией / PIN-кодом устройства.
+- **Локальное хранилище и экспорт профилей:** оба приложения используют `android:allowBackup="false"`, `android:dataExtractionRules` (блокируя облачный и D2D-экспорт) и `MODE_PRIVATE` `SharedPreferences` (сознательный выбор для бесперебойного запуска по `BOOT_COMPLETED` после перезагрузки без ручной разблокировки). API-токен Cloudflare хранится зашифрованным в **Android Keystore (`AES-256-GCM`)** только локально на устройстве. При экспорте профиля в `.tone.json` пароли и токены никогда не записываются открытым текстом — они либо шифруются `AES-256-GCM + PBKDF2-HMAC-SHA256` (210 000 итераций), либо полностью исключаются из файла.
 - **VPS и Cloudflare:** релеи работают без хранения и никогда не видят открытый текст SMS, OTP, контактов и SDP.
 
 ### Структура репозитория
@@ -209,7 +217,8 @@ keyPassword=your-key-password
 - **Two-way WebRTC GSM calls (Opus FEC/DTX)** with Multi-SIM selection (up to 4 SIMs / eSIM), full-screen incoming call UI, `Mute`, `Hold`, `DTMF`, automatic **Bluetooth / wired / USB headset** routing, and manual Earpiece / Speaker / Headset toggle.
 - **Silent server phone:** "This phone only" mode mutes the ringer, speaker, and physical microphone on the server device (hardware `Set_SpeechCall_DL_Mute`/`UL_Mute` on MediaTek; standard AOSP audio mute fallback on other chipsets).
 - **Unified Connection, Auto-Priority & fast Offline Parallel Race failover:** manage **Tailscale**, **Cloudflare**, **VPS**, and **Tone Relay** in one place; instant local Tailscale VPN loss detection (`TRANSPORT_VPN`, ≤ 2s) skipping dead P2P without toggling it off, 7s priority sweep with `150s` failure cooldown, server-side **Offline Parallel Race** (triggers after 6s offline / 0s on server Tailscale drop, collapses after 3 min to save battery & CF DO quota), authenticated Cloudflare `GET /status` probes, and server channel health telemetry.
-- **Shared TURN profiles with Top-2 parallel failover:** built-in **Cloudflare Realtime TURN** (up to 1,000 GB/mo free) and custom TURN profiles are shared across Cloudflare and Tone Relay, verified via direct probe on add/save, and executed with Top-2 parallel failover for reliable 4G/5G voice calls.
+- **Shared TURN profiles with Auto-Priority & Top-2 parallel failover:** built-in **Cloudflare Realtime TURN** (up to 1,000 GB/mo free, with remaining quota via Cloudflare Analytics) and custom TURN profiles (with decimal monthly GB limits and reset day) are shared across Cloudflare and Tone Relay, automatically ranked by availability, remaining quota, and latency (`Auto`, on by default), and executed with Top-2 parallel failover for reliable 4G/5G voice calls.
+- **Profiles, Export & Import (`.tone.json`):** multiple isolated profiles on one phone (all settings, channels, TURN, theme, language, and a dedicated local SQLite DB for calls/SMS/contacts), auto-naming from the connected server's model (`Redmi Note 8 Pro`, `#1/#2` on duplicates), password-encrypted (`AES-256-GCM + PBKDF2`) or secret-free export, and import as a new profile or overwriting the active profile.
 - **Multi-SIM SMS & OTP:** incoming/outgoing SMS (including multipart and alphanumeric sender IDs), one-tap **Copy code** button for 2FA/OTP codes, server-side offline SMS queue, and automatic notification dismissal on read/callback.
 - **USSD, contacts & call history:** sync with preserved local additions/deletions, SIM/missed filters, and flexible phone-number normalization.
 - **5-minute one-time QR pairing:** permanent keys are never embedded inside QR codes.
@@ -297,6 +306,13 @@ keyPassword=your-key-password
 - **Auto-update from GitHub** is enabled by default (`Tone Client` checks every **12 hours** in the background and notifies you; can be toggled off in Settings). Download, upload, and install progress also appear in the notification shade.
 - Both **GitHub Releases updates** and **manual `.apk`/`.zip` OTA uploads** to `Tone Server` work across **all 4 modes**: direct HTTP fast path over Tailscale (port `8766`), **WebRTC DataChannel** (FastCDC binary delta + gzip) over Cloudflare / VPS / Tone Relay (+TURN), or flow-controlled E2E chunk fallback.
 
+#### Step 5 — Profiles, Export & Import (multiple servers or switching phones)
+- Open **Tone Client → Settings → Profiles** (above the Support card) to create, switch, rename, or delete independent profiles.
+- **Complete isolation:** each profile stores its own channels, TURN profiles, call/update settings, theme, language, and a **separate local SQLite database for calls, SMS, and contacts** (`gsm_client_p_<id>.db`). Upgrading an existing installation automatically wraps your current settings and database as Profile 1 without data loss.
+- **Auto-naming & numbering:** a new empty profile starts as `Profile` and automatically adopts the connected server's device model (e.g., `Redmi Note 8 Pro`) unless manually renamed. Duplicate names receive `#1`, `#2` suffixes; when only one profile with that base name remains, the suffix is removed.
+- **Export (`.tone.json`):** pick any profile and save via the Android file picker (SAF). **Include keys and passwords** (on by default) encrypts all tokens and TURN passwords using `AES-256-GCM` + `PBKDF2-HMAC-SHA256` (210,000 iterations) with your chosen password; turning it off omits all secrets completely.
+- **Import:** pick a `.tone.json` file on the same or another phone and choose **Create new profile** (preserving existing ones) or **Overwrite active profile**. Import is atomic (all-or-nothing): corrupted files or wrong passwords never alter existing settings, unknown fields from newer versions are ignored, and missing/invalid fields safely fall back to per-field defaults.
+
 ### Building from Source & Release Signing
 
 Requires **JDK 17**, **Android SDK (API 34)**, and **Gradle 8.14+**:
@@ -317,9 +333,9 @@ To sign release builds, create a gitignored `keystore.properties` in the repo ro
 - **AES-256-GCM E2E encryption** (Cloudflare, VPS & Tone Relay modes) with gzip compression, directional AAD (`c2s`/`s2c`), ±5-minute timestamp validation, and `ReplayGuard`.
 - **One-time 5-minute QR pairing** — permanent keys are never placed in QR codes.
 - **Hardened multi-channel OTA** — Tailscale HTTP (port `8766`) enforces Tailscale/loopback CIDR, constant-time Bearer auth, resolved-IP pinning, and disabled redirects; relay OTA streams over encrypted WebRTC DTLS/SCTP DataChannel or `AES-256-GCM` E2E chunks. Every path verifies `SHA-256`, `packageName`, and `v1+v2` signing certificate match before install.
-- **Authenticated Server Terminal** — remote shell access in Tone Client requires device biometric/PIN unlock.
+- **Authenticated Server Terminal & Restarts** — remote shell access, Tailscale restart, and Tone Server reboot require device biometric/PIN confirmation.
 - **Stateless blind relays** — neither Cloudflare Worker nor VPS relay sees plaintext SMS, OTPs, contacts, or SDP, and neither stores or logs them.
-- **Local storage** — `android:allowBackup="false"` and `android:dataExtractionRules` (blocking both cloud backup and D2D transfer) with `MODE_PRIVATE` `SharedPreferences` (chosen intentionally for reliable unattended `BOOT_COMPLETED` startup after power loss). Your Cloudflare API token is stored encrypted via **Android Keystore (`AES-256-GCM`)** on-device only and can be removed via **Clear saved token**.
+- **Local storage & profile backups** — `android:allowBackup="false"` and `android:dataExtractionRules` (blocking both cloud backup and D2D transfer) with `MODE_PRIVATE` `SharedPreferences` (chosen intentionally for reliable unattended `BOOT_COMPLETED` startup after power loss). Your Cloudflare API token is stored encrypted via **Android Keystore (`AES-256-GCM`)** on-device only. Exported `.tone.json` profile files never contain plaintext secrets — tokens and passwords are either encrypted with `AES-256-GCM + PBKDF2-HMAC-SHA256` (210,000 iterations) or excluded entirely.
 
 ### Repository Layout
 

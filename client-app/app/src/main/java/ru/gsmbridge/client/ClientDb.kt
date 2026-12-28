@@ -11,9 +11,13 @@ import java.util.Locale
 import java.util.UUID
 import kotlin.math.abs
 
-class ClientDb(context: Context) : SQLiteOpenHelper(context, "gsm_client.db", null, DB_VERSION) {
+class ClientDb(
+    context: Context,
+    val dbName: String = DEFAULT_DB_NAME
+) : SQLiteOpenHelper(context, dbName, null, DB_VERSION) {
 
     companion object {
+        const val DEFAULT_DB_NAME = "gsm_client.db"
         private const val DB_VERSION = 6
         private const val MAX_TOMBSTONES = 2000
         private const val SMS_DUP_WINDOW_MS = 90_000L
@@ -48,8 +52,33 @@ class ClientDb(context: Context) : SQLiteOpenHelper(context, "gsm_client.db", nu
 
         fun getInstance(context: Context): ClientDb =
             singleton ?: synchronized(instanceLock) {
-                singleton ?: ClientDb(context.applicationContext).also { singleton = it }
+                singleton ?: ClientDb(
+                    context.applicationContext,
+                    ClientProfileManager.activeDbFileName(context.applicationContext)
+                ).also { singleton = it }
             }
+
+        fun switchDatabase(context: Context, dbName: String): ClientDb {
+            val safeName = dbName.trim().ifBlank { DEFAULT_DB_NAME }
+            return synchronized(instanceLock) {
+                val cur = singleton
+                if (cur != null && cur.dbName == safeName) return@synchronized cur
+                runCatching { cur?.close() }
+                val next = ClientDb(context.applicationContext, safeName)
+                singleton = next
+                invalidateContactCache()
+                next
+            }
+        }
+
+        fun deleteProfileDatabase(context: Context, dbName: String) {
+            val safeName = dbName.trim()
+            if (safeName.isEmpty() || safeName == DEFAULT_DB_NAME) return
+            synchronized(instanceLock) {
+                if (singleton?.dbName == safeName) return
+                runCatching { context.applicationContext.deleteDatabase(safeName) }
+            }
+        }
 
         // Shared across all ClientDb instances in the process so edits in MainActivity are immediately visible in ClientService.
         private val cacheLock = Any()

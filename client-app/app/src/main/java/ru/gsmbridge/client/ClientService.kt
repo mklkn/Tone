@@ -161,6 +161,7 @@ class ClientService : Service() {
         @Volatile var serverRelayOtaVersion: Int = 0
         @Volatile var cfDynamicHasTurn: Boolean? = null
         @Volatile var vpsDynamicHasTurn: Boolean? = null
+        @Volatile var localTailscaleVpnActive: Boolean? = null
         @Volatile var callConnectingHint: String = ""
         val turnProbes = ConcurrentHashMap<String, TurnProbeResult>()
         private val lastServerActionNoticeRef = AtomicReference<String?>(null)
@@ -338,10 +339,13 @@ class ClientService : Service() {
     private val offerSeq = AtomicLong(0L)
     @Volatile private var activeOfferSeq: Long = 0L
     @Volatile private var activeCallTurnBatch: Int = 0
+    @Volatile private var activePreConnectOfferMeta: JSONObject? = null
     @Volatile private var cachedCfTurnIce: List<PeerConnection.IceServer> = emptyList()
     @Volatile private var lastBgCfIceRefreshMonoMs: Long = 0L
+    @Volatile private var lastAutoPriorityPeriodicMonoMs: Long = 0L
     private var callStartJob: Job? = null
     private var preConnectRecoveryJob: Job? = null
+    private var cfHandoffSafeguardJob: Job? = null
     @Volatile private var pendingOtaReturnProfile: TransportProfile? = null
     private val recentDropTimestamps = ConcurrentHashMap<String, ArrayDeque<Long>>()
     private var networkLivenessJob: Job? = null
@@ -452,6 +456,7 @@ class ClientService : Service() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        ClientProfileManager.ensureInitialized(this)
         db = ClientDb.getInstance(applicationContext)
         prefs = ClientPrefs(this)
         prefs.clearLegacyRelayPhoneTokens()
@@ -483,6 +488,9 @@ class ClientService : Service() {
             onRelayBytesDelta = { url, delta ->
                 if (delta > 0L) {
                     val matched = TurnProfile.matchRelayUrl(url, lastActiveTurnBatch)
+                        ?: if (url == null) {
+                            lastActiveTurnBatch.singleOrNull { !it.isBuiltInCf } ?: lastActiveTurnBatch.firstOrNull()
+                        } else null
                     if (matched != null && !matched.isBuiltInCf) {
                         prefs.addTurnCycleBytes(matched.id, matched.resetDayOfMonth, delta)
                         callHadCustomTurnUsage = true
@@ -604,8 +612,11 @@ class ClientService : Service() {
         pendingProfileSyncOnOnline = true
     }
 
+    private fun refreshLocalTailscaleVpnActive(): Boolean =
+        ClientLogic.hasLocalTailscaleInterface(this).also { localTailscaleVpnActive = it }
+
     private fun currentSkippedTypes(): Set<String> =
-        if (!ClientLogic.hasLocalTailscaleInterface(this)) setOf("p2p") else emptySet()
+        if (!refreshLocalTailscaleVpnActive()) setOf("p2p") else emptySet()
 
     private fun switchAwayFromDeadP2p(reason: String) {
         if (stoppedByUser || !prefs.clientEnabled || activeMode != "p2p" || callSnapshot.state != "idle") return
@@ -629,7 +640,7 @@ class ClientService : Service() {
 
     private fun recordChannelDrop(type: String) {
         if (type.isBlank()) return
-        if (type == "p2p" && !ClientLogic.hasLocalTailscaleInterface(this)) {
+        if (type == "p2p" && !refreshLocalTailscaleVpnActive()) {
             switchAwayFromDeadP2p("vpn_absent")
             if (prefs.autoPriorityEnabled && callSnapshot.state == "idle" &&
                 !isSwitchInProgress() && !isServerUpdating()
@@ -679,6 +690,7 @@ class ClientService : Service() {
                 val newKind = currentClientNetworkKind()
                 val kindChanged = newKind.isNotEmpty() && lastNetworkKind.isNotEmpty() && newKind != lastNetworkKind
                 if (newKind.isNotEmpty()) lastNetworkKind = newKind
+                scope.launch { refreshLocalTailscaleVpnActive() }
 
                 if (!connected) {
                     scheduleReconnect(immediate = true)
@@ -697,6 +709,7 @@ class ClientService : Service() {
 
             override fun onLost(network: Network) {
                 if (stoppedByUser || !prefs.clientEnabled) return
+                scope.launch { refreshLocalTailscaleVpnActive() }
                 if (network.networkHandle == activeNetworkHandle && connected) {
                     triggerFastNetworkLivenessCheck(waitMs = 1_500L, reason = "network lost")
                 }
@@ -706,14 +719,20 @@ class ClientService : Service() {
         runCatching { cm.registerDefaultNetworkCallback(cb) }
             .onFailure { networkCallback = null }
 
-        lastKnownVpnUp = ClientLogic.hasLocalTailscaleInterface(this)
+        scope.launch {
+            val up = refreshLocalTailscaleVpnActive()
+            lastKnownVpnUp = up
+            if (!up && activeMode == "p2p") {
+                switchAwayFromDeadP2p("vpn_absent")
+            }
+        }
         val vpnCb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 if (stoppedByUser || !prefs.clientEnabled) return
                 scope.launch {
                     delay(600L)
                     if (stoppedByUser || !prefs.clientEnabled) return@launch
-                    val nowUp = ClientLogic.hasLocalTailscaleInterface(this@ClientService)
+                    val nowUp = refreshLocalTailscaleVpnActive()
                     if (nowUp && !lastKnownVpnUp) {
                         lastKnownVpnUp = true
                         clearChannelCooldown("p2p")
@@ -743,7 +762,7 @@ class ClientService : Service() {
                 scope.launch {
                     delay(250L)
                     if (stoppedByUser || !prefs.clientEnabled) return@launch
-                    if (!ClientLogic.hasLocalTailscaleInterface(this@ClientService)) {
+                    if (!refreshLocalTailscaleVpnActive()) {
                         lastKnownVpnUp = false
                         if (activeMode == "p2p") {
                             switchAwayFromDeadP2p("vpn_lost")
@@ -821,6 +840,9 @@ class ClientService : Service() {
         val skipDisconnect = synchronized(wsLock) {
             if (mode == "cf" && drainingCfWs === webSocket) {
                 drainingCfWs = null
+                if (boundWs == null && rotatingCfWs != null) {
+                    handoffPending = true
+                }
                 true
             } else if (rotatingCfWs === webSocket) {
                 rotatingCfWs = null
@@ -914,6 +936,8 @@ class ClientService : Service() {
                     return
                 }
                 if (drainedBytes > 0L) accountCfBytes(drainedBytes)
+                cfHandoffSafeguardJob?.cancel()
+                cfHandoffSafeguardJob = null
                 rotateWaiter?.complete(true)
                 runCatching { replaced?.close(1000, "rotated") }
                 return
@@ -985,12 +1009,15 @@ class ClientService : Service() {
         }
 
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+            var handoffPending = false
             synchronized(wsLock) {
                 if (mode == "cf" && boundWs?.ws === webSocket && rotatingCfWs != null) {
                     drainingCfWs = webSocket
                     boundWs = null
+                    handoffPending = true
                 }
             }
+            if (handoffPending) scheduleCfHandoffSafeguard()
             runCatching { webSocket.close(code, reason) }
         }
 
@@ -1025,7 +1052,8 @@ class ClientService : Service() {
     }
 
     private fun scheduleCfHandoffSafeguard() {
-        scope.launch {
+        if (cfHandoffSafeguardJob?.isActive == true) return
+        cfHandoffSafeguardJob = scope.launch {
             delay(4_000L)
             var dropped = false
             var staleRot: WebSocket? = null
@@ -1249,7 +1277,7 @@ class ClientService : Service() {
 
         var mode = prefs.connectionMode
         var profileId = prefs.activeProfileId.ifBlank { mode }
-        if (mode == "p2p" && !preservePendingSwitch && !ClientLogic.hasLocalTailscaleInterface(this)) {
+        if (mode == "p2p" && !preservePendingSwitch && localTailscaleVpnActive == false) {
             val enabled = prefs.getTransportProfiles().filter { it.enabled && it.isValidForClient() }
             val fallback = FailoverScheduler.selectClientOfflineSweepProfile(
                 enabledProfiles = enabled,
@@ -1740,7 +1768,8 @@ class ClientService : Service() {
                                         turnUser = cfTurnUser,
                                         turnPass = cfTurnPass,
                                         turnOrder = prev?.turnOrder ?: emptyList(),
-                                        disabledTurnIds = prev?.disabledTurnIds ?: emptySet()
+                                        disabledTurnIds = prev?.disabledTurnIds ?: emptySet(),
+                                        autoTurnPriority = prev?.autoTurnPriority ?: true
                                     )
                                 )
                             }
@@ -1763,7 +1792,8 @@ class ClientService : Service() {
                                         relayClientToken = cTok,
                                         e2eKey = e2eKey,
                                         turnOrder = prev?.turnOrder ?: emptyList(),
-                                        disabledTurnIds = prev?.disabledTurnIds ?: emptySet()
+                                        disabledTurnIds = prev?.disabledTurnIds ?: emptySet(),
+                                        autoTurnPriority = prev?.autoTurnPriority ?: true
                                     )
                                 )
                             }
@@ -1791,7 +1821,8 @@ class ClientService : Service() {
                                     turnUser = turnUser,
                                     turnPass = turnPass,
                                     turnOrder = prev?.turnOrder ?: emptyList(),
-                                    disabledTurnIds = prev?.disabledTurnIds ?: emptySet()
+                                    disabledTurnIds = prev?.disabledTurnIds ?: emptySet(),
+                                    autoTurnPriority = prev?.autoTurnPriority ?: true
                                 )
                             )
                             probeAllChannelsAsync(force = true)
@@ -1813,7 +1844,8 @@ class ClientService : Service() {
                                         p2pPort = port,
                                         e2eKey = e2eKey,
                                         turnOrder = prev?.turnOrder ?: emptyList(),
-                                        disabledTurnIds = prev?.disabledTurnIds ?: emptySet()
+                                        disabledTurnIds = prev?.disabledTurnIds ?: emptySet(),
+                                        autoTurnPriority = prev?.autoTurnPriority ?: true
                                     )
                                 )
                             }
@@ -1921,6 +1953,13 @@ class ClientService : Service() {
                     }
                 }
                 prefs.updateFromTelemetry(p)
+                val devModel = p.optString("device_model").trim()
+                if (devModel.isNotEmpty()) {
+                    if (prefs.serverDeviceModel != devModel) prefs.serverDeviceModel = devModel
+                    if (ClientProfileManager.onServerDeviceModelObserved(this, devModel) != null) {
+                        notifyEvent("profile")
+                    }
+                }
                 prefs.routingMode = p.optString("routing_mode", prefs.routingMode)
                 if (p.has("charge_limit_enabled")) prefs.serverChargeLimitEnabled = p.optBoolean("charge_limit_enabled", prefs.serverChargeLimitEnabled)
                 if (p.has("oem_killer_disabled")) prefs.serverOemKillerDisabled = p.optBoolean("oem_killer_disabled", prefs.serverOemKillerDisabled)
@@ -1983,6 +2022,9 @@ class ClientService : Service() {
             }
             "call.incoming" -> {
                 val incId = p.optString("call_id")
+                if (incId.isBlank() || synchronized(recentEndedCallIds) { incId in recentEndedCallIds }) return
+                val preCur = callSnapshot
+                if (preCur.callId == incId && preCur.state != "idle") return
                 val incSlot = p.optInt("sim_slot", 0)
                 val incNumber = p.optString("remote_number")
                 val incContact = db.lookupContactName(incNumber)
@@ -2350,6 +2392,10 @@ class ClientService : Service() {
                             .onFailure { err -> log("P2P message error ($msgType): ${err.message ?: err.javaClass.simpleName}") }
                     }
 
+                    override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                        runCatching { webSocket.close(code, reason) }
+                    }
+
                     override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                         val wasPromoted = synchronized(wsLock) {
                             if (!promoted.get()) {
@@ -2616,8 +2662,12 @@ class ClientService : Service() {
         val nextBatch = if (hasEnabledTurnBatch(activeMode, activeCallTurnBatch + 1)) activeCallTurnBatch + 1 else activeCallTurnBatch
         val switchedBatch = nextBatch != activeCallTurnBatch
         activeCallTurnBatch = nextBatch
+        val seq = offerSeq.incrementAndGet()
+        activeOfferSeq = seq
         log("WebRTC ICE $trigger during ${snap.state} call — attempting ICE restart #$iceRestartCount (batch=$nextBatch, $callId)")
-        val extra = JSONObject().put("turn_batch", nextBatch)
+        val extra = JSONObject()
+            .put("offer_seq", seq)
+            .put("turn_batch", nextBatch)
         cachedCfIceJsonArrayIfNeeded(activeMode, nextBatch)?.let { extra.put("cf_ice_servers", it) }
         val newServers = if (switchedBatch) effectiveIceServers(nextBatch) else null
         return webRtc.restartIce(callId, newServers, extra)
@@ -2631,17 +2681,58 @@ class ClientService : Service() {
         }
         log("WebRTC ICE failed for call=$callId (state=${snap.state})")
         if (snap.state == "connecting") {
+            if (connected && phoneOnline && hasEnabledTurnBatch(activeMode, activeCallTurnBatch + 1)) {
+                activeCallTurnBatch++
+                log("Pre-connect ICE failed — escalating to TURN batch #$activeCallTurnBatch ($callId)")
+                callConnectingHint = getString(R.string.call_state_backup_turn)
+                notifyEvent("call")
+                val seq = offerSeq.incrementAndGet()
+                activeOfferSeq = seq
+                val nextServers = effectiveIceServers(activeCallTurnBatch)
+                val extra = JSONObject()
+                    .put("offer_seq", seq)
+                    .put("turn_batch", activeCallTurnBatch)
+                cachedCfIceJsonArrayIfNeeded(activeMode, activeCallTurnBatch)?.let { extra.put("cf_ice_servers", it) }
+                if (answerReceivedForCallId == callId && webRtc.restartIce(callId, nextServers, extra)) {
+                    return
+                }
+                val baseMeta = activePreConnectOfferMeta?.let { JSONObject(it.toString()) } ?: JSONObject().apply {
+                    val intentName = when {
+                        snap.direction == "incoming" -> if (callId.startsWith("diag:")) "diag_answer" else "answer"
+                        callId.startsWith("diag:") -> "diag_dial"
+                        else -> "dial"
+                    }
+                    put("intent", intentName)
+                    if (intentName == "dial") {
+                        put("sim_slot", snap.simSlot)
+                        put("remote_number", snap.number)
+                    }
+                }
+                baseMeta.put("retry_offer", true)
+                baseMeta.put("offer_seq", seq)
+                baseMeta.put("turn_batch", activeCallTurnBatch)
+                cachedCfIceJsonArrayIfNeeded(activeMode, activeCallTurnBatch)?.let { baseMeta.put("cf_ice_servers", it) }
+                webRtcStartedForCallId = null
+                startWebRtcOnce(callId, baseMeta)
+                return
+            }
+            callStartJob?.cancel()
+            callStartJob = null
+            preConnectRecoveryJob?.cancel()
+            preConnectRecoveryJob = null
             preConnectJob?.cancel()
             preConnectJob = null
+            callConnectingHint = ""
+            activePreConnectOfferMeta = null
             send("call.preconnect_cancel", JSONObject().put("call_id", callId))
             webRtc.close()
             webRtcStartedForCallId = null
             if (snap.direction == "incoming") {
                 webrtcInitiatedByThisClient = false
                 val updated = updateCallState { it.copy(state = "ringing") }
+                startForegroundSafe(currentServiceStatusText(), withMicrophone = false)
                 ClientNotifications.showIncomingCall(this, prefs, updated)
                 startRinging()
-                updateServiceNotif("")
                 notifyEvent("preconnect_failed")
                 notifyEvent("call")
             } else {
@@ -2774,13 +2865,32 @@ class ClientService : Service() {
 
     /** Prepares a clean, fresh relay socket + TURN ICE before WebRTC DataChannel OTA signaling starts. */
     fun prepareForRelayOta() {
-        if (activeMode == "cf") {
+        val mode = activeMode
+        if (mode == "cf") {
             val d = maybeRotateCfSocket(ClientLogic.CF_ROTATE_PRECALL_BYTES)
             if (d != null) {
                 runCatching { runBlocking { withTimeoutOrNull(1_500L) { d.await() } } }
             }
         }
-        if (isRelayE2eMode(activeMode)) {
+        if (mode == "cf" || mode == "mqtt") {
+            val needsCfTurn = isCfBuiltInEnabledForChannel(mode) && (
+                !hasTurnServer(if (mode == "cf") dynamicIceServers else cachedCfTurnIce) ||
+                    !prefs.hasFreshCachedCfTurn()
+                )
+            if (needsCfTurn) {
+                val fetched = runCatching {
+                    runBlocking { withTimeoutOrNull(1_500L) { fetchCfIceServersHttpSuspend(force = false) } }
+                }.getOrNull()
+                if (fetched == null && mode == "cf") {
+                    val d = CompletableDeferred<Boolean>()
+                    pendingRelayIceDeferred = d
+                    sendRelayControl("relay.ice_request")
+                    runCatching { runBlocking { withTimeoutOrNull(1_000L) { d.await() } } }
+                    if (pendingRelayIceDeferred === d) pendingRelayIceDeferred = null
+                }
+            }
+        }
+        if (isRelayE2eMode(mode)) {
             val hadIce = dynamicIceServers.isNotEmpty()
             if (!hadIce) {
                 val d = CompletableDeferred<Boolean>()
@@ -2994,6 +3104,7 @@ class ClientService : Service() {
         preConnectJob?.cancel()
         preConnectJob = null
         callConnectingHint = ""
+        activePreConnectOfferMeta = null
         if (cur.state == "connecting" && cur.direction == "outgoing") {
             updateCallState { it.copy(state = "dialing") }
             notifyEvent("call")
@@ -3008,15 +3119,21 @@ class ClientService : Service() {
             val cur = callSnapshot
             if (cur.callId != callId || cur.state != "connecting") return@launch
             log("Pre-connect audio timeout (${timeoutMs}ms, mode=$activeMode) for call=$callId")
+            callStartJob?.cancel()
+            callStartJob = null
+            preConnectRecoveryJob?.cancel()
+            preConnectRecoveryJob = null
+            callConnectingHint = ""
+            activePreConnectOfferMeta = null
             send("call.preconnect_cancel", JSONObject().put("call_id", callId))
             webRtc.close()
             webRtcStartedForCallId = null
             if (isIncoming) {
                 webrtcInitiatedByThisClient = false
                 val updated = updateCallState { it.copy(state = "ringing") }
+                startForegroundSafe(currentServiceStatusText(), withMicrophone = false)
                 ClientNotifications.showIncomingCall(this@ClientService, prefs, updated)
                 startRinging()
-                updateServiceNotif("")
                 notifyEvent("preconnect_failed")
                 notifyEvent("call")
             } else {
@@ -3044,6 +3161,7 @@ class ClientService : Service() {
     private fun prepareAndStartCallWebRtc(callId: String, baseOfferMeta: JSONObject, isIncoming: Boolean) {
         callStartJob?.cancel()
         preConnectRecoveryJob?.cancel()
+        activePreConnectOfferMeta = JSONObject(baseOfferMeta.toString())
         callStartJob = scope.launch {
             val modeAtStart = activeMode
             if (modeAtStart == "cf") {
@@ -3066,6 +3184,9 @@ class ClientService : Service() {
             }
             val cur = callSnapshot
             if (cur.callId != callId || cur.state != "connecting") return@launch
+            if ((activeMode == "cf" || activeMode == "mqtt") && turnProbes.isNotEmpty()) {
+                evaluateAutoTurnPriority(activeMode)
+            }
             val seq = offerSeq.incrementAndGet()
             activeOfferSeq = seq
             val meta = JSONObject(baseOfferMeta.toString()).apply {
@@ -3123,8 +3244,12 @@ class ClientService : Service() {
                 callConnectingHint = getString(R.string.call_state_backup_turn)
                 notifyEvent("call")
                 if (answerReceivedForCallId == callId) {
+                    val seq = offerSeq.incrementAndGet()
+                    activeOfferSeq = seq
                     val nextServers = effectiveIceServers(activeCallTurnBatch)
-                    val extra = JSONObject().put("turn_batch", activeCallTurnBatch)
+                    val extra = JSONObject()
+                        .put("offer_seq", seq)
+                        .put("turn_batch", activeCallTurnBatch)
                     cachedCfIceJsonArrayIfNeeded(activeMode, activeCallTurnBatch)?.let { extra.put("cf_ice_servers", it) }
                     webRtc.restartIce(callId, nextServers, extra)
                 } else {
@@ -3143,7 +3268,11 @@ class ClientService : Service() {
                 log("ICE still connecting — triggering ICE restart ($callId)")
                 callConnectingHint = getString(R.string.call_state_retrying)
                 notifyEvent("call")
-                val extra = JSONObject().put("turn_batch", activeCallTurnBatch)
+                val seq = offerSeq.incrementAndGet()
+                activeOfferSeq = seq
+                val extra = JSONObject()
+                    .put("offer_seq", seq)
+                    .put("turn_batch", activeCallTurnBatch)
                 cachedCfIceJsonArrayIfNeeded(activeMode, activeCallTurnBatch)?.let { extra.put("cf_ice_servers", it) }
                 webRtc.restartIce(callId, effectiveIceServers(activeCallTurnBatch), extra)
             }
@@ -3209,18 +3338,19 @@ class ClientService : Service() {
 
     private fun buildCfIceRequest(): Request? {
         val cfProf = prefs.getTransportProfiles().firstOrNull { it.type == "cf" }
-        val baseUrl = (cfProf?.addr?.takeIf { it.isNotBlank() } ?: prefs.cfWorkerUrl).trim().trimEnd('/')
+        val baseUrl = (cfProf?.addr?.takeIf { it.isNotBlank() } ?: prefs.cfWorkerUrl).trim()
         val tok = (cfProf?.relayClientToken?.takeIf { it.isNotBlank() } ?: prefs.cfClientToken).trim()
         if (baseUrl.isBlank() || tok.isBlank()) return null
-        val httpBase = when {
-            baseUrl.startsWith("https://", ignoreCase = true) -> baseUrl
-            baseUrl.startsWith("wss://", ignoreCase = true) -> "https://" + baseUrl.substring(6)
-            baseUrl.startsWith("http://", ignoreCase = true) -> baseUrl
-            else -> "https://$baseUrl"
+        val wsUrl = SharedHelpers.buildRelayWsUrl(baseUrl, "/ice")
+        if (wsUrl.isBlank()) return null
+        val target = when {
+            wsUrl.startsWith("wss://", ignoreCase = true) -> "https://" + wsUrl.substring(6)
+            wsUrl.startsWith("ws://", ignoreCase = true) -> "http://" + wsUrl.substring(5)
+            else -> return null
         }
         return runCatching {
             Request.Builder()
-                .url("$httpBase/ice")
+                .url(target)
                 .header("X-Web-Token", tok)
                 .get()
                 .build()
@@ -3296,54 +3426,116 @@ class ClientService : Service() {
 
     fun refreshCfBuiltInTurnAsync(onDone: ((Boolean, Long, String) -> Unit)? = null) {
         scope.launch {
-            val started = monoMs()
-            var arr = fetchCfIceServersHttp(force = true)
-            if (arr == null && activeMode == "cf" && connected) {
-                val d = CompletableDeferred<Boolean>()
-                pendingRelayIceDeferred = d
-                sendRelayControl("relay.ice_request")
-                withTimeoutOrNull(2_500L) { d.await() }
-                if (pendingRelayIceDeferred === d) pendingRelayIceDeferred = null
-                if (prefs.hasFreshCachedCfTurn()) {
-                    arr = runCatching { JSONArray(prefs.cfIceServersJson) }.getOrNull()
+            var res = TurnProbeResult(false, -1L, "cancelled")
+            try {
+                val started = monoMs()
+                var arr = fetchCfIceServersHttp(force = true)
+                if (arr == null && activeMode == "cf" && connected) {
+                    val d = CompletableDeferred<Boolean>()
+                    pendingRelayIceDeferred = d
+                    sendRelayControl("relay.ice_request")
+                    try {
+                        withTimeoutOrNull(2_500L) { d.await() }
+                    } finally {
+                        if (pendingRelayIceDeferred === d) pendingRelayIceDeferred = null
+                    }
+                    if (prefs.hasFreshCachedCfTurn()) {
+                        arr = runCatching { JSONArray(prefs.cfIceServersJson) }.getOrNull()
+                    }
                 }
-            }
-            val parsed = arr?.let { SharedHelpers.parseIceServers(it) }.orEmpty()
-            val turnSrv = parsed.firstOrNull { srv ->
-                srv.urls.any { it.startsWith("turn:", ignoreCase = true) || it.startsWith("turns:", ignoreCase = true) }
-            }
-            val res = if (turnSrv != null) {
-                val turnUrl = turnSrv.urls.firstOrNull { it.startsWith("turn:", ignoreCase = true) }
-                    ?: turnSrv.urls.firstOrNull { it.startsWith("turns:", ignoreCase = true) }.orEmpty()
-                val probe = if (turnUrl.isNotBlank()) {
-                    TurnProbe.probe(turnUrl, turnSrv.username.orEmpty(), turnSrv.password.orEmpty())
+                val parsed = arr?.let { SharedHelpers.parseIceServers(it) }.orEmpty()
+                val turnSrv = parsed.firstOrNull { srv ->
+                    srv.urls.any { it.startsWith("turn:", ignoreCase = true) || it.startsWith("turns:", ignoreCase = true) }
+                }
+                res = if (turnSrv != null) {
+                    val turnUrl = turnSrv.urls.firstOrNull { it.startsWith("turn:", ignoreCase = true) }
+                        ?: turnSrv.urls.firstOrNull { it.startsWith("turns:", ignoreCase = true) }.orEmpty()
+                    val probe = if (turnUrl.isNotBlank()) {
+                        TurnProbe.probe(turnUrl, turnSrv.username.orEmpty(), turnSrv.password.orEmpty())
+                    } else {
+                        TurnProbeResult(true, (monoMs() - started).coerceAtLeast(1L), "ok")
+                    }
+                    if (probe.ok) probe else TurnProbeResult(true, (monoMs() - started).coerceAtLeast(1L), "keys_ok")
                 } else {
-                    TurnProbeResult(true, (monoMs() - started).coerceAtLeast(1L), "ok")
+                    TurnProbeResult(false, -1L, "no_turn_keys")
                 }
-                if (probe.ok) probe else TurnProbeResult(true, (monoMs() - started).coerceAtLeast(1L), "keys_ok")
-            } else {
-                TurnProbeResult(false, -1L, "no_turn_keys")
+                turnProbes[TurnProfile.BUILT_IN_CF_ID] = res
+                evaluateAutoTurnPriority("cf")
+                evaluateAutoTurnPriority("mqtt")
+                notifyEvent("profiles")
+            } finally {
+                onDone?.invoke(res.ok, res.rttMs, res.detail)
             }
-            turnProbes[TurnProfile.BUILT_IN_CF_ID] = res
-            notifyEvent("profiles")
-            onDone?.invoke(res.ok, res.rttMs, res.detail)
         }
+    }
+
+    fun evaluateAutoTurnPriority(channelType: String): Boolean {
+        if (channelType != "cf" && channelType != "mqtt") return false
+        val allProfiles = prefs.getTransportProfiles()
+        val chIdx = allProfiles.indexOfFirst { it.type == channelType }
+        if (chIdx < 0) return false
+        val chProf = allProfiles[chIdx]
+        if (!chProf.autoTurnPriority) return false
+        val customLibrary = prefs.getTurnProfiles()
+        val resolved = TurnProfile.resolveForChannel(
+            customLibrary = customLibrary,
+            channelProfile = chProf,
+            cfBuiltInAvailable = isCfBuiltInAvailable()
+        )
+        if (resolved.size <= 1) return false
+        val exhaustedIds = HashSet<String>()
+        (CloudflareQuotaClient.getCachedResult() as? CloudflareQuotaClient.QuotaResult.Ok)?.let { quota ->
+            if (quota.limitBytes > 0L && quota.usedBytes >= quota.limitBytes) {
+                exhaustedIds.add(TurnProfile.BUILT_IN_CF_ID)
+            }
+        }
+        for (tp in customLibrary) {
+            if (!tp.isBuiltInCf && tp.monthlyLimitGb > 0.0) {
+                val limitBytes = (tp.monthlyLimitGb * CloudflareQuotaClient.BYTES_PER_GB_DECIMAL).toLong()
+                if (limitBytes > 0L && prefs.getTurnCycleBytes(tp.id, tp.resetDayOfMonth) >= limitBytes) {
+                    exhaustedIds.add(tp.id)
+                }
+            }
+        }
+        val currentOrder = resolved.map { it.profile.id }
+        val newOrder = TurnProfile.rankForAutoPriority(
+            resolved = resolved,
+            probes = turnProbes.toMap(),
+            exhaustedIds = exhaustedIds,
+            hysteresisMs = 20L
+        )
+        if (newOrder == currentOrder) return false
+        val updated = allProfiles.toMutableList()
+        updated[chIdx] = chProf.copy(turnOrder = newOrder)
+        prefs.saveTransportProfiles(updated)
+        markPendingProfileSync()
+        notifyEvent("profiles")
+        return true
     }
 
     fun probeTurnProfilesAsync() {
         scope.launch {
             val custom = prefs.getTurnProfiles()
+            val jobs = mutableListOf<Job>()
             for (tp in custom) {
                 if (!tp.isValidCustom()) continue
-                scope.launch {
-                    val res = TurnProbe.probe(tp.url, tp.user, tp.pass)
-                    turnProbes[tp.id] = res
-                    notifyEvent("profiles")
+                jobs.add(
+                    scope.launch {
+                        val res = TurnProbe.probe(tp.url, tp.user, tp.pass)
+                        turnProbes[tp.id] = res
+                        notifyEvent("profiles")
+                    }
+                )
+            }
+            val cfDone = if (isCfBuiltInAvailable()) {
+                CompletableDeferred<Unit>().also { done ->
+                    refreshCfBuiltInTurnAsync { _, _, _ -> done.complete(Unit) }
                 }
-            }
-            if (isCfBuiltInAvailable()) {
-                refreshCfBuiltInTurnAsync()
-            }
+            } else null
+            for (job in jobs) job.join()
+            cfDone?.await()
+            evaluateAutoTurnPriority("cf")
+            evaluateAutoTurnPriority("mqtt")
         }
     }
 
@@ -3812,6 +4004,7 @@ class ClientService : Service() {
         val norm = TransportProfile.normalizeOrder(profiles)
         prefs.saveTransportProfiles(norm)
         failoverController.reset()
+        ClientNotifications.cancelFailoverNotice(this)
         probeAllChannelsAsync(force = false)
         notifyEvent("profiles")
         return send("profiles.sync", buildProfilesSyncPayload(norm))
@@ -3902,7 +4095,7 @@ class ClientService : Service() {
             ChannelProbeResult(m.ok, m.rttMs, m.detail)
         }
         "p2p" -> {
-            if (!ClientLogic.hasLocalTailscaleInterface(this)) {
+            if (!refreshLocalTailscaleVpnActive()) {
                 ChannelProbeResult(false, -1L, "vpn_off", serverListening = false)
             } else {
                 ChannelProbes.probeTailscaleTcp(prof.addr.ifBlank { prefs.redmiAddr }, prof.p2pPort)
@@ -3916,6 +4109,7 @@ class ClientService : Service() {
         if (!prefs.autoPriorityEnabled || stoppedByUser || !prefs.clientEnabled) return
         if (callSnapshot.state != "idle" || isSwitchInProgress() || isServerUpdating()) return
         if (autoPriorityJob?.isActive == true) return
+        lastAutoPriorityPeriodicMonoMs = monoMs()
         autoPriorityJob = scope.launch {
             if (forceProbe) {
                 val configured = prefs.getTransportProfiles().filter { it.enabled && it.isValidForClient() }
@@ -3956,6 +4150,8 @@ class ClientService : Service() {
             val target = decision.shouldSwitchTo
             if (target != null && target.type != activeMode) {
                 log("Auto-priority switching -> ${target.displayTitle()}")
+                failoverController.reset()
+                ClientNotifications.cancelFailoverNotice(this@ClientService)
                 if (connected && phoneOnline) {
                     requestManagedSwitch(target, decision.orderedProfiles, pinToTop = true)
                 } else {
@@ -3966,6 +4162,8 @@ class ClientService : Service() {
                     notifyEvent("profiles")
                 }
             } else if (orderChanged) {
+                failoverController.reset()
+                ClientNotifications.cancelFailoverNotice(this@ClientService)
                 if (connected && phoneOnline) {
                     pushProfilesToServer(decision.orderedProfiles)
                 } else {
@@ -4101,6 +4299,10 @@ class ClientService : Service() {
         val previous = rollbackOverride
             ?: currentProfiles.firstOrNull { it.id == activeProfileId }
             ?: currentProfiles.firstOrNull { it.type == activeMode }
+        if (pinToTop) {
+            failoverController.reset()
+            ClientNotifications.cancelFailoverNotice(this)
+        }
         if (!connected || !phoneOnline) {
             if (profilesToCommit != null) {
                 prefs.saveTransportProfiles(TransportProfile.normalizeOrder(profilesToCommit))
@@ -4197,6 +4399,7 @@ class ClientService : Service() {
         answerReceivedForCallId = null
         activeOfferSeq = 0L
         activeCallTurnBatch = 0
+        activePreConnectOfferMeta = null
         lastActiveTurnBatch = emptyList()
         lastTurnUsageNotifyMonoMs = 0L
         if (callHadCustomTurnUsage) {
@@ -4218,10 +4421,18 @@ class ClientService : Service() {
             val am = getSystemService(AUDIO_SERVICE) as? AudioManager
             val ringerMode = am?.ringerMode ?: AudioManager.RINGER_MODE_NORMAL
             val nm = getSystemService(NotificationManager::class.java)
-            val dndSilenced = nm?.currentInterruptionFilter in listOf(
+            val dndSilenced = when (nm?.currentInterruptionFilter) {
                 NotificationManager.INTERRUPTION_FILTER_NONE,
-                NotificationManager.INTERRUPTION_FILTER_ALARMS
-            )
+                NotificationManager.INTERRUPTION_FILTER_ALARMS -> true
+                NotificationManager.INTERRUPTION_FILTER_PRIORITY -> {
+                    val policy = runCatching { nm.notificationPolicy }.getOrNull()
+                    val callsAllowedForAny = policy != null &&
+                        (policy.priorityCategories and NotificationManager.Policy.PRIORITY_CATEGORY_CALLS) != 0 &&
+                        policy.priorityCallSenders == NotificationManager.Policy.PRIORITY_SENDERS_ANY
+                    !callsAllowedForAny
+                }
+                else -> false
+            }
             val (playSound, doVibrate) = ClientLogic.shouldRingAndVibrate(
                 soundEnabled = prefs.callSoundEnabled,
                 vibrateEnabled = prefs.callVibrateEnabled,
@@ -4428,18 +4639,34 @@ class ClientService : Service() {
                     } else if (phoneOnline && callSnapshot.state == "idle" &&
                         !isSwitchInProgress() && enabledProfiles.size > 1
                     ) {
+                        if (prefs.autoPriorityEnabled) {
+                            if (lastAutoPriorityPeriodicMonoMs == 0L) {
+                                lastAutoPriorityPeriodicMonoMs = nowMono
+                            } else if ((nowMono - lastAutoPriorityPeriodicMonoMs) >= 300_000L) {
+                                lastAutoPriorityPeriodicMonoMs = nowMono
+                                evaluateAutoPriorityAsync(forceProbe = true, forceSwitchIfBetter = false)
+                            }
+                        } else {
+                            lastAutoPriorityPeriodicMonoMs = 0L
+                        }
+                        val configuredProfiles = prefs.getTransportProfiles().filter { it.isValidForClient() }
                         for (decision in failoverController.onOnlineTick(enabledProfiles, activeProfileId, nowMono)) {
                             when (decision) {
                                 is FailoverController.Decision.EnteredBackup -> {
-                                    ClientNotifications.showFailoverNotice(
-                                        this@ClientService,
-                                        getString(R.string.notif_failover_backup_title),
-                                        getString(R.string.notif_failover_backup_body, decision.backup.displayTitle())
-                                    )
+                                    val configuredIdx = configuredProfiles.indexOfFirst { it.id == decision.backup.id }
+                                    if (configuredIdx >= 1 && decision.backup.id != enabledProfiles.first().id) {
+                                        ClientNotifications.showFailoverNotice(
+                                            this@ClientService,
+                                            getString(R.string.notif_failover_backup_title),
+                                            getString(R.string.notif_failover_backup_body, decision.backup.displayTitle())
+                                        )
+                                    }
                                 }
                                 is FailoverController.Decision.AttemptFailback -> {
-                                    if (failbackPreProbeJob?.isActive != true) {
-                                        val primaryProf = decision.primary
+                                    val primaryProf = decision.primary
+                                    val skipPrimary = primaryProf.type in activeCooldownTypes(nowMono) ||
+                                        serverChannelHealth[primaryProf.type] == false
+                                    if (!prefs.autoPriorityEnabled && !skipPrimary && failbackPreProbeJob?.isActive != true) {
                                         failbackPreProbeJob = scope.launch {
                                             val probe = probeSingleProfile(primaryProf)
                                             recordChannelProbe(primaryProf.type, probe)
@@ -4454,11 +4681,7 @@ class ClientService : Service() {
                                     }
                                 }
                                 is FailoverController.Decision.RestoredPrimary -> {
-                                    ClientNotifications.showFailoverNotice(
-                                        this@ClientService,
-                                        getString(R.string.notif_failover_restored_title),
-                                        getString(R.string.notif_failover_restored_body, decision.primary.displayTitle())
-                                    )
+                                    ClientNotifications.cancelFailoverNotice(this@ClientService)
                                 }
                             }
                         }
@@ -4669,6 +4892,113 @@ class ClientService : Service() {
         return MqttE2eCodec.deriveKey(secret).also { cachedRelayKeyPair = secret to it }
     }
 
+    /** Tears down active transport + ephemeral caches and reloads DB/prefs after switching client profiles. */
+    fun reloadForProfileSwitch() {
+        reconnectJob?.cancel()
+        reconnectJob = null
+        p2pResolveJob?.cancel()
+        p2pResolveJob = null
+        relayFastSyncJob?.cancel()
+        relayFastSyncJob = null
+        networkLivenessJob?.cancel()
+        networkLivenessJob = null
+        autoPriorityJob?.cancel()
+        autoPriorityJob = null
+        failbackPreProbeJob?.cancel()
+        failbackPreProbeJob = null
+        cfHandoffSafeguardJob?.cancel()
+        cfHandoffSafeguardJob = null
+        managedSwitchJob?.cancel()
+        managedSwitchJob = null
+        clearPendingSwitch()
+        pendingOtaReturnProfile = null
+        if (callSnapshot.state != "idle") {
+            cleanupCall()
+        }
+
+        val prevMqtt = mqttClient
+        mqttClient = null
+        mqttConfigKey = null
+        prevMqtt?.disconnect()
+
+        var prevRot: WebSocket? = null
+        var prevDrain: WebSocket? = null
+        var prevRotateWaiter: CompletableDeferred<Boolean>? = null
+        val prevWs = synchronized(wsLock) {
+            val old = boundWs?.ws
+            boundWs = null
+            prevRot = rotatingCfWs
+            rotatingCfWs = null
+            prevDrain = drainingCfWs
+            drainingCfWs = null
+            prevRotateWaiter = cancelPendingCfRotateLocked()
+            cfHandoffQueue.clear()
+            cfSocketBytes = 0L
+            cfSocketOpenedMonoMs = 0L
+            lastCfWsReq = null
+            lastCfRotateWsReq = null
+            connected = false
+            phoneOnline = false
+            relayWelcomeReceived = false
+            old
+        }
+        prevRotateWaiter?.complete(false)
+        pendingRelayIceDeferred?.complete(false)
+        pendingRelayIceDeferred = null
+        prevWs?.cancel()
+        prevRot?.cancel()
+        prevDrain?.cancel()
+
+        channelProbes.clear()
+        turnProbes.clear()
+        clearAllChannelCooldowns()
+        serverChannelHealth.clear()
+        recentDropTimestamps.clear()
+        pendingPingProbes.clear()
+        dynamicIceServers = emptyList()
+        dynamicIceUpdatedMonoMs = 0L
+        cachedCfTurnIce = emptyList()
+        cfDynamicHasTurn = null
+        vpsDynamicHasTurn = null
+        lastTelemetry = null
+        cachedRelayKeyPair = null
+        activeTargetKey = ""
+        hasCompletedFullSync = false
+        cachedHasLocalData = false
+        pendingProfileSyncOnOnline = false
+        reconnectAttempts = 0
+        earlyConnectFails = 0
+        lastEarlyConnectFailMonoMs = 0L
+        lastAllChannelsProbeMonoMs = 0L
+        lastAutoPriorityPeriodicMonoMs = 0L
+        lastBgCfIceRefreshMonoMs = 0L
+        lastPeerSeenMonoMs = 0L
+        lastPeerPingSentMonoMs = 0L
+        offlineSinceMs = monoMs()
+        CloudflareQuotaClient.invalidateCache()
+        failoverController.reset()
+        ClientNotifications.cancelFailoverNotice(this)
+
+        db = ClientDb.getInstance(applicationContext)
+        activeMode = prefs.connectionMode
+        activeProfileId = prefs.activeProfileId.ifBlank { activeMode }
+        loadCachedCfTurnFromPrefs()
+
+        if (prefs.clientEnabled && prefs.isConfigured()) {
+            stoppedByUser = false
+            connect()
+        } else {
+            updateServiceNotif(currentServiceStatusText())
+        }
+        notifyEvent("profile")
+        notifyEvent("connection")
+        notifyEvent("telemetry")
+        notifyEvent("profiles")
+        notifyEvent("calls")
+        notifyEvent("sms")
+        notifyEvent("contacts")
+    }
+
     private fun log(msg: String) { onLog?.invoke(msg) }
 
     override fun onDestroy() {
@@ -4680,6 +5010,7 @@ class ClientService : Service() {
         autoPriorityJob?.cancel()
         failbackPreProbeJob?.cancel()
         offlineWatchJob?.cancel()
+        cfHandoffSafeguardJob?.cancel()
         preConnectJob?.cancel()
         managedSwitchJob?.cancel()
         cancelActiveP2pProbe()
@@ -4739,6 +5070,7 @@ class ClientService : Service() {
         scope.cancel()
         connected = false
         phoneOnline = false
+        localTailscaleVpnActive = null
         instance = null
         runCatching { getSystemService(NotificationManager::class.java).cancel(NOTIF_SVC) }
         super.onDestroy()

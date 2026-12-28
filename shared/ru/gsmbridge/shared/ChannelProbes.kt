@@ -54,7 +54,13 @@ object ChannelProbes {
                     http.newCall(req).execute().use { resp ->
                         val rtt = (SharedHelpers.monoMs() - attemptStart).coerceAtLeast(1L)
                         if (resp.isSuccessful) {
-                            ChannelProbeResult(true, rtt, "ok")
+                            val bodyStr = runCatching { resp.peekBody(4096L).string() }.getOrDefault("")
+                            val json = runCatching { JSONObject(bodyStr) }.getOrNull()
+                            if (json?.optBoolean("ok", false) == true) {
+                                ChannelProbeResult(true, rtt, "ok")
+                            } else {
+                                ChannelProbeResult(false, rtt, "invalid_health_body")
+                            }
                         } else {
                             ChannelProbeResult(false, rtt, "http_${resp.code}")
                         }
@@ -116,25 +122,30 @@ object ChannelProbes {
                         val rtt = (SharedHelpers.monoMs() - attemptStart).coerceAtLeast(1L)
                         when {
                             resp.isSuccessful -> {
-                                val bodyStr = runCatching { resp.body?.string().orEmpty() }.getOrDefault("")
+                                val bodyStr = runCatching { resp.peekBody(4096L).string() }.getOrDefault("")
                                 val json = runCatching { JSONObject(bodyStr) }.getOrNull()
-                                val ok = json?.optBoolean("ok", true) ?: true
-                                val authOk = if (json?.has("auth") == true) json.optBoolean("auth", true) else true
-                                val phoneOnline = if (json?.has("phone_online") == true) json.optBoolean("phone_online") else null
-                                val detail = when {
-                                    !ok -> "status_not_ok"
-                                    phoneOnline == true -> "status_online"
-                                    phoneOnline == false -> "status_waiting"
-                                    else -> "status_ok"
+                                if (json == null) {
+                                    fallbackToHealthz = true
+                                    null
+                                } else {
+                                    val ok = json.optBoolean("ok", false)
+                                    val authOk = if (json.has("auth")) json.optBoolean("auth", true) else true
+                                    val phoneOnline = if (json.has("phone_online")) json.optBoolean("phone_online") else null
+                                    val detail = when {
+                                        !ok -> "status_not_ok"
+                                        phoneOnline == true -> "status_online"
+                                        phoneOnline == false -> "status_waiting"
+                                        else -> "status_ok"
+                                    }
+                                    ChannelProbeResult(
+                                        ok = ok,
+                                        rttMs = rtt,
+                                        detail = detail,
+                                        authOk = authOk,
+                                        phoneOnline = phoneOnline,
+                                        serverListening = phoneOnline
+                                    )
                                 }
-                                ChannelProbeResult(
-                                    ok = ok,
-                                    rttMs = rtt,
-                                    detail = detail,
-                                    authOk = authOk,
-                                    phoneOnline = phoneOnline,
-                                    serverListening = phoneOnline
-                                )
                             }
                             resp.code == 401 || resp.code == 403 -> {
                                 return ChannelProbeResult(

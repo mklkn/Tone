@@ -284,4 +284,8 @@ internal object ClientNotifications {
             .build()
         context.getSystemService(NotificationManager::class.java).notify(NOTIF_ALERT_FAILOVER, n)
     }
+
+    fun cancelFailoverNotice(context: Context) {
+        context.getSystemService(NotificationManager::class.java).cancel(NOTIF_ALERT_FAILOVER)
+    }
 }

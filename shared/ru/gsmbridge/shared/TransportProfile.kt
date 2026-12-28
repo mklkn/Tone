@@ -23,7 +23,8 @@ data class TransportProfile(
     val turnUser: String = "",
     val turnPass: String = "",
     val turnOrder: List<String> = emptyList(),
-    val disabledTurnIds: Set<String> = emptySet()
+    val disabledTurnIds: Set<String> = emptySet(),
+    val autoTurnPriority: Boolean = true
 ) {
     fun isValidForServer(): Boolean = when (type) {
         "p2p", "mqtt" -> e2eKey.isNotBlank()
@@ -57,6 +58,7 @@ data class TransportProfile(
         if (turnPass.isNotBlank()) put("turn_pass", turnPass)
         if (turnOrder.isNotEmpty()) put("turn_order", JSONArray().apply { turnOrder.forEach { put(it) } })
         if (disabledTurnIds.isNotEmpty()) put("disabled_turn_ids", JSONArray().apply { disabledTurnIds.forEach { put(it) } })
+        if (!autoTurnPriority) put("auto_turn_priority", false)
     }
 
     companion object {
@@ -92,7 +94,8 @@ data class TransportProfile(
                 turnUser = o.optString("turn_user").trim(),
                 turnPass = o.optString("turn_pass").trim(),
                 turnOrder = decodeStringList(o.optJSONArray("turn_order")),
-                disabledTurnIds = decodeStringList(o.optJSONArray("disabled_turn_ids")).toSet()
+                disabledTurnIds = decodeStringList(o.optJSONArray("disabled_turn_ids")).toSet(),
+                autoTurnPriority = o.optBoolean("auto_turn_priority", true)
             )
         }
 

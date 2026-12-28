@@ -456,6 +456,41 @@ class BridgeLogicTest {
     }
 
     @Test
+    fun offlineRaceDecision_respectsIdlePauseWhenTailscaleStaysDown() {
+        val serverTailscaleDropped = true
+        val raceInIdlePause = true
+        // BridgeService passes forceImmediate = serverTailscaleDropped && !raceInIdlePause
+        // so the 60s standby pause is respected and FALLBACK_UTC_SLOT triggers while paused.
+        assertEquals(
+            BridgeService.OfflineRaceDecision.FALLBACK_UTC_SLOT,
+            BridgeService.decideOfflineRaceAction(
+                pcOnline = false,
+                standbyCount = 2,
+                offlineDurationMs = 200_000L,
+                raceActive = false,
+                raceDurationMs = 0L,
+                raceInIdlePause = raceInIdlePause,
+                racePausedDurationMs = 15_000L,
+                forceImmediate = serverTailscaleDropped && !raceInIdlePause
+            )
+        )
+        // Once the 60s standby pause completes, the race re-arms.
+        assertEquals(
+            BridgeService.OfflineRaceDecision.START_RACE,
+            BridgeService.decideOfflineRaceAction(
+                pcOnline = false,
+                standbyCount = 2,
+                offlineDurationMs = 260_000L,
+                raceActive = false,
+                raceDurationMs = 0L,
+                raceInIdlePause = raceInIdlePause,
+                racePausedDurationMs = 60_000L,
+                forceImmediate = serverTailscaleDropped && !raceInIdlePause
+            )
+        )
+    }
+
+    @Test
     fun collectOfflineRaceCandidates_includesDisabledChannelsAndAutoMqttAndP2p() {
         val cfOnly = listOf(
             ru.gsmbridge.shared.TransportProfile(

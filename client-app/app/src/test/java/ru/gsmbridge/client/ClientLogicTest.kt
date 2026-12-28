@@ -429,7 +429,8 @@ class ClientLogicTest {
                     val n = ins.read(buf)
                     val req = if (n > 0) String(buf, 0, n) else ""
                     val resp = if (req.startsWith("GET /healthz ")) {
-                        "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                        val body = """{"ok":true}"""
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n$body"
                     } else {
                         "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                     }
@@ -788,18 +789,6 @@ class ClientLogicTest {
             prevOtaSeq = 1L
         )
         assertTrue(notice != null && notice.contains("sha256_mismatch"))
-    }
-
-    @Test
-    fun isToneRelayCallBlocked_enforcesTurnRequirementStrictlyOnMqttOnly() {
-        assertTrue(ClientLogic.isToneRelayCallBlocked("mqtt", ""))
-        assertTrue(ClientLogic.isToneRelayCallBlocked("mqtt", "   "))
-        assertTrue(ClientLogic.isToneRelayCallBlocked("mqtt", "invalid-host:3478"))
-        assertFalse(ClientLogic.isToneRelayCallBlocked("mqtt", "turn:turn.example.com:3478"))
-        assertFalse(ClientLogic.isToneRelayCallBlocked("mqtt", "turns:turn.example.com:5349?transport=tcp"))
-        assertFalse(ClientLogic.isToneRelayCallBlocked("p2p", ""))
-        assertFalse(ClientLogic.isToneRelayCallBlocked("cf", ""))
-        assertFalse(ClientLogic.isToneRelayCallBlocked("vps", ""))
     }
 
     @Test

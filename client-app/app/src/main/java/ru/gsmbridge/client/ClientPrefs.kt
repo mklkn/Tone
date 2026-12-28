@@ -40,28 +40,67 @@ class ClientPrefs(context: Context) {
         get() {
             val enc = prefs.getString("cf_api_token_enc", null)
             if (!enc.isNullOrBlank()) {
-                return SecretBox.decrypt(enc)?.let { ClientLogic.sanitizeToken(it) }.orEmpty()
+                synchronized(secretCacheLock) {
+                    if (cachedCfApiRaw == enc && cachedCfApiPlain != null) return cachedCfApiPlain!!
+                }
+                val plain = SecretBox.decrypt(enc)?.let { ClientLogic.sanitizeToken(it) }.orEmpty()
+                synchronized(secretCacheLock) {
+                    cachedCfApiRaw = enc
+                    cachedCfApiPlain = plain
+                }
+                return plain
             }
             val legacy = ClientLogic.sanitizeToken(prefs.getString("cf_api_token", "").orEmpty())
             if (legacy.isNotEmpty()) {
                 val sealed = SecretBox.encrypt(legacy)
                 if (sealed != null) {
                     prefs.edit().putString("cf_api_token_enc", sealed).remove("cf_api_token").apply()
+                    synchronized(secretCacheLock) {
+                        cachedCfApiRaw = sealed
+                        cachedCfApiPlain = legacy
+                    }
+                } else {
+                    synchronized(secretCacheLock) {
+                        cachedCfApiRaw = null
+                        cachedCfApiPlain = legacy
+                    }
+                }
+                return legacy
+            }
+            return synchronized(secretCacheLock) {
+                if (cachedCfApiRaw == null) {
+                    cachedCfApiPlain.orEmpty()
+                } else {
+                    cachedCfApiRaw = null
+                    cachedCfApiPlain = null
+                    ""
                 }
             }
-            return legacy
         }
         set(v) {
             val clean = ClientLogic.sanitizeToken(v)
             if (clean.isEmpty()) {
                 prefs.edit().remove("cf_api_token_enc").remove("cf_api_token").apply()
+                synchronized(secretCacheLock) {
+                    cachedCfApiRaw = null
+                    cachedCfApiPlain = null
+                }
                 return
             }
             val sealed = SecretBox.encrypt(clean)
             if (sealed != null) {
                 prefs.edit().putString("cf_api_token_enc", sealed).remove("cf_api_token").apply()
+                synchronized(secretCacheLock) {
+                    cachedCfApiRaw = sealed
+                    cachedCfApiPlain = clean
+                }
             } else {
-                prefs.edit().remove("cf_api_token_enc").putString("cf_api_token", clean).apply()
+                // Keep account-wide admin token in memory only if AndroidKeyStore is unavailable.
+                prefs.edit().remove("cf_api_token_enc").remove("cf_api_token").apply()
+                synchronized(secretCacheLock) {
+                    cachedCfApiRaw = null
+                    cachedCfApiPlain = clean
+                }
             }
         }
 
@@ -77,14 +116,18 @@ class ClientPrefs(context: Context) {
             return generated
         }
 
-    private object SecretBox {
+    internal object SecretBox {
         private const val KEYSTORE = "AndroidKeyStore"
         private const val ALIAS = "tone_cf_api_token_v1"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
 
-        private fun getOrCreateKey(): SecretKey? = runCatching {
+        private fun getOrCreateKey(forceRecreate: Boolean = false): SecretKey? = runCatching {
             val ks = KeyStore.getInstance(KEYSTORE).apply { load(null) }
-            (ks.getKey(ALIAS, null) as? SecretKey)?.let { return@runCatching it }
+            if (forceRecreate) {
+                runCatching { if (ks.containsAlias(ALIAS)) ks.deleteEntry(ALIAS) }
+            } else {
+                (ks.getKey(ALIAS, null) as? SecretKey)?.let { return@runCatching it }
+            }
             val kg = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE)
             kg.init(
                 KeyGenParameterSpec.Builder(
@@ -99,8 +142,7 @@ class ClientPrefs(context: Context) {
             kg.generateKey()
         }.getOrNull()
 
-        fun encrypt(plain: String): String? = runCatching {
-            val key = getOrCreateKey() ?: return null
+        private fun encryptWithKey(plain: String, key: SecretKey): String? = runCatching {
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(Cipher.ENCRYPT_MODE, key)
             val iv = cipher.iv ?: return null
@@ -110,10 +152,18 @@ class ClientPrefs(context: Context) {
             "v1:$ivB64:$ctB64"
         }.getOrNull()
 
+        fun encrypt(plain: String): String? {
+            getOrCreateKey(forceRecreate = false)?.let { key ->
+                encryptWithKey(plain, key)?.let { return it }
+            }
+            val freshKey = getOrCreateKey(forceRecreate = true) ?: return null
+            return encryptWithKey(plain, freshKey)
+        }
+
         fun decrypt(encoded: String): String? = runCatching {
             val parts = encoded.split(':')
             if (parts.size != 3 || parts[0] != "v1") return null
-            val key = getOrCreateKey() ?: return null
+            val key = getOrCreateKey(forceRecreate = false) ?: return null
             val iv = Base64.decode(parts[1], Base64.NO_WRAP)
             val ct = Base64.decode(parts[2], Base64.NO_WRAP)
             val cipher = Cipher.getInstance(TRANSFORMATION)
@@ -296,18 +346,49 @@ class ClientPrefs(context: Context) {
     var cfPhoneToken: String
         get() {
             val raw = prefs.getString("cf_phone_token_enc", null)?.trim().orEmpty()
-            if (raw.isEmpty()) return ""
-            return SecretBox.decrypt(raw)?.let { ClientLogic.sanitizeToken(it) }
-                ?: ClientLogic.sanitizeToken(raw)
+            if (raw.isEmpty()) {
+                synchronized(secretCacheLock) {
+                    cachedCfPhoneRaw = null
+                    cachedCfPhonePlain = null
+                }
+                return ""
+            }
+            synchronized(secretCacheLock) {
+                if (cachedCfPhoneRaw == raw && cachedCfPhonePlain != null) return cachedCfPhonePlain!!
+            }
+            val plain = if (raw.startsWith("v1:")) {
+                SecretBox.decrypt(raw)?.let { ClientLogic.sanitizeToken(it) }.orEmpty()
+            } else {
+                ClientLogic.sanitizeToken(raw)
+            }
+            synchronized(secretCacheLock) {
+                cachedCfPhoneRaw = raw
+                cachedCfPhonePlain = plain
+            }
+            return plain
         }
         set(v) {
             val clean = ClientLogic.sanitizeToken(v)
             if (clean.isEmpty()) {
                 prefs.edit().remove("cf_phone_token_enc").apply()
+                synchronized(secretCacheLock) {
+                    cachedCfPhoneRaw = null
+                    cachedCfPhonePlain = null
+                }
                 return
             }
-            val sealed = SecretBox.encrypt(clean) ?: clean
-            prefs.edit().putString("cf_phone_token_enc", sealed).apply()
+            val sealed = SecretBox.encrypt(clean)
+            val stored = sealed ?: clean
+            prefs.edit().putString("cf_phone_token_enc", stored).apply()
+            synchronized(secretCacheLock) {
+                if (sealed != null || !stored.startsWith("v1:")) {
+                    cachedCfPhoneRaw = stored
+                    cachedCfPhonePlain = clean
+                } else {
+                    cachedCfPhoneRaw = null
+                    cachedCfPhonePlain = null
+                }
+            }
         }
 
     /** Purges any legacy plaintext phone tokens persisted by older versions. */
@@ -344,6 +425,10 @@ class ClientPrefs(context: Context) {
     var serverOemKillerDisabled: Boolean
         get() = prefs.getBoolean("server_oem_killer_disabled", false)
         set(v) = prefs.edit().putBoolean("server_oem_killer_disabled", v).apply()
+
+    var serverDeviceModel: String
+        get() = prefs.getString("server_device_model", "")?.trim().orEmpty()
+        set(v) = prefs.edit().putString("server_device_model", v.trim()).apply()
 
     var activeProfileId: String
         get() = prefs.getString("active_profile_id", "")?.trim().orEmpty()
@@ -420,7 +505,8 @@ class ClientPrefs(context: Context) {
             turnUser = if (m == "mqtt") turnUser else existing?.turnUser.orEmpty(),
             turnPass = if (m == "mqtt") turnPass else existing?.turnPass.orEmpty(),
             turnOrder = existing?.turnOrder.orEmpty(),
-            disabledTurnIds = existing?.disabledTurnIds.orEmpty()
+            disabledTurnIds = existing?.disabledTurnIds.orEmpty(),
+            autoTurnPriority = existing?.autoTurnPriority ?: true
         )
         val merged = if (makeCurrentPrimary) {
             TransportProfile.promotePrimary(list, updated)
@@ -483,7 +569,8 @@ class ClientPrefs(context: Context) {
                     turnUser = rp.turnUser.ifBlank { ex.turnUser },
                     turnPass = rp.turnPass.ifBlank { ex.turnPass },
                     turnOrder = ex.turnOrder.ifEmpty { rp.turnOrder },
-                    disabledTurnIds = ex.disabledTurnIds.ifEmpty { rp.disabledTurnIds }
+                    disabledTurnIds = ex.disabledTurnIds.ifEmpty { rp.disabledTurnIds },
+                    autoTurnPriority = ex.autoTurnPriority
                 )
                 current[idx] = updated
                 updated
@@ -708,8 +795,161 @@ class ClientPrefs(context: Context) {
         return if (carrier.isNotBlank()) "SIM ${slot + 1} · $carrier" else "SIM ${slot + 1}"
     }
 
+    fun captureProfileSnapshot(): ClientProfileSnapshot {
+        val transports = getTransportProfiles()
+        val turns = getTurnProfiles()
+        val turnPasswords = LinkedHashMap<String, String>()
+        for (tp in turns) {
+            if (!tp.isBuiltInCf && tp.pass.isNotBlank()) turnPasswords[tp.id] = tp.pass
+        }
+        val transportSecrets = LinkedHashMap<String, TransportProfileSecret>()
+        for (p in transports) {
+            val s = TransportProfileSecret(
+                e2eKey = p.e2eKey,
+                relayClientToken = p.relayClientToken,
+                relayPhoneToken = p.relayPhoneToken,
+                turnPass = p.turnPass
+            )
+            if (!s.isEmpty()) transportSecrets[p.id] = s
+        }
+        return ClientProfileSnapshot(
+            connectionMode = connectionMode,
+            activeTransportProfileId = activeProfileId,
+            clientEnabled = clientEnabled,
+            autoPriorityEnabled = autoPriorityEnabled,
+            cfAccountId = cfAccountId,
+            redmiAddr = redmiAddr,
+            cfWorkerUrl = cfWorkerUrl,
+            vpsUrl = vpsUrl,
+            mqttBrokerUrl = mqttBrokerUrl,
+            turnUrl = turnUrl,
+            turnUser = turnUser,
+            transportProfiles = transports,
+            turnProfiles = turns,
+            defaultSimSlot = defaultSimSlot,
+            routingMode = routingMode,
+            callSoundEnabled = callSoundEnabled,
+            callVibrateEnabled = callVibrateEnabled,
+            autoUpdateEnabled = autoUpdateEnabled,
+            themeMode = themeMode,
+            language = language,
+            serverChargeLimitEnabled = serverChargeLimitEnabled,
+            serverOemKillerDisabled = serverOemKillerDisabled,
+            serverDeviceModel = serverDeviceModel,
+            secrets = ProfileSecrets(
+                p2pToken = token,
+                mqttToken = mqttToken,
+                cfClientToken = cfClientToken,
+                cfE2eKey = cfE2eKey,
+                cfPhoneToken = cfPhoneToken,
+                cfApiToken = cfApiToken,
+                vpsToken = vpsToken,
+                vpsE2eKey = vpsE2eKey,
+                legacyTurnPass = turnPass,
+                turnPasswords = turnPasswords,
+                transportSecrets = transportSecrets
+            )
+        )
+    }
+
+    fun applyProfileSnapshot(snapshot: ClientProfileSnapshot): Boolean {
+        val resolved = snapshot.withSecretsMerged(snapshot.collectAllSecrets())
+        val sec = resolved.secrets
+        val cleanCfApi = ClientLogic.sanitizeToken(sec.cfApiToken)
+        val sealedCfApi = if (cleanCfApi.isNotEmpty()) SecretBox.encrypt(cleanCfApi) else null
+        val cleanCfPhone = ClientLogic.sanitizeToken(sec.cfPhoneToken)
+        val sealedCfPhone = if (cleanCfPhone.isNotEmpty()) SecretBox.encrypt(cleanCfPhone) else null
+        val storedCfPhone = if (cleanCfPhone.isNotEmpty()) (sealedCfPhone ?: cleanCfPhone) else null
+
+        val committed = synchronized(profilesLock) {
+            synchronized(turnUsageLock) {
+                val ed = prefs.edit()
+                ed.putString("connection_mode", resolved.connectionMode)
+                ed.putString("active_profile_id", resolved.activeTransportProfileId.trim())
+                ed.putBoolean("client_enabled", resolved.clientEnabled)
+                ed.putBoolean("auto_priority_enabled", resolved.autoPriorityEnabled)
+                ed.putString("cf_account_id", resolved.cfAccountId.trim())
+                ed.putString("redmi_addr", ClientLogic.sanitizeToken(resolved.redmiAddr))
+                ed.putString("cf_worker_url", ClientLogic.sanitizeToken(resolved.cfWorkerUrl).trimEnd('/'))
+                ed.putString("vps_url", ClientLogic.sanitizeToken(resolved.vpsUrl))
+                ed.putString("mqtt_broker_url", ClientLogic.sanitizeToken(resolved.mqttBrokerUrl))
+                ed.putString("turn_url", ClientLogic.sanitizeToken(resolved.turnUrl))
+                ed.putString("turn_user", resolved.turnUser.trim())
+                ed.putString("turn_pass", sec.legacyTurnPass.trim())
+                ed.putString("token", ClientLogic.sanitizeToken(sec.p2pToken))
+                ed.putString("mqtt_token", ClientLogic.sanitizeToken(sec.mqttToken))
+                ed.putString("cf_client_token", ClientLogic.sanitizeToken(sec.cfClientToken))
+                ed.putString("cf_e2e_key", ClientLogic.sanitizeToken(sec.cfE2eKey))
+                ed.putString("vps_token", ClientLogic.sanitizeToken(sec.vpsToken))
+                ed.putString("vps_e2e_key", ClientLogic.sanitizeToken(sec.vpsE2eKey))
+
+                if (resolved.transportProfiles.isNotEmpty()) {
+                    val norm = TransportProfile.normalizeOrder(resolved.transportProfiles)
+                    ed.putString("transport_profiles_json", TransportProfile.encodeList(norm, includeServerSecrets = false))
+                } else {
+                    ed.remove("transport_profiles_json")
+                }
+                ed.putString("turn_profiles_json", TurnProfile.encodeList(resolved.turnProfiles))
+
+                ed.putInt("default_sim_slot", ClientLogic.normalizeSimSlot(resolved.defaultSimSlot))
+                ed.putString("routing_mode", resolved.routingMode)
+                ed.putBoolean("call_sound_enabled", resolved.callSoundEnabled)
+                ed.putBoolean("call_vibrate_enabled", resolved.callVibrateEnabled)
+                ed.putBoolean("auto_update_enabled", resolved.autoUpdateEnabled)
+                ed.putString("theme_mode", resolved.themeMode)
+                ed.putString("language", resolved.language)
+                ed.putBoolean("server_charge_limit_enabled", resolved.serverChargeLimitEnabled)
+                ed.putBoolean("server_oem_killer_disabled", resolved.serverOemKillerDisabled)
+                ed.putString("server_device_model", resolved.serverDeviceModel.trim())
+
+                ed.remove("cf_api_token")
+                if (sealedCfApi != null) ed.putString("cf_api_token_enc", sealedCfApi) else ed.remove("cf_api_token_enc")
+                if (storedCfPhone != null) ed.putString("cf_phone_token_enc", storedCfPhone) else ed.remove("cf_phone_token_enc")
+
+                // Clear per-profile ephemeral caches while preserving device-only keys.
+                ed.remove("cf_ice_servers_json")
+                ed.remove("cf_ice_updated_at_ms")
+                ed.remove("turn_usage_cycles_json")
+                ed.remove("auto_priority_best_wifi")
+                ed.remove("auto_priority_best_cellular")
+                ed.remove("last_working_mqtt_broker_idx")
+                ed.remove("active_sim_slots")
+                for (slot in 0 until ClientLogic.MAX_SIM_SLOTS) {
+                    ed.remove(carrierKey(slot))
+                }
+                ed.commit()
+            }
+        }
+        synchronized(secretCacheLock) {
+            if (cleanCfApi.isEmpty()) {
+                cachedCfApiRaw = null
+                cachedCfApiPlain = null
+            } else {
+                cachedCfApiRaw = sealedCfApi
+                cachedCfApiPlain = cleanCfApi
+            }
+            if (cleanCfPhone.isEmpty()) {
+                cachedCfPhoneRaw = null
+                cachedCfPhonePlain = null
+            } else {
+                cachedCfPhoneRaw = storedCfPhone
+                cachedCfPhonePlain = cleanCfPhone
+            }
+        }
+        CloudflareQuotaClient.invalidateCache()
+        return committed
+    }
+
+    fun resetToDefaultsForNewProfile(): Boolean =
+        applyProfileSnapshot(ClientProfileSnapshot.defaults())
+
     companion object {
         private val profilesLock = Any()
         private val turnUsageLock = Any()
+        private val secretCacheLock = Any()
+        @Volatile private var cachedCfApiRaw: String? = null
+        @Volatile private var cachedCfApiPlain: String? = null
+        @Volatile private var cachedCfPhoneRaw: String? = null
+        @Volatile private var cachedCfPhonePlain: String? = null
     }
 }

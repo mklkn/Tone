@@ -26,9 +26,37 @@ import java.util.concurrent.TimeUnit
  * Uses DTLS/SCTP over UDP/TURN so multi-megabyte FastCDC deltas bypass ISP 16 KB TCP/TLS limits.
  */
 internal class OtaDataChannelReceiver(
-    private val context: Context,
+    private val context: Context?,
     private val sendSignal: (type: String, payload: JSONObject) -> Unit,
-    private val onLog: (String) -> Unit
+    private val onLog: (String) -> Unit,
+    private val otaDirProvider: () -> File = {
+        File(requireNotNull(context) { "context required" }.cacheDir, "ota")
+    },
+    private val onApplyFile: (
+        payloadFile: File,
+        expectedSha256: String,
+        deltaMode: Boolean,
+        gzipEncoded: Boolean,
+        baseSha256: String,
+        onResult: (ok: Boolean, detail: String) -> Unit
+    ) -> Unit = { payloadFile, expectedSha256, deltaMode, gzipEncoded, baseSha256, onResult ->
+        val ctx = context
+        if (ctx == null) {
+            runCatching { payloadFile.delete() }
+            onResult(false, "no_context")
+        } else {
+            BridgeUpdateServer.applyAndInstallFromFile(
+                context = ctx,
+                payloadFile = payloadFile,
+                expectedSha256 = expectedSha256,
+                deltaMode = deltaMode,
+                gzipEncoded = gzipEncoded,
+                baseSha256 = baseSha256,
+                onLog = onLog,
+                onResult = onResult
+            )
+        }
+    }
 ) {
     private val executor = Executors.newSingleThreadScheduledExecutor { r ->
         Thread(r, "tone-ota-rx").apply { isDaemon = true }
@@ -70,7 +98,7 @@ internal class OtaDataChannelReceiver(
         factory?.let { return it }
         runCatching {
             PeerConnectionFactory.initialize(
-                PeerConnectionFactory.InitializationOptions.builder(context.applicationContext)
+                PeerConnectionFactory.InitializationOptions.builder(requireNotNull(context).applicationContext)
                     .setEnableInternalTracer(false)
                     .createInitializationOptions()
             )
@@ -139,6 +167,21 @@ internal class OtaDataChannelReceiver(
                 return@execute
             }
             pc = conn
+            fun failSdp(tag: String, err: String?) {
+                onLog("OTA $tag fail: $err")
+                runCatching {
+                    executor.execute {
+                        if (activeSessionId == sessionId) {
+                            sendSignal("ota.result", JSONObject().apply {
+                                put("session_id", sessionId)
+                                put("ok", false)
+                                put("detail", "${tag}_failed")
+                            })
+                            closeRtcInternal()
+                        }
+                    }
+                }
+            }
             conn.setRemoteDescription(object : SdpObserver {
                 override fun onSetSuccess() {
                     executor.execute {
@@ -157,21 +200,21 @@ internal class OtaDataChannelReceiver(
                                                 put("sdp", desc.description)
                                             })
                                         }
-                                        override fun onSetFailure(e: String?) { onLog("OTA setLocalDesc fail: $e") }
+                                        override fun onSetFailure(e: String?) = failSdp("setLocalDesc", e)
                                         override fun onCreateSuccess(d: SessionDescription?) {}
-                                        override fun onCreateFailure(e: String?) {}
+                                        override fun onCreateFailure(e: String?) = failSdp("setLocalDesc", e)
                                     }, desc)
                                 }
                             }
-                            override fun onCreateFailure(e: String?) { onLog("OTA createAnswer fail: $e") }
+                            override fun onCreateFailure(e: String?) = failSdp("createAnswer", e)
                             override fun onSetSuccess() {}
-                            override fun onSetFailure(e: String?) {}
+                            override fun onSetFailure(e: String?) = failSdp("createAnswer", e)
                         }, MediaConstraints())
                     }
                 }
-                override fun onSetFailure(e: String?) { onLog("OTA setRemoteDesc fail: $e") }
+                override fun onSetFailure(e: String?) = failSdp("setRemoteDesc", e)
                 override fun onCreateSuccess(d: SessionDescription?) {}
-                override fun onCreateFailure(e: String?) {}
+                override fun onCreateFailure(e: String?) = failSdp("setRemoteDesc", e)
             }, SessionDescription(SessionDescription.Type.OFFER, sdp))
         }
     }
@@ -212,7 +255,9 @@ internal class OtaDataChannelReceiver(
         when (obj.optString("type")) {
             "manifest_req" -> {
                 Thread {
-                    val manifestJson = runCatching { BridgeUpdateServer.loadInstalledManifestJson(context) }.getOrNull()
+                    val manifestJson = context?.let { ctx ->
+                        runCatching { BridgeUpdateServer.loadInstalledManifestJson(ctx) }.getOrNull()
+                    }
                     executor.execute {
                         if (activeSessionId != sessionId || channel.state() != DataChannel.State.OPEN) return@execute
                         val resp = JSONObject().apply {
@@ -233,7 +278,7 @@ internal class OtaDataChannelReceiver(
                     sendDcResult(sessionId, channel, false, "invalid_size")
                     return
                 }
-                val dir = File(context.cacheDir, "ota").apply { mkdirs() }
+                val dir = otaDirProvider().apply { mkdirs() }
                 val f = File(dir, "ota_dc_${safeSessionTag(sessionId)}.bin")
                 if (f.exists()) f.delete()
                 val outStream = runCatching { BufferedOutputStream(FileOutputStream(f), 64 * 1024) }.getOrElse { err ->
@@ -265,18 +310,12 @@ internal class OtaDataChannelReceiver(
                     scheduleRtcClose(sessionId)
                     return
                 }
-                BridgeUpdateServer.applyAndInstallFromFile(
-                    context = context,
-                    payloadFile = f,
-                    expectedSha256 = dcSha256,
-                    deltaMode = dcDelta,
-                    gzipEncoded = dcGzip,
-                    baseSha256 = dcBaseSha,
-                    onLog = onLog
-                ) { ok, detail ->
-                    executor.execute {
-                        sendDcResult(sessionId, channel, ok, detail)
-                        scheduleRtcClose(sessionId)
+                onApplyFile(f, dcSha256, dcDelta, dcGzip, dcBaseSha) { ok, detail ->
+                    runCatching {
+                        executor.execute {
+                            sendDcResult(sessionId, channel, ok, detail)
+                            scheduleRtcClose(sessionId)
+                        }
                     }
                 }
             }
@@ -332,7 +371,7 @@ internal class OtaDataChannelReceiver(
                 sendSignal("ota.chunk_ack", JSONObject().put("session_id", sid).put("seq", -1).put("ok", false).put("detail", "invalid_size"))
                 return@execute
             }
-            val dir = File(context.cacheDir, "ota").apply { mkdirs() }
+            val dir = otaDirProvider().apply { mkdirs() }
             val f = File(dir, "ota_e2e_${safeSessionTag(sid)}.bin")
             if (f.exists()) f.delete()
             val outStream = runCatching { BufferedOutputStream(FileOutputStream(f), 32 * 1024) }.getOrElse { err ->
@@ -362,6 +401,10 @@ internal class OtaDataChannelReceiver(
             val seq = p.optInt("seq", -1)
             if (sid != chunkSessionId || chunkOut == null) {
                 sendSignal("ota.chunk_ack", JSONObject().put("session_id", sid).put("seq", seq).put("ok", false).put("detail", "no_session"))
+                return@execute
+            }
+            if (seq < 0) {
+                sendSignal("ota.chunk_ack", JSONObject().put("session_id", sid).put("seq", seq).put("ok", false).put("detail", "bad_seq"))
                 return@execute
             }
             if (seq < chunkExpectedSeq) {
@@ -417,15 +460,7 @@ internal class OtaDataChannelReceiver(
                 sendSignal("ota.result", JSONObject().put("session_id", sid).put("ok", false).put("detail", "size_mismatch ($rec/$exp)"))
                 return@execute
             }
-            BridgeUpdateServer.applyAndInstallFromFile(
-                context = context,
-                payloadFile = f,
-                expectedSha256 = sha,
-                deltaMode = dlt,
-                gzipEncoded = gz,
-                baseSha256 = bSha,
-                onLog = onLog
-            ) { ok, detail ->
+            onApplyFile(f, sha, dlt, gz, bSha) { ok, detail ->
                 sendSignal("ota.result", JSONObject().apply {
                     put("session_id", sid)
                     put("ok", ok)

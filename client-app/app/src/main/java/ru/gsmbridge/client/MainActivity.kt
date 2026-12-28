@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Typeface
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.CancellationSignal
@@ -33,7 +34,9 @@ import androidx.appcompat.widget.TooltipCompat
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import androidx.appcompat.app.AppCompatActivity
+import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.content.ContextCompat
+import androidx.core.os.LocaleListCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
@@ -83,6 +86,7 @@ class MainActivity : AppCompatActivity() {
     private var updatingChargeLimitUi = false
     private var updatingOemKillerUi = false
     private var updatingClientEnabledUi = false
+    private var updatingCallAlertUi = false
     private var activeDialog: Dialog? = null
     private var activeHealthCheckSheet: HealthCheckSheet? = null
     private var logListener: ((String) -> Unit)? = null
@@ -124,12 +128,30 @@ class MainActivity : AppCompatActivity() {
         }
     }
     private lateinit var updateController: ClientUpdateController
+    private lateinit var profilesController: ProfilesSheetController
+    private var pendingCreateDocCallback: ((Uri?) -> Unit)? = null
+    private var pendingOpenDocCallback: ((Uri?) -> Unit)? = null
+    private val createProfileDocLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        val cb = pendingCreateDocCallback
+        pendingCreateDocCallback = null
+        cb?.invoke(uri)
+    }
+    private val openProfileDocLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        val cb = pendingOpenDocCallback
+        pendingOpenDocCallback = null
+        cb?.invoke(uri)
+    }
     private val pickBridgeApk = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) updateController.uploadBridgeApk(uri)
         else updateController.clearPendingOtaSwitch()
     }
-    private var reloadConnUi: ((String?) -> Unit)? = null
+    private var reloadConnUi: (() -> Unit)? = null
     private var syncConnModeFromService: (() -> Unit)? = null
+    private var refreshSettingsForProfileSwitch: (() -> Unit)? = null
     private var connController: ConnectionChannelsController? = null
     private var leftToBackground = false
     private val scanQrLauncher = registerForActivityResult(ScanContract()) { result ->
@@ -144,8 +166,12 @@ class MainActivity : AppCompatActivity() {
         runOnUiThread {
             if (isFinishing || isDestroyed) return@runOnUiThread
             when (ev) {
+                "profile" -> {
+                    refreshActiveProfileRow()
+                }
                 "connection", "telemetry", "profiles" -> {
                     refreshHeader()
+                    refreshActiveProfileRow()
                     refreshSimButtons()
                     refreshServerChargeLimitSwitch()
                     syncConnModeFromService?.invoke()
@@ -194,10 +220,24 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        ClientProfileManager.ensureInitialized(this, getString(R.string.profile_default_base_name))
         setContentView(R.layout.activity_main)
         db = ClientDb.getInstance(this)
         prefs = ClientPrefs(this)
         updateController = ClientUpdateController(this, prefs)
+        profilesController = ProfilesSheetController(
+            activity = this,
+            onProfileChanged = ::applyProfileSwitchOutcome,
+            onShowDialog = { trackDialog(it) },
+            launchCreateDocument = { suggestedFilename, onUri ->
+                pendingCreateDocCallback = onUri
+                createProfileDocLauncher.launch(suggestedFilename)
+            },
+            launchOpenDocument = { onUri ->
+                pendingOpenDocCallback = onUri
+                openProfileDocLauncher.launch(arrayOf("application/json", "application/octet-stream", "*/*"))
+            }
+        )
         dialSimSlot = IntBox(ClientLogic.resolveSelectedSim(prefs.defaultSimSlot, prefs.activeSimSlots))
         smsSimSlot = dialSimSlot.v
 
@@ -265,7 +305,7 @@ class MainActivity : AppCompatActivity() {
                 logLines.addLast(line)
                 while (logLines.size > 250) logLines.removeFirst()
                 if (showingServerLogs) return@runOnUiThread
-                if (logView.visibility != View.VISIBLE) {
+                if (!logView.isShown) {
                     logDirtyWhileHidden = true
                     return@runOnUiThread
                 }
@@ -361,8 +401,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onStop() {
-        pendingAuthCancelSignal?.cancel()
-        pendingAuthCancelSignal = null
         super.onStop()
         leftToBackground = true
     }
@@ -373,6 +411,7 @@ class MainActivity : AppCompatActivity() {
         updateSmsNavBadge()
         refreshHistory()
         refreshActiveCallBanner()
+        refreshActiveProfileRow()
         refreshServerChargeLimitSwitch()
         syncConnModeFromService?.invoke()
         updateController.refreshUpdateVersions()
@@ -402,13 +441,13 @@ class MainActivity : AppCompatActivity() {
             getString(R.string.provision_err_fmt, label, detail.ifBlank { "error" })
         }
         Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
-        reloadConnUi?.invoke(null)
+        reloadConnUi?.invoke()
     }
 
     private fun drainPendingNotices() {
         ClientService.consumeSwitchNotice()?.let { msg ->
             Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
-            reloadConnUi?.invoke(null)
+            reloadConnUi?.invoke()
         }
         ClientService.consumeServerActionNotice()?.let { msg ->
             Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
@@ -481,18 +520,28 @@ class MainActivity : AppCompatActivity() {
             if (tabId != R.id.nav_call && dialpadOpen) setDialpadOpen(false, animate = false)
             if (tabId == R.id.nav_call) refreshHistory()
             if (tabId == R.id.nav_sms) refreshSmsThreads()
-            if (tabId == R.id.nav_settings) ClientService.instance?.probeAllChannelsAsync(force = false)
+            if (tabId == R.id.nav_settings) {
+                ClientService.instance?.probeAllChannelsAsync(force = false)
+                val lv = findViewById<TextView>(R.id.tvClientLog)
+                if (!showingServerLogs && lv.visibility == View.VISIBLE && (logDirtyWhileHidden || logDirtyWhileSelecting) && !lv.hasSelection()) {
+                    lv.text = logLines.joinToString("\n")
+                    logDirtyWhileHidden = false
+                    logDirtyWhileSelecting = false
+                }
+            }
         }
     }
 
-    private fun updateNavBarVisibility() {
+    private fun updateNavBarVisibility(updateDialpadFab: Boolean = true) {
         val inSelection = selectionTab != null
         val hideNav = imeVisible || dialpadOpen || inSelection
         fluidNav.visibility = if (hideNav) View.GONE else View.VISIBLE
         findViewById<View>(R.id.selectionBottomBar).visibility =
             if (inSelection && !imeVisible) View.VISIBLE else View.GONE
-        findViewById<View>(R.id.fabDialpad).visibility =
-            if (imeVisible || dialpadOpen || inSelection) View.GONE else View.VISIBLE
+        if (updateDialpadFab) {
+            findViewById<View>(R.id.fabDialpad).visibility =
+                if (imeVisible || dialpadOpen || inSelection) View.GONE else View.VISIBLE
+        }
         findViewById<View>(R.id.fabNewSms).visibility =
             if (imeVisible || inSelection) View.GONE else View.VISIBLE
         findViewById<View>(R.id.fabAddContact).visibility =
@@ -503,7 +552,7 @@ class MainActivity : AppCompatActivity() {
         if (dialpadOpen == open) return
         dialpadOpen = open
         dialpadBackCallback.isEnabled = open
-        updateNavBarVisibility()
+        updateNavBarVisibility(updateDialpadFab = false)
         val sheet = findViewById<View>(R.id.llDialpadSheet)
         val backdrop = findViewById<View>(R.id.dialpadBackdrop)
         val fab = findViewById<View>(R.id.fabDialpad)
@@ -529,9 +578,11 @@ class MainActivity : AppCompatActivity() {
                 backdrop.alpha = 0f
                 backdrop.animate().alpha(1f).setDuration(MotionTokens.DUR_BASE)
                     .setInterpolator(MotionTokens.EASE_OUT).start()
-                fab.animate().scaleX(0.75f).scaleY(0.75f).alpha(0f)
-                    .setDuration(MotionTokens.DUR_FAST).setInterpolator(MotionTokens.EASE_IN)
-                    .withEndAction { if (dialpadOpen) fab.visibility = View.GONE }.start()
+                if (fab.visibility == View.VISIBLE) {
+                    fab.animate().scaleX(0.75f).scaleY(0.75f).alpha(0f)
+                        .setDuration(MotionTokens.DUR_FAST).setInterpolator(MotionTokens.EASE_IN)
+                        .withEndAction { if (dialpadOpen) fab.visibility = View.GONE }.start()
+                }
                 sheet.alpha = 1f
                 val startSlide = {
                     val h = sheet.height.takeIf { it > 0 }?.toFloat() ?: (380f * resources.displayMetrics.density)
@@ -542,11 +593,12 @@ class MainActivity : AppCompatActivity() {
                 if (sheet.height > 0) startSlide() else sheet.post { if (dialpadOpen) startSlide() }
             }
         } else {
-            fab.visibility = View.VISIBLE
+            val showFab = !imeVisible && selectionTab == null
             if (reduced) {
                 backdrop.visibility = View.GONE
                 sheet.visibility = View.GONE
                 sheet.translationY = 0f
+                fab.visibility = if (showFab) View.VISIBLE else View.GONE
                 fab.alpha = 1f
                 fab.scaleX = 1f
                 fab.scaleY = 1f
@@ -558,11 +610,19 @@ class MainActivity : AppCompatActivity() {
                 sheet.animate().translationY(h).setDuration(MotionTokens.DUR_BASE)
                     .setInterpolator(MotionTokens.EASE_IN)
                     .withEndAction { if (!dialpadOpen) sheet.visibility = View.GONE }.start()
-                fab.scaleX = 0.8f
-                fab.scaleY = 0.8f
-                fab.alpha = 0f
-                fab.animate().scaleX(1f).scaleY(1f).alpha(1f)
-                    .setDuration(MotionTokens.DUR_BASE).setInterpolator(MotionTokens.EASE_OUT).start()
+                if (showFab) {
+                    fab.visibility = View.VISIBLE
+                    fab.scaleX = 0.8f
+                    fab.scaleY = 0.8f
+                    fab.alpha = 0f
+                    fab.animate().scaleX(1f).scaleY(1f).alpha(1f)
+                        .setDuration(MotionTokens.DUR_BASE).setInterpolator(MotionTokens.EASE_OUT).start()
+                } else {
+                    fab.visibility = View.GONE
+                    fab.alpha = 1f
+                    fab.scaleX = 1f
+                    fab.scaleY = 1f
+                }
             }
         }
     }
@@ -1328,11 +1388,17 @@ class MainActivity : AppCompatActivity() {
 
         findViewById<MaterialSwitch>(R.id.swCallSound).apply {
             isChecked = prefs.callSoundEnabled
-            setOnCheckedChangeListener { _, checked -> prefs.callSoundEnabled = checked }
+            setOnCheckedChangeListener { _, checked ->
+                if (updatingCallAlertUi) return@setOnCheckedChangeListener
+                prefs.callSoundEnabled = checked
+            }
         }
         findViewById<MaterialSwitch>(R.id.swCallVibrate).apply {
             isChecked = prefs.callVibrateEnabled
-            setOnCheckedChangeListener { _, checked -> prefs.callVibrateEnabled = checked }
+            setOnCheckedChangeListener { _, checked ->
+                if (updatingCallAlertUi) return@setOnCheckedChangeListener
+                prefs.callVibrateEnabled = checked
+            }
         }
 
         findViewById<MaterialButton>(R.id.btnOpenSetup).setOnClickListener {
@@ -1575,6 +1641,54 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        findViewById<View>(R.id.rowProfileSelector).setOnClickListener {
+            profilesController.showProfilesSheet()
+        }
+        findViewById<MaterialButton>(R.id.btnExportProfile).apply {
+            MotionTokens.attachPressSquash(this, 0.97f)
+            setOnClickListener { profilesController.showExportSheet() }
+        }
+        findViewById<MaterialButton>(R.id.btnImportProfile).apply {
+            MotionTokens.attachPressSquash(this, 0.97f)
+            setOnClickListener { profilesController.startImportFlow() }
+        }
+        refreshActiveProfileRow()
+
+        refreshSettingsForProfileSwitch = {
+            updatingAutoPriorityUi = true
+            swAutoPriority.isChecked = prefs.autoPriorityEnabled
+            updatingAutoPriorityUi = false
+            refreshAutoPrioritySubtitle(prefs.autoPriorityEnabled)
+
+            updatingCallAlertUi = true
+            findViewById<MaterialSwitch>(R.id.swCallSound).isChecked = prefs.callSoundEnabled
+            findViewById<MaterialSwitch>(R.id.swCallVibrate).isChecked = prefs.callVibrateEnabled
+            updatingCallAlertUi = false
+
+            findViewById<MaterialSwitch>(R.id.swAutoUpdate).isChecked = prefs.autoUpdateEnabled
+
+            updatingChargeLimitUi = true
+            swChargeLimit.isChecked = prefs.serverChargeLimitEnabled
+            updatingChargeLimitUi = false
+            updatingOemKillerUi = true
+            swOemKiller.isChecked = prefs.serverOemKillerDisabled
+            updatingOemKillerUi = false
+            refreshServerChargeLimitSwitch()
+
+            val routeIdx = routingModes.indexOf(prefs.routingMode).coerceAtLeast(0)
+            btnRoutingSel.text = routingLabels[routeIdx]
+
+            val themeBtnId = when (prefs.themeMode) {
+                "dark" -> R.id.btnThemeDark
+                "light" -> R.id.btnThemeLight
+                else -> R.id.btnThemeAuto
+            }
+            tgTheme.check(themeBtnId)
+
+            val langIdx = SetupUi.LANGUAGE_CODES.indexOf(prefs.language).coerceAtLeast(0)
+            btnLangSel.text = langLabels[langIdx]
+        }
+
         findViewById<MaterialButton>(R.id.btnSupportAuthor).setOnClickListener {
             trackDialog(DonationDialog.show(this))
         }
@@ -1593,6 +1707,69 @@ class MainActivity : AppCompatActivity() {
                     isRussian = isRu
                 )
             )
+        }
+    }
+
+    private fun refreshActiveProfileRow() {
+        val active = ClientProfileManager.getActiveProfile(this)
+        findViewById<TextView>(R.id.tvActiveProfileName)?.text = active.name
+    }
+
+    private fun applyProfileSwitchOutcome(outcome: ClientProfileManager.SwitchOutcome) {
+        db = ClientDb.getInstance(this)
+        if (selectionTab != null) exitSelectionMode()
+        lastDefaultSimUiKey = ""
+        lastDialSimUiKey = ""
+        lastSmsTabsUiKey = ""
+        lastHistoryFiltersKey = ""
+        dialSimSlot.v = ClientLogic.resolveSelectedSim(prefs.defaultSimSlot, prefs.activeSimSlots)
+        smsSimSlot = dialSimSlot.v
+        historyFilterSim = null
+        historyMissedOnly = false
+
+        updatingClientEnabledUi = true
+        swEnabled.isChecked = prefs.clientEnabled
+        updatingClientEnabledUi = false
+
+        val svc = ClientService.instance
+        if (svc != null) {
+            svc.reloadForProfileSwitch()
+        } else if (prefs.clientEnabled && prefs.isConfigured()) {
+            ContextCompat.startForegroundService(this, Intent(this, ClientService::class.java))
+        }
+
+        refreshActiveProfileRow()
+        refreshHeader()
+        refreshActiveCallBanner()
+        reloadConnUi?.invoke()
+        refreshSettingsForProfileSwitch?.invoke()
+        refreshSimButtons()
+        refreshHistory()
+        refreshSmsThreads()
+        updateSmsNavBadge()
+        refreshContacts(findViewById<EditText>(R.id.etContactSearch).text.toString())
+        updateController.refreshUpdateVersions()
+
+        if (outcome.languageChanged) {
+            if (outcome.themeChanged) {
+                val night = when (prefs.themeMode) {
+                    "dark" -> AppCompatDelegate.MODE_NIGHT_YES
+                    "light" -> AppCompatDelegate.MODE_NIGHT_NO
+                    else -> AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM
+                }
+                AppCompatDelegate.setDefaultNightMode(night)
+            }
+            val tag = prefs.language
+            val locales = if (tag.isBlank()) LocaleListCompat.getEmptyLocaleList()
+            else LocaleListCompat.forLanguageTags(tag)
+            AppCompatDelegate.setApplicationLocales(locales)
+        } else if (outcome.themeChanged) {
+            val night = when (prefs.themeMode) {
+                "dark" -> AppCompatDelegate.MODE_NIGHT_YES
+                "light" -> AppCompatDelegate.MODE_NIGHT_NO
+                else -> AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM
+            }
+            AppCompatDelegate.setDefaultNightMode(night)
         }
     }
 
@@ -1804,8 +1981,8 @@ class MainActivity : AppCompatActivity() {
                 }
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
-                    res.onSuccess { g ->
-                        reloadConnUi?.invoke(g.mode)
+                    res.onSuccess {
+                        reloadConnUi?.invoke()
                         updatingClientEnabledUi = true
                         swEnabled.isChecked = true
                         updatingClientEnabledUi = false
@@ -2204,6 +2381,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        pendingAuthCancelSignal?.cancel()
+        pendingAuthCancelSignal = null
         activeHealthCheckSheet?.dismiss()
         activeHealthCheckSheet = null
         activeDialog?.dismiss()

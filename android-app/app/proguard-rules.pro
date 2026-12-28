@@ -1,10 +1,10 @@
-# Conservative R8 rules for Tone Server (preserves all app code, WebRTC JNI, WebSocket, OkHttp, ZXing).
+# Narrowed R8 rules for Tone Server (OkHttp/Okio ship their own consumer rules; keep WebRTC JNI, WebSocket & QR encoder only).
 -keep class ru.gsmbridge.** { *; }
 -keep class org.webrtc.** { *; }
 -keep class org.java_websocket.** { *; }
--keep class okhttp3.** { *; }
--keep class okio.** { *; }
--keep class com.google.zxing.** { *; }
+-keep class com.google.zxing.qrcode.QRCodeWriter { *; }
+-keep class com.google.zxing.EncodeHintType { *; }
+-keep class com.google.zxing.BarcodeFormat { *; }
 
 -dontwarn org.webrtc.**
 -dontwarn org.java_websocket.**

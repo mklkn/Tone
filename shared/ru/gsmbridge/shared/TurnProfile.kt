@@ -180,6 +180,67 @@ data class TurnProfile(
             return enabled.subList(start, (start + safeSize).coerceAtMost(enabled.size))
         }
 
+        /**
+         * Ranks enabled TURN profiles for TURN Auto-Priority while keeping disabled profiles in their slots.
+         * Tier 0: reachable (`probe?.ok != false`) and not quota-exhausted (`id !in exhaustedIds`), ordered by RTT.
+         * Tier 1: quota-exhausted (`>=100%`) but still reachable.
+         * Tier 2: failed probe (`probe?.ok == false`).
+         * Applies [hysteresisMs] (default 20 ms) so the current #1 healthy TURN does not flap on small RTT jitter.
+         */
+        fun rankForAutoPriority(
+            resolved: List<ResolvedTurnProfile>,
+            probes: Map<String, TurnProbeResult>,
+            exhaustedIds: Set<String> = emptySet(),
+            hysteresisMs: Long = 20L
+        ): List<String> {
+            if (resolved.size <= 1) return resolved.map { it.profile.id }
+            val enabledIndices = resolved.indices.filter { resolved[it].enabled }
+            if (enabledIndices.size <= 1) return resolved.map { it.profile.id }
+
+            fun tierOf(id: String): Int {
+                val probe = probes[id]
+                return when {
+                    probe != null && !probe.ok -> 2
+                    id in exhaustedIds -> 1
+                    else -> 0
+                }
+            }
+
+            fun rttOf(id: String): Long {
+                val probe = probes[id]
+                return if (probe != null && probe.ok && probe.rttMs >= 0L) probe.rttMs else Long.MAX_VALUE
+            }
+
+            val currentFirst = resolved[enabledIndices.first()]
+            val sortedEnabled = enabledIndices
+                .map { resolved[it] }
+                .sortedWith(
+                    compareBy<ResolvedTurnProfile> { tierOf(it.profile.id) }
+                        .thenBy { rttOf(it.profile.id) }
+                        .thenBy { it.priority }
+                )
+
+            val best = sortedEnabled.first()
+            val keepCurrentFirst = best.profile.id != currentFirst.profile.id &&
+                tierOf(currentFirst.profile.id) == 0 &&
+                tierOf(best.profile.id) == 0 &&
+                rttOf(currentFirst.profile.id) != Long.MAX_VALUE &&
+                rttOf(best.profile.id) != Long.MAX_VALUE &&
+                (rttOf(currentFirst.profile.id) - rttOf(best.profile.id)) < hysteresisMs.coerceAtLeast(0L)
+
+            val finalEnabled = if (keepCurrentFirst) {
+                listOf(currentFirst) + sortedEnabled.filter { it.profile.id != currentFirst.profile.id }
+            } else {
+                sortedEnabled
+            }
+
+            val rebuilt = resolved.toMutableList()
+            for (i in enabledIndices.indices) {
+                rebuilt[enabledIndices[i]] = finalEnabled[i]
+            }
+            return rebuilt.map { it.profile.id }
+        }
+
         fun toggleDisabled(currentDisabled: Set<String>, profileId: String, enabled: Boolean): Set<String> {
             val next = currentDisabled.toMutableSet()
             if (enabled) next.remove(profileId) else next.add(profileId)
@@ -297,7 +358,7 @@ data class TurnProfile(
             val clean = relayUrl?.trim().orEmpty()
             if (clean.isEmpty()) return null
             val host = extractHost(clean) ?: return null
-            if (host.endsWith("cloudflare.com", ignoreCase = true)) {
+            if (host.equals("cloudflare.com", ignoreCase = true) || host.endsWith(".cloudflare.com", ignoreCase = true)) {
                 candidates.firstOrNull { it.isBuiltInCf }?.let { return it }
             }
             val port = extractPort(clean)

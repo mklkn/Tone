@@ -55,6 +55,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -305,7 +306,7 @@ class BridgeService : Service() {
     private var pairMqttClient: MqttE2eClient? = null
     private var pairCfSocket: WebSocket? = null
     private var pairCfHttp: OkHttpClient? = null
-    private var pairExpiryJob: Job? = null
+    @Volatile private var pairExpiryJob: Job? = null
     private lateinit var config: BridgeConfig
     private lateinit var dualSim: DualSimManager
     private lateinit var telephony: TelephonyController
@@ -363,6 +364,7 @@ class BridgeService : Service() {
     private var raceMqttPair: Pair<TransportProfile, MqttE2eClient>? = null
     private var raceP2pPair: Pair<TransportProfile, P2pWsServer>? = null
     private val raceRelayClientTokens = ConcurrentHashMap<String, String>()
+    private val raceIceServers = ConcurrentHashMap<String, JSONArray>()
     private val serverChannelHealth = ConcurrentHashMap<String, Boolean>()
     private val serverChannelHealthCheckedMonoMs = ConcurrentHashMap<String, Long>()
     private val serverChannelHealthProbing = AtomicBoolean(false)
@@ -510,7 +512,8 @@ class BridgeService : Service() {
                 sendPeer(type, payload)
             },
             onLog = { emitLog(it) },
-            onIceConnected = { cid -> scope.launch(rtcDispatcher) { handlePreConnectIceReady(cid) } }
+            onIceConnected = { cid -> scope.launch(rtcDispatcher) { handlePreConnectIceReady(cid) } },
+            onAsyncClose = { task -> runCatching { rtcExecutor.execute(task) } }
         )
         diagEcho = DiagEchoBridge.acquire(
             context = this,
@@ -1030,10 +1033,17 @@ class BridgeService : Service() {
         val p2p = raceP2pPair?.second
         raceP2pPair = null
         raceRelayClientTokens.clear()
+        raceIceServers.clear()
         raceStartedMonoMs = 0L
         if (resetCollapsed) raceCollapsedAtMonoMs = 0L
         if (relays.isNotEmpty() || mqtt != null || p2p != null) {
-            scope.launch {
+            if (isRunning) {
+                scope.launch {
+                    relays.forEach { runCatching { it.disconnect() } }
+                    runCatching { mqtt?.disconnect() }
+                    runCatching { p2p?.stop(400) }
+                }
+            } else {
                 relays.forEach { runCatching { it.disconnect() } }
                 runCatching { mqtt?.disconnect() }
                 runCatching { p2p?.stop(400) }
@@ -1067,7 +1077,7 @@ class BridgeService : Service() {
                                 if (type == "relay.welcome") {
                                     val ct = p.optString("client_token").trim()
                                     if (ct.isNotBlank()) raceRelayClientTokens[prof.id] = ct
-                                    p.optJSONArray("ice_servers")?.let { parseIceServers(it) }
+                                    p.optJSONArray("ice_servers")?.let { raceIceServers[prof.id] = it }
                                     if (p.optBoolean("pc_online", false)) {
                                         cur.send("phone.telemetry", buildTelemetry())
                                     }
@@ -1256,6 +1266,8 @@ class BridgeService : Service() {
 
             val winClientTok = raceRelayClientTokens.remove(winner.id).orEmpty()
             raceRelayClientTokens.clear()
+            val winIceServers = raceIceServers.remove(winner.id)
+            raceIceServers.clear()
             mqttReconnectJob?.cancel(); mqttReconnectJob = null
             p2pRetryJob?.cancel(); p2pRetryJob = null
             stopStagingRelayLocked()
@@ -1287,6 +1299,8 @@ class BridgeService : Service() {
             activeProfileId = enabledWinner.id
             activeBearerToken = config.bearerToken
             activeRelayClientToken = winClientTok
+            dynamicIceServers = emptyList()
+            winIceServers?.let { parseIceServers(it) }
             when (enabledWinner.type) {
                 "cf" -> {
                     activeCfWorkerUrl = config.cfWorkerUrl
@@ -1502,7 +1516,7 @@ class BridgeService : Service() {
                         raceDurationMs = raceDurationMs,
                         raceInIdlePause = raceInIdlePause,
                         racePausedDurationMs = racePausedDurationMs,
-                        forceImmediate = serverTailscaleDropped
+                        forceImmediate = serverTailscaleDropped && !raceInIdlePause
                     )
                 ) {
                     OfflineRaceDecision.START_RACE -> {
@@ -2060,7 +2074,8 @@ class BridgeService : Service() {
                         turnUser = if (type == "cf") customTurnUser else existing?.turnUser.orEmpty(),
                         turnPass = if (type == "cf") customTurnPass else existing?.turnPass.orEmpty(),
                         turnOrder = existing?.turnOrder ?: emptyList(),
-                        disabledTurnIds = existing?.disabledTurnIds ?: emptySet()
+                        disabledTurnIds = existing?.disabledTurnIds ?: emptySet(),
+                        autoTurnPriority = existing?.autoTurnPriority ?: true
                     )
                     config.upsertProfile(prof)
                     emitLog("Provisioned $type relay OK (already_connected)")
@@ -2103,7 +2118,10 @@ class BridgeService : Service() {
                     e2eKey = config.bearerToken,
                     turnUrl = if (type == "cf") customTurnUrl else existing?.turnUrl.orEmpty(),
                     turnUser = if (type == "cf") customTurnUser else existing?.turnUser.orEmpty(),
-                    turnPass = if (type == "cf") customTurnPass else existing?.turnPass.orEmpty()
+                    turnPass = if (type == "cf") customTurnPass else existing?.turnPass.orEmpty(),
+                    turnOrder = existing?.turnOrder ?: emptyList(),
+                    disabledTurnIds = existing?.disabledTurnIds ?: emptySet(),
+                    autoTurnPriority = existing?.autoTurnPriority ?: true
                 )
                 config.upsertProfile(prof)
                 emitLog("Provisioned $type relay OK ($url)")
@@ -2151,7 +2169,8 @@ class BridgeService : Service() {
                     turnUser = turnUser,
                     turnPass = turnPass,
                     turnOrder = existing?.turnOrder ?: emptyList(),
-                    disabledTurnIds = existing?.disabledTurnIds ?: emptySet()
+                    disabledTurnIds = existing?.disabledTurnIds ?: emptySet(),
+                    autoTurnPriority = existing?.autoTurnPriority ?: true
                 )
                 config.upsertProfile(prof)
                 mqttProbeOk = true
@@ -2192,7 +2211,8 @@ class BridgeService : Service() {
                     p2pPort = port,
                     e2eKey = config.bearerToken,
                     turnOrder = existing?.turnOrder ?: emptyList(),
-                    disabledTurnIds = existing?.disabledTurnIds ?: emptySet()
+                    disabledTurnIds = existing?.disabledTurnIds ?: emptySet(),
+                    autoTurnPriority = existing?.autoTurnPriority ?: true
                 )
                 config.upsertProfile(prof)
                 emitLog("Provisioned Tailscale P2P OK ($addr)")
@@ -2634,19 +2654,26 @@ class BridgeService : Service() {
                 val saved = config.getTransportProfiles()
                 val existingTarget = saved.firstOrNull { it.id == targetId }
                 val target = when {
-                    existingTarget != null && incomingProfile != null -> existingTarget.copy(
-                        addr = incomingProfile.addr.ifBlank { existingTarget.addr },
-                        p2pPort = if (incomingProfile.type == "p2p" && incomingProfile.p2pPort in 1024..65534) {
-                            incomingProfile.p2pPort
-                        } else existingTarget.p2pPort,
-                        e2eKey = incomingProfile.e2eKey.ifBlank { existingTarget.e2eKey },
-                        relayClientToken = incomingProfile.relayClientToken.ifBlank { existingTarget.relayClientToken },
-                        relayPhoneToken = incomingProfile.relayPhoneToken.ifBlank { existingTarget.relayPhoneToken },
-                        mqttBrokerUrl = incomingProfile.mqttBrokerUrl.ifBlank { existingTarget.mqttBrokerUrl },
-                        turnUrl = incomingProfile.turnUrl.ifBlank { existingTarget.turnUrl },
-                        turnUser = incomingProfile.turnUser.ifBlank { existingTarget.turnUser },
-                        turnPass = incomingProfile.turnPass.ifBlank { existingTarget.turnPass }
-                    )
+                    existingTarget != null && incomingProfile != null -> {
+                        val resolvedP2pPort = if (incomingProfile.type == "p2p" && incomingProfile.p2pPort in 1024..65534) {
+                            if (incomingProfile.p2pPort == 8765 && existingTarget.p2pPort != 8765 && !incomingProfile.addr.contains(":8765")) {
+                                existingTarget.p2pPort
+                            } else {
+                                incomingProfile.p2pPort
+                            }
+                        } else existingTarget.p2pPort
+                        existingTarget.copy(
+                            addr = incomingProfile.addr.ifBlank { existingTarget.addr },
+                            p2pPort = resolvedP2pPort,
+                            e2eKey = incomingProfile.e2eKey.ifBlank { existingTarget.e2eKey },
+                            relayClientToken = incomingProfile.relayClientToken.ifBlank { existingTarget.relayClientToken },
+                            relayPhoneToken = incomingProfile.relayPhoneToken.ifBlank { existingTarget.relayPhoneToken },
+                            mqttBrokerUrl = incomingProfile.mqttBrokerUrl.ifBlank { existingTarget.mqttBrokerUrl },
+                            turnUrl = incomingProfile.turnUrl.ifBlank { existingTarget.turnUrl },
+                            turnUser = incomingProfile.turnUser.ifBlank { existingTarget.turnUser },
+                            turnPass = incomingProfile.turnPass.ifBlank { existingTarget.turnPass }
+                        )
+                    }
                     existingTarget != null -> existingTarget
                     incomingProfile != null && incomingProfile.isValidForServer() -> incomingProfile
                     else -> null
@@ -2986,7 +3013,9 @@ class BridgeService : Service() {
                 else -> emptyList()
             }
             val cfBuiltInAvailable = cfTurnList.isNotEmpty()
-            val channelProf = config.getTransportProfiles().firstOrNull { it.type == mode }
+            val profiles = config.getTransportProfiles()
+            val channelProf = profiles.firstOrNull { it.id == activeProfileId && it.type == mode }
+                ?: profiles.firstOrNull { it.type == mode }
             val resolved = TurnProfile.resolveForChannel(
                 customLibrary = config.getTurnProfiles(),
                 channelProfile = channelProf,
@@ -3059,21 +3088,26 @@ class BridgeService : Service() {
         var job: Job? = null
         if (extId.isNotBlank()) {
             unackedSmsJobs.remove(extId)?.cancel()
-            job = scope.launch(start = CoroutineStart.LAZY) {
-                val retryDelays = listOf(2_500L, 3_500L) // 2.5s and 6.0s cumulative
-                for (waitMs in retryDelays) {
-                    delay(waitMs)
-                    if (!isRunning || !unackedSmsJobs.containsKey(extId)) return@launch
-                    if (!pcOnline) return@launch
-                    sendPeer("sms.incoming", payload)
+            lateinit var retryJob: Job
+            retryJob = scope.launch(start = CoroutineStart.LAZY) {
+                try {
+                    val retryDelays = listOf(2_500L, 3_500L) // 2.5s and 6.0s cumulative
+                    for (waitMs in retryDelays) {
+                        delay(waitMs)
+                        if (!isRunning || unackedSmsJobs[extId] !== retryJob) return@launch
+                        if (!pcOnline) return@launch
+                        sendPeer("sms.incoming", payload)
+                    }
+                    // Backward compatibility: if connected client predates sms.ack, drop from disk after retries so it won't loop on reconnect.
+                    if (!clientSupportsSmsAck && pcOnline && unackedSmsJobs[extId] === retryJob) {
+                        removePendingSmsByIds(setOf(extId))
+                    }
+                } finally {
+                    unackedSmsJobs.remove(extId, retryJob)
                 }
-                // Backward compatibility: if connected client predates sms.ack, drop from disk after retries so it won't loop on reconnect.
-                if (!clientSupportsSmsAck && pcOnline && unackedSmsJobs.containsKey(extId)) {
-                    removePendingSmsByIds(setOf(extId))
-                }
-                unackedSmsJobs.remove(extId)
             }
-            unackedSmsJobs[extId] = job
+            job = retryJob
+            unackedSmsJobs[extId] = retryJob
         }
         if (sendInitial) {
             val sent = sendPeer("sms.incoming", payload)
@@ -3174,7 +3208,7 @@ class BridgeService : Service() {
                 }
                 if (sendPeer("sms.incoming", obj) && extId.isNotBlank()) {
                     sentIds.add(extId)
-                    if (clientSupportsSmsAck && !unackedSmsJobs.containsKey(extId)) {
+                    if (clientSupportsSmsAck && unackedSmsJobs[extId]?.isActive != true) {
                         val slot = obj.optInt("sim_slot", 0)
                         deliverSmsWithAckRetries(obj, slot, sendInitial = false)
                     }
@@ -4072,10 +4106,15 @@ class BridgeService : Service() {
             if (raceStartedMonoMs > 0L) stopOfflineRaceLocked(resetCollapsed = false)
         }
         val pairKey = BridgeConfig.generateToken()
-        val exp = pairStore.create(pairKey, mode)
-        pairExpiryJob = scope.launch {
-            delay(PairQr.QR_TTL_MS)
-            cancelPairSession()
+        val exp: Long
+        val expiryJob: Job
+        synchronized(pairLock) {
+            exp = pairStore.create(pairKey, mode)
+            expiryJob = scope.launch {
+                delay(PairQr.QR_TTL_MS)
+                cancelPairSession()
+            }
+            pairExpiryJob = expiryJob
         }
         if (mode == "mqtt") {
             var localPm: MqttE2eClient? = null
@@ -4091,7 +4130,7 @@ class BridgeService : Service() {
                         emitLog("MQTT: client claimed key via one-time QR")
                         scope.launch {
                             delay(1_500)
-                            if (pairMqttClient === localPm) cancelPairSession()
+                            if (synchronized(pairLock) { pairMqttClient === localPm }) cancelPairSession()
                             else localPm?.disconnect()
                         }
                     }
@@ -4099,10 +4138,10 @@ class BridgeService : Service() {
                 onStateChange = { ok, detail ->
                     if (!ok) {
                         emitLog("Pair MQTT: $detail")
-                        if (pairMqttClient === localPm && retryCount.incrementAndGet() <= 3) {
+                        if (synchronized(pairLock) { pairMqttClient === localPm } && retryCount.incrementAndGet() <= 3) {
                             scope.launch {
                                 delay(400)
-                                if (pairMqttClient === localPm) localPm?.connect()
+                                if (synchronized(pairLock) { pairMqttClient === localPm }) localPm?.connect()
                             }
                         }
                     }
@@ -4110,8 +4149,13 @@ class BridgeService : Service() {
                 onLog = { emitLog(it) },
                 rotateOnFirstOpenFailure = true
             )
-            pairMqttClient = localPm
-            localPm.connect()
+            val attached = synchronized(pairLock) {
+                if (pairExpiryJob === expiryJob) {
+                    pairMqttClient = localPm
+                    true
+                } else false
+            }
+            if (attached) localPm.connect() else localPm.disconnect()
         } else if (mode == "cf" || mode == "vps") {
             val isVps = mode == "vps"
             val label = if (isVps) "VPS" else "Cloudflare"
@@ -4124,13 +4168,15 @@ class BridgeService : Service() {
                 config.cfWsUrl("/ws/pair?room=$room&role=server")
             }
             val phoneToken = if (isVps) config.vpsPhoneToken else config.cfPhoneToken
-            val http = pairCfHttp ?: OkHttpClient.Builder()
-                .connectTimeout(15, TimeUnit.SECONDS)
-                .readTimeout(0, TimeUnit.MILLISECONDS)
-                .pingInterval(20, TimeUnit.SECONDS)
-                .followRedirects(false)
-                .followSslRedirects(false)
-                .build().also { pairCfHttp = it }
+            val http = synchronized(pairLock) {
+                pairCfHttp ?: OkHttpClient.Builder()
+                    .connectTimeout(15, TimeUnit.SECONDS)
+                    .readTimeout(0, TimeUnit.MILLISECONDS)
+                    .pingInterval(20, TimeUnit.SECONDS)
+                    .followRedirects(false)
+                    .followSslRedirects(false)
+                    .build().also { pairCfHttp = it }
+            }
             val req = runCatching {
                 Request.Builder()
                     .url(url)
@@ -4138,9 +4184,16 @@ class BridgeService : Service() {
                     .build()
             }.getOrElse { err ->
                 emitLog("Pair $label invalid URL or token: ${err.message}")
+                synchronized(pairLock) {
+                    if (pairExpiryJob === expiryJob) {
+                        pairExpiryJob?.cancel()
+                        pairExpiryJob = null
+                        pairStore.clear()
+                    }
+                }
                 return pairKey to exp
             }
-            pairCfSocket = runCatching {
+            val ws = runCatching {
                 http.newWebSocket(req, object : WebSocketListener() {
                     override fun onMessage(webSocket: WebSocket, text: String) {
                         val (type, _) = MqttE2eCodec.openEnvelope(
@@ -4149,10 +4202,13 @@ class BridgeService : Service() {
                         if (type == "pair.claim") {
                             val grant = redeemPairSession(pairKey, mode) ?: run {
                                 webSocket.close(1011, "pair_unavailable")
-                                if (pairCfSocket === webSocket) {
-                                    pairCfSocket = null
-                                    cancelPairSession()
+                                val isCurrent = synchronized(pairLock) {
+                                    if (pairCfSocket === webSocket) {
+                                        pairCfSocket = null
+                                        true
+                                    } else false
                                 }
+                                if (isCurrent) cancelPairSession()
                                 return
                             }
                             val sealed = MqttE2eCodec.sealEnvelope(pairKeySpec, "s2c", "pair.grant", grant)
@@ -4160,19 +4216,36 @@ class BridgeService : Service() {
                             emitLog("$label: client claimed keys via one-time QR")
                             scope.launch {
                                 delay(1_500)
-                                if (pairCfSocket === webSocket) cancelPairSession()
+                                if (synchronized(pairLock) { pairCfSocket === webSocket }) cancelPairSession()
                                 else webSocket.close(1000, "paired")
                             }
                         }
                     }
 
                     override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                        if (pairCfSocket === webSocket) emitLog("Pair $label err: ${t.message}")
+                        if (synchronized(pairLock) { pairCfSocket === webSocket }) emitLog("Pair $label err: ${t.message}")
                     }
                 })
             }.onFailure { err ->
                 emitLog("Pair $label connect err: ${err.message}")
             }.getOrNull()
+            if (ws != null) {
+                val attached = synchronized(pairLock) {
+                    if (pairExpiryJob === expiryJob) {
+                        pairCfSocket = ws
+                        true
+                    } else false
+                }
+                if (!attached) ws.close(1000, "cancelled")
+            } else {
+                synchronized(pairLock) {
+                    if (pairExpiryJob === expiryJob) {
+                        pairExpiryJob?.cancel()
+                        pairExpiryJob = null
+                        pairStore.clear()
+                    }
+                }
+            }
         }
         return pairKey to exp
     }
@@ -4465,25 +4538,49 @@ class BridgeService : Service() {
             BridgeInCallService.resetHalMutes(this)
             runCatching { (getSystemService(AUDIO_SERVICE) as AudioManager).isMicrophoneMute = false }
         }
-        cancelPairSession()
-        stopCurrentTransport()
-        pairCfHttp?.dispatcher?.executorService?.shutdown()
-        pairCfHttp?.connectionPool?.evictAll()
-        pairCfHttp = null
         scope.cancel()
-        if (::otaReceiver.isInitialized) runCatching { otaReceiver.release() }
-        runCatching {
+        val teardownLatch = CountDownLatch(3)
+        Thread({
+            try {
+                runCatching { cancelPairSession() }
+                runCatching { stopCurrentTransport() }
+                val cfHttp = synchronized(pairLock) {
+                    pairCfHttp.also { pairCfHttp = null }
+                }
+                runCatching { cfHttp?.dispatcher?.executorService?.shutdown() }
+                runCatching { cfHttp?.connectionPool?.evictAll() }
+            } finally {
+                teardownLatch.countDown()
+            }
+        }, "tone-destroy-net").apply { isDaemon = true }.start()
+        Thread({
+            try {
+                if (::otaReceiver.isInitialized) runCatching { otaReceiver.release() }
+            } finally {
+                teardownLatch.countDown()
+            }
+        }, "tone-destroy-ota").apply { isDaemon = true }.start()
+        val rtcSubmitted = runCatching {
             rtcExecutor.submit {
-                diagEcho.close()
-                diagEcho.clearCallbacks()
-                webRtc.release()
-            }.get(2, TimeUnit.SECONDS)
-        }.onFailure {
-            runCatching { diagEcho.close() }
-            runCatching { diagEcho.clearCallbacks() }
-            runCatching { webRtc.release() }
+                try {
+                    if (::diagEcho.isInitialized) {
+                        runCatching { diagEcho.close() }
+                        runCatching { diagEcho.clearCallbacks() }
+                    }
+                    if (::webRtc.isInitialized) runCatching { webRtc.release() }
+                } finally {
+                    teardownLatch.countDown()
+                }
+            }
+        }.isSuccess
+        if (!rtcSubmitted) teardownLatch.countDown()
+        val completed = runCatching { teardownLatch.await(1_000L, TimeUnit.MILLISECONDS) }.getOrDefault(false)
+        if (!completed) {
+            runCatching { android.util.Log.w("ToneServer", "onDestroy teardown exceeded 1s; finishing asynchronously") }
+            rtcExecutor.shutdown()
+        } else {
+            rtcExecutor.shutdownNow()
         }
-        rtcExecutor.shutdownNow()
         logExecutor.shutdownNow()
         runCatching { wakeLock?.release() }
         runCatching { wifiLock?.release() }

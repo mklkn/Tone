@@ -1400,6 +1400,130 @@
                         android:visibility="gone" />
                 </LinearLayout>
 
+                <!-- Profiles card -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:background="@drawable/bg_card"
+                    android:orientation="vertical"
+                    android:padding="14dp">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <ImageView
+                            android:layout_width="18dp"
+                            android:layout_height="18dp"
+                            android:layout_marginEnd="6dp"
+                            android:contentDescription="@null"
+                            android:importantForAccessibility="no"
+                            android:src="@drawable/ic_profile"
+                            app:tint="@color/on_surface" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/settings_profiles"
+                            android:textColor="@color/on_surface"
+                            android:textSize="15sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:id="@+id/rowProfileSelector"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:background="@drawable/bg_tonal_strip"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:foreground="?attr/selectableItemBackground"
+                        android:gravity="center_vertical"
+                        android:minHeight="48dp"
+                        android:orientation="horizontal"
+                        android:paddingHorizontal="12dp"
+                        android:paddingVertical="10dp">
+
+                        <View
+                            android:layout_width="8dp"
+                            android:layout_height="8dp"
+                            android:layout_marginEnd="10dp"
+                            android:background="@drawable/bg_avatar"
+                            android:backgroundTint="@color/primary" />
+
+                        <TextView
+                            android:id="@+id/tvActiveProfileName"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:ellipsize="end"
+                            android:maxLines="1"
+                            android:textColor="@color/on_surface"
+                            android:textSize="14sp"
+                            android:textStyle="bold" />
+
+                        <ImageView
+                            android:layout_width="20dp"
+                            android:layout_height="20dp"
+                            android:contentDescription="@null"
+                            android:importantForAccessibility="no"
+                            android:src="@drawable/ic_chevron_down"
+                            app:tint="@color/on_surface_muted" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="10dp"
+                        android:orientation="horizontal">
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnExportProfile"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="0dp"
+                            android:layout_height="48dp"
+                            android:layout_marginEnd="8dp"
+                            android:layout_weight="1"
+                            android:ellipsize="end"
+                            android:insetTop="0dp"
+                            android:insetBottom="0dp"
+                            android:maxLines="1"
+                            android:text="@string/btn_profile_export"
+                            android:textColor="@color/on_surface"
+                            app:cornerRadius="24dp"
+                            app:icon="@drawable/ic_export"
+                            app:iconGravity="textStart"
+                            app:iconPadding="6dp"
+                            app:iconSize="18dp"
+                            app:iconTint="@color/on_surface_muted"
+                            app:strokeColor="@color/outline" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnImportProfile"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="0dp"
+                            android:layout_height="48dp"
+                            android:layout_weight="1"
+                            android:ellipsize="end"
+                            android:insetTop="0dp"
+                            android:insetBottom="0dp"
+                            android:maxLines="1"
+                            android:text="@string/btn_profile_import"
+                            android:textColor="@color/on_surface"
+                            app:cornerRadius="24dp"
+                            app:icon="@drawable/ic_import"
+                            app:iconGravity="textStart"
+                            app:iconPadding="6dp"
+                            app:iconSize="18dp"
+                            app:iconTint="@color/on_surface_muted"
+                            app:strokeColor="@color/outline" />
+                    </LinearLayout>
+                </LinearLayout>
+
                 <!-- Author & support card -->
                 <LinearLayout
                     android:layout_width="match_parent"
@@ -1454,7 +1578,7 @@
             android:layout_gravity="bottom|center_horizontal"
             android:layout_marginBottom="14dp" />
 
-        <!-- Floating multi-select action capsule (replaces fluidNavBar during selection mode) -->
+        <!-- Floating multi-select action buttons (replace fluidNavBar during selection mode) -->
         <LinearLayout
             android:id="@+id/selectionBottomBar"
             android:layout_width="match_parent"
@@ -1462,12 +1586,11 @@
             android:layout_gravity="bottom|center_horizontal"
             android:layout_marginHorizontal="16dp"
             android:layout_marginBottom="14dp"
-            android:background="@drawable/bg_fluid_capsule"
+            android:clipChildren="false"
+            android:clipToPadding="false"
             android:elevation="8dp"
             android:gravity="center_vertical"
             android:orientation="horizontal"
-            android:paddingHorizontal="12dp"
-            android:paddingVertical="8dp"
             android:visibility="gone">
 
             <com.google.android.material.button.MaterialButton
@@ -1476,6 +1599,7 @@
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
+                android:elevation="6dp"
                 android:ellipsize="end"
                 android:insetTop="0dp"
                 android:insetBottom="0dp"
@@ -1485,21 +1609,24 @@
                 android:text="@string/sel_action_copy"
                 android:textColor="@color/on_surface"
                 android:textSize="13.5sp"
+                app:backgroundTint="@color/surface"
                 app:cornerRadius="24dp"
                 app:icon="@drawable/ic_copy"
                 app:iconGravity="textStart"
                 app:iconPadding="6dp"
                 app:iconSize="18dp"
                 app:iconTint="@color/on_surface"
-                app:strokeColor="@color/outline" />
+                app:strokeColor="@color/outline"
+                app:strokeWidth="1dp" />
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnSelDelete"
                 style="@style/Widget.Material3.Button.TonalButton"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="8dp"
+                android:layout_marginStart="10dp"
                 android:layout_weight="1"
+                android:elevation="6dp"
                 android:ellipsize="end"
                 android:insetTop="0dp"
                 android:insetBottom="0dp"

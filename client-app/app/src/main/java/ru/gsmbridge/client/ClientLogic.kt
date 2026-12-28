@@ -309,23 +309,6 @@ object ClientLogic {
         false
     }.getOrDefault(false)
 
-    /** Legacy no-arg overload for callers without Context; delegates to ConnectivityManager when service is live. */
-    fun hasLocalTailscaleInterface(): Boolean {
-        ClientService.instance?.let { return hasLocalTailscaleInterface(it) }
-        return runCatching {
-            val ifaces = java.net.NetworkInterface.getNetworkInterfaces() ?: return@runCatching false
-            while (ifaces.hasMoreElements()) {
-                val nif = ifaces.nextElement()
-                if (!nif.isUp) continue
-                val addrs = nif.inetAddresses
-                while (addrs.hasMoreElements()) {
-                    if (isTailscaleAddress(addrs.nextElement())) return@runCatching true
-                }
-            }
-            false
-        }.getOrDefault(false)
-    }
-
     /** Resolves (playSound, doVibrate) for incoming call ringing respecting user toggles, ringer mode, and DND. */
     fun shouldRingAndVibrate(
         soundEnabled: Boolean,
@@ -438,10 +421,6 @@ object ClientLogic {
         if (raw.isBlank() || raw.any { it.isLetter() }) return false
         return normalizeDialNumber(raw).any { it.isDigit() }
     }
-
-    /** True when voice calls are blocked on Tone Relay because no valid TURN server is configured. */
-    fun isToneRelayCallBlocked(mode: String, turnUrl: String): Boolean =
-        mode == "mqtt" && SharedHelpers.sanitizeTurnUrl(turnUrl) == null
 
     /** Normalizes dial/USSD input: strips formatting chars while keeping digits, '*', '#', and '+' at start or after '*'/'#'. */
     fun normalizeDialNumber(raw: String): String {

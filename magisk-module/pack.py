@@ -92,6 +92,14 @@ def warn_if_debug_signed(root: Path, apks: list[tuple[str, Path]], strict: bool 
                     n for n in zf.namelist()
                     if n.upper().startswith("META-INF/") and n.upper().endswith((".RSA", ".DSA", ".EC"))
                 ]
+                if not cert_entries:
+                    debug_signed.append(f"{label} ({apk_path.name}: no v1 META-INF cert)")
+                    print(
+                        f"WARNING: {label} ({apk_path.name}) has no v1 signing certificate in META-INF/ "
+                        "(unsigned or v2-only APK; cannot verify release certificate).",
+                        file=sys.stderr,
+                    )
+                    continue
                 for entry in cert_entries:
                     if b"Android Debug" in zf.read(entry):
                         debug_signed.append(f"{label} ({apk_path.name})")
@@ -105,7 +113,7 @@ def warn_if_debug_signed(root: Path, apks: list[tuple[str, Path]], strict: bool 
             print(f"WARNING: Could not inspect signing certificate for {label}: {exc}", file=sys.stderr)
     if strict and debug_signed:
         raise SystemExit(
-            "ERROR: Refusing to package debug-signed APK(s) in strict mode (--strict-sign / CI=true): "
+            "ERROR: Refusing to package debug-signed or unverifiable APK(s) in strict mode (--strict-sign / CI=true): "
             + ", ".join(debug_signed)
         )
     return bool(debug_signed)

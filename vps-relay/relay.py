@@ -21,7 +21,8 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import JSONResponse
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger("tone-relay")
@@ -84,12 +85,21 @@ def _extract_bearer(header_value: str) -> str:
     return header_value[7:].strip() if header_value.startswith("Bearer ") else ""
 
 
-def _is_phone_authorized(ws: WebSocket) -> bool:
-    token = _extract_bearer(ws.headers.get("authorization", ""))
+def _is_phone_token_valid(token: str) -> bool:
     if not token:
         return False
     digest = hashlib.sha256(token.encode()).hexdigest()
     return hmac.compare_digest(digest, PHONE_TOKEN_SHA256)
+
+
+def _is_phone_authorized(ws: WebSocket) -> bool:
+    return _is_phone_token_valid(_extract_bearer(ws.headers.get("authorization", "")))
+
+
+def _is_client_token_valid(token: str) -> bool:
+    if not token or not WEB_TOKEN:
+        return False
+    return hmac.compare_digest(token.encode("utf-8"), WEB_TOKEN.encode("utf-8"))
 
 
 @dataclass
@@ -112,6 +122,8 @@ class ClientConn:
 class RelayHub:
     def __init__(self) -> None:
         self.phone_ws: WebSocket | None = None
+        self.phone_send_lock: asyncio.Lock | None = None
+        self.phone_upgrade_seq: int = 0
         self.phone_last_seen: float = 0.0
         self.clients: dict[str, ClientConn] = {}
         self.pair_session: PairSession | None = None
@@ -181,17 +193,25 @@ class RelayHub:
             await self._evict_overflowed_clients([entry])
             return False
 
-    async def send_phone_raw(self, raw: str) -> bool:
+    async def send_phone_raw(self, raw: str, expected_ws: WebSocket | None = None) -> bool:
         ws = self.phone_ws
-        if ws is None:
+        if ws is None or (expected_ws is not None and ws is not expected_ws):
             return False
+        lock = self.phone_send_lock
+        if lock is None:
+            lock = asyncio.Lock()
+            self.phone_send_lock = lock
         try:
-            await asyncio.wait_for(ws.send_text(raw), timeout=SEND_TIMEOUT_S)
+            async with lock:
+                if self.phone_ws is not ws:
+                    return False
+                await asyncio.wait_for(ws.send_text(raw), timeout=SEND_TIMEOUT_S)
             return True
         except Exception:
             await _safe_close(ws, 1011)
             if self.phone_ws is ws:
                 self.phone_ws = None
+                self.phone_send_lock = None
                 await self.notify_clients_presence(False)
             return False
 
@@ -220,6 +240,7 @@ class RelayHub:
         if self.phone_ws is not None:
             sockets.append(self.phone_ws)
             self.phone_ws = None
+            self.phone_send_lock = None
 
         client_entries = list(self.clients.values())
         self.clients.clear()
@@ -273,6 +294,7 @@ async def heartbeat_watchdog() -> None:
             await _safe_close(timed_out, 4408, "heartbeat_timeout")
             if hub.phone_ws is timed_out:
                 hub.phone_ws = None
+                hub.phone_send_lock = None
                 await hub.notify_clients_presence(False)
 
         ps = hub.pair_session
@@ -350,6 +372,25 @@ def healthz() -> dict[str, Any]:
     return {"ok": True, "mode": "vps-e2e-relay"}
 
 
+@app.get("/status")
+def status(request: Request) -> JSONResponse:
+    no_store = {"Cache-Control": "no-store"}
+    bearer = _extract_bearer(request.headers.get("authorization", ""))
+    web_tok = request.headers.get("x-web-token", "").strip() or bearer
+    if not (_is_phone_token_valid(bearer) or _is_client_token_valid(web_tok)):
+        return JSONResponse({"ok": False, "error": "unauthorized"}, status_code=401, headers=no_store)
+    return JSONResponse(
+        {
+            "ok": True,
+            "mode": "vps-e2e-relay",
+            "auth": True,
+            "phone_online": hub.phone_ws is not None,
+        },
+        status_code=200,
+        headers=no_store,
+    )
+
+
 def _is_ice_request(raw: str) -> bool:
     if len(raw) >= 256 or "relay.ice_request" not in raw:
         return False
@@ -385,7 +426,14 @@ async def ws_phone(ws: WebSocket) -> None:
         await _reject_ws(ws, 4401, "unauthorized")
         return
 
+    hub.phone_upgrade_seq += 1
+    seq = hub.phone_upgrade_seq
+
     await ws.accept()
+    if seq != hub.phone_upgrade_seq:
+        await _safe_close(ws, 4000, "superseded")
+        return
+
     client_count = len(hub.clients)
     try:
         await asyncio.wait_for(
@@ -407,8 +455,13 @@ async def ws_phone(ws: WebSocket) -> None:
         await _safe_close(ws, 1011)
         return
 
+    if seq != hub.phone_upgrade_seq:
+        await _safe_close(ws, 4000, "superseded")
+        return
+
     prev_phone = hub.phone_ws
     hub.phone_ws = ws
+    hub.phone_send_lock = asyncio.Lock()
     hub.phone_last_seen = time.monotonic()
     try:
         if prev_phone is not None and prev_phone is not ws:
@@ -427,12 +480,10 @@ async def ws_phone(ws: WebSocket) -> None:
             if _is_relay_ping(raw):
                 continue
             if _is_ice_request(raw):
-                try:
-                    await asyncio.wait_for(
-                        ws.send_text(ctrl_msg("relay.ice", {"ice_servers": generate_ice_servers("phone")})),
-                        timeout=SEND_TIMEOUT_S,
-                    )
-                except Exception:
+                if not await hub.send_phone_raw(
+                    ctrl_msg("relay.ice", {"ice_servers": generate_ice_servers("phone")}),
+                    expected_ws=ws,
+                ):
                     break
                 continue
             if raw.lstrip().startswith("{"):
@@ -443,6 +494,7 @@ async def ws_phone(ws: WebSocket) -> None:
     finally:
         if hub.phone_ws is ws:
             hub.phone_ws = None
+            hub.phone_send_lock = None
             await hub.notify_clients_presence(False)
             logger.info("phone disconnected")
 

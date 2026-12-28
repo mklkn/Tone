@@ -430,7 +430,8 @@ object AppUpdater {
     private fun verifyClientApkMatchesInstalled(context: Context, apkFile: File): String? {
         val pm = context.packageManager
         val flags = android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES or android.content.pm.PackageManager.GET_SIGNATURES
-        val installed = runCatching { pm.getPackageInfo(context.packageName, flags) }.getOrNull() ?: return null
+        val installed = runCatching { pm.getPackageInfo(context.packageName, flags) }.getOrNull()
+            ?: return "installed_info_unavailable"
         val archive = pm.getPackageArchiveInfo(apkFile.absolutePath, flags) ?: return "invalid_apk"
         if (archive.packageName != context.packageName) return "package_mismatch"
         if (archive.longVersionCode < installed.longVersionCode) return "downgrade_rejected"

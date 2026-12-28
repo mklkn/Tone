@@ -2,6 +2,7 @@ package ru.gsmbridge.client
 
 import android.annotation.SuppressLint
 import android.app.Dialog
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -9,6 +10,7 @@ import android.text.InputFilter
 import android.text.InputType
 import android.text.TextUtils
 import android.text.method.DigitsKeyListener
+import android.util.TypedValue
 import kotlin.math.roundToLong
 import android.view.Gravity
 import android.view.MotionEvent
@@ -16,6 +18,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
+import android.widget.CompoundButton
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageButton
@@ -82,9 +85,20 @@ internal class TurnProfilesSectionHelper(
         }
     }
 
-    private fun probeTurnProfileAsync(profile: TurnProfile) {
+    private fun isNightMode(): Boolean =
+        (activity.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+
+    private fun applySelectableRipple(view: View) {
+        val tv = TypedValue()
+        if (activity.theme.resolveAttribute(android.R.attr.selectableItemBackground, tv, true) && tv.resourceId != 0) {
+            view.setBackgroundResource(tv.resourceId)
+        }
+    }
+
+    private fun probeTurnProfileAsync(channelType: String, profile: TurnProfile) {
         if (profile.isBuiltInCf) {
             ClientService.instance?.refreshCfBuiltInTurnAsync { _, _, _ ->
+                ClientService.instance?.evaluateAutoTurnPriority(channelType)
                 activity.runOnUiThread {
                     if (!activity.isFinishing && !activity.isDestroyed) {
                         refreshAllActiveSections()
@@ -97,6 +111,7 @@ internal class TurnProfilesSectionHelper(
         Thread({
             val res = TurnProbe.probe(profile.url, profile.user, profile.pass)
             ClientService.turnProbes[profile.id] = res
+            ClientService.instance?.evaluateAutoTurnPriority(channelType)
             activity.runOnUiThread {
                 if (!activity.isFinishing && !activity.isDestroyed) {
                     refreshAllActiveSections()
@@ -406,12 +421,45 @@ internal class TurnProfilesSectionHelper(
         private val cfBuiltInAvailableProvider: () -> Boolean
     ) : LinearLayout(activity) {
 
+        private val swAutoTurn: MaterialSwitch
         private val tvHint: TextView
         private val tvEmpty: TextView
         private val rv: NonClippingRecyclerView
         private val adapter: TurnListAdapter
         private var dragHelper: ItemTouchHelper? = null
         private var isDragging = false
+
+        private val autoSwitchListener = CompoundButton.OnCheckedChangeListener { _, checked ->
+            val profiles = prefs.getTransportProfiles()
+            val updated = profiles.map { p ->
+                if (p.type == channelType) p.copy(autoTurnPriority = checked) else p
+            }
+            prefs.saveTransportProfiles(updated)
+            ClientService.instance?.markPendingProfileSync()
+            tvHint.text = activity.getString(
+                if (checked) R.string.turn_profiles_hint_auto else R.string.turn_profiles_hint
+            )
+            Toast.makeText(
+                activity,
+                activity.getString(
+                    if (checked) R.string.toast_turn_auto_priority_on else R.string.toast_turn_auto_priority_off
+                ),
+                Toast.LENGTH_SHORT
+            ).show()
+            if (checked) {
+                ClientService.instance?.evaluateAutoTurnPriority(channelType)
+                refreshInPlace()
+                val currentResolved = resolveProfiles()
+                if (ClientService.turnProbes.isEmpty() ||
+                    currentResolved.any { it.enabled && ClientService.turnProbes[it.profile.id] == null }
+                ) {
+                    ClientService.instance?.probeTurnProfilesAsync()
+                }
+            }
+        }
+
+        private fun isAutoTurnPriorityEnabled(): Boolean =
+            prefs.getTransportProfiles().firstOrNull { it.type == channelType }?.autoTurnPriority ?: true
 
         init {
             val d = activity.resources.displayMetrics.density
@@ -426,21 +474,57 @@ internal class TurnProfilesSectionHelper(
             ).apply { topMargin = (6 * d).toInt(); bottomMargin = (6 * d).toInt() }
 
             val initialResolved = resolveProfiles()
+            val initialAuto = isAutoTurnPriorityEnabled()
 
-            addView(TextView(activity).apply {
-                text = activity.getString(R.string.turn_profiles_title)
-                textSize = 13f
-                setTypeface(null, Typeface.BOLD)
-                setTextColor(onSurface)
+            val headerBar = LinearLayout(activity).apply {
+                orientation = HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
                 layoutParams = LayoutParams(
                     LayoutParams.MATCH_PARENT,
                     LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = (2 * d).toInt() }
+                ).apply { bottomMargin = (6 * d).toInt() }
+            }
+            headerBar.addView(TextView(activity).apply {
+                text = activity.getString(R.string.turn_profiles_title_short)
+                textSize = 13.5f
+                setTypeface(null, Typeface.BOLD)
+                setTextColor(onSurface)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = (8 * d).toInt()
+                }
             })
+            headerBar.addView(TextView(activity).apply {
+                text = activity.getString(R.string.turn_auto_priority_label)
+                textSize = 12f
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setTextColor(onSurfaceMuted)
+                layoutParams = LayoutParams(
+                    LayoutParams.WRAP_CONTENT,
+                    LayoutParams.WRAP_CONTENT
+                ).apply { marginEnd = (6 * d).toInt() }
+            })
+            swAutoTurn = MaterialSwitch(activity).apply {
+                minHeight = (48 * d).toInt()
+                minimumHeight = minHeight
+                isChecked = initialAuto
+                jumpDrawablesToCurrentState()
+                layoutParams = LayoutParams(
+                    LayoutParams.WRAP_CONTENT,
+                    LayoutParams.WRAP_CONTENT
+                )
+                setOnCheckedChangeListener(autoSwitchListener)
+            }
+            headerBar.addView(swAutoTurn)
+            addView(headerBar)
 
             tvHint = TextView(activity).apply {
-                text = activity.getString(R.string.turn_profiles_hint)
-                textSize = 11f
+                text = activity.getString(
+                    if (initialAuto) R.string.turn_profiles_hint_auto else R.string.turn_profiles_hint
+                )
+                textSize = 12f
+                setLineSpacing(0f, 1.18f)
                 setTextColor(onSurfaceMuted)
                 visibility = if (initialResolved.size >= 2) View.VISIBLE else View.GONE
                 layoutParams = LayoutParams(
@@ -477,12 +561,11 @@ internal class TurnProfilesSectionHelper(
                 channelType = channelType,
                 initialRows = initialResolved,
                 onStartDrag = { vh -> dragHelper?.startDrag(vh) },
-                onCommitOrder = { newOrderIds -> persistChannelOrder(channelType, newOrderIds) },
                 onToggle = { item, enabled -> persistChannelToggle(channelType, item, enabled) },
                 onRequestLayout = { rv.requestLayout() }
             )
             val cb = object : ItemTouchHelper.Callback() {
-                private var orderDirty = false
+                private var preDragOrder: List<String>? = null
 
                 override fun getMovementFlags(recyclerView: RecyclerView, viewHolder: RecyclerView.ViewHolder): Int =
                     if (adapter.itemCount >= 2) makeMovementFlags(ItemTouchHelper.UP or ItemTouchHelper.DOWN, 0) else 0
@@ -499,7 +582,6 @@ internal class TurnProfilesSectionHelper(
                     val to = target.adapterPosition
                     if (from == RecyclerView.NO_POSITION || to == RecyclerView.NO_POSITION || from == to) return false
                     adapter.moveItem(from, to)
-                    orderDirty = true
                     return true
                 }
 
@@ -509,6 +591,7 @@ internal class TurnProfilesSectionHelper(
                     super.onSelectedChanged(viewHolder, actionState)
                     if (actionState == ItemTouchHelper.ACTION_STATE_DRAG && viewHolder != null) {
                         isDragging = true
+                        preDragOrder = adapter.currentOrderIds()
                         rv.parent?.requestDisallowInterceptTouchEvent(true)
                         (viewHolder as? TurnListAdapter.VH)?.setDragging(true)
                     }
@@ -519,9 +602,24 @@ internal class TurnProfilesSectionHelper(
                     rv.parent?.requestDisallowInterceptTouchEvent(false)
                     (viewHolder as? TurnListAdapter.VH)?.setDragging(false)
                     isDragging = false
-                    if (orderDirty) {
-                        orderDirty = false
-                        adapter.commitCurrentOrder()
+                    val before = preDragOrder
+                    preDragOrder = null
+                    val currentOrder = adapter.currentOrderIds()
+                    if (before != null && currentOrder != before) {
+                        val wasAuto = isAutoTurnPriorityEnabled()
+                        persistChannelOrder(channelType, currentOrder, disableAutoPriority = wasAuto)
+                        if (wasAuto) {
+                            swAutoTurn.setOnCheckedChangeListener(null)
+                            swAutoTurn.isChecked = false
+                            swAutoTurn.jumpDrawablesToCurrentState()
+                            swAutoTurn.setOnCheckedChangeListener(autoSwitchListener)
+                            tvHint.text = activity.getString(R.string.turn_profiles_hint)
+                            Toast.makeText(
+                                activity,
+                                activity.getString(R.string.toast_turn_auto_priority_manual_off),
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
                     }
                 }
             }
@@ -587,7 +685,17 @@ internal class TurnProfilesSectionHelper(
         /** Updates TURN rows, roles, pings, and quota widgets in-place without tearing down focused inputs. */
         fun refreshInPlace() {
             if (isDragging) return
+            val autoEnabled = isAutoTurnPriorityEnabled()
+            swAutoTurn.setOnCheckedChangeListener(null)
+            if (swAutoTurn.isChecked != autoEnabled) {
+                swAutoTurn.isChecked = autoEnabled
+                swAutoTurn.jumpDrawablesToCurrentState()
+            }
+            swAutoTurn.setOnCheckedChangeListener(autoSwitchListener)
             val resolved = resolveProfiles()
+            tvHint.text = activity.getString(
+                if (autoEnabled) R.string.turn_profiles_hint_auto else R.string.turn_profiles_hint
+            )
             tvHint.visibility = if (resolved.size >= 2) View.VISIBLE else View.GONE
             tvEmpty.visibility = if (resolved.isEmpty()) View.VISIBLE else View.GONE
             rv.visibility = if (resolved.isEmpty()) View.GONE else View.VISIBLE
@@ -598,10 +706,19 @@ internal class TurnProfilesSectionHelper(
         }
     }
 
-    private fun persistChannelOrder(channelType: String, newOrderIds: List<String>) {
+    private fun persistChannelOrder(
+        channelType: String,
+        newOrderIds: List<String>,
+        disableAutoPriority: Boolean = false
+    ) {
         val profiles = prefs.getTransportProfiles()
         val updated = profiles.map { p ->
-            if (p.type == channelType) p.copy(turnOrder = newOrderIds) else p
+            if (p.type == channelType) {
+                p.copy(
+                    turnOrder = newOrderIds,
+                    autoTurnPriority = if (disableAutoPriority) false else p.autoTurnPriority
+                )
+            } else p
         }
         prefs.saveTransportProfiles(updated)
         ClientService.instance?.pushTurnProfilesToServer(prefs.getTurnProfiles(), updated)
@@ -630,7 +747,7 @@ internal class TurnProfilesSectionHelper(
         refreshAllActiveSections()
         onChanged()
         if (enabled) {
-            probeTurnProfileAsync(item.profile)
+            probeTurnProfileAsync(channelType, item.profile)
         }
     }
 
@@ -721,7 +838,10 @@ internal class TurnProfilesSectionHelper(
                     uriType -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
                     else -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
                 }
-                if (decimal) keyListener = DigitsKeyListener.getInstance("0123456789.,")
+                if (decimal) {
+                    keyListener = DigitsKeyListener.getInstance("0123456789.,")
+                    setRawInputType(InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL)
+                }
                 if (maxLength > 0) filters = arrayOf(InputFilter.LengthFilter(maxLength))
                 if (initialText.isNotEmpty()) setText(initialText)
                 layoutParams = LinearLayout.LayoutParams(
@@ -1059,7 +1179,10 @@ internal class TurnProfilesSectionHelper(
             } else {
                 InputType.TYPE_CLASS_NUMBER
             }
-            if (decimal) keyListener = DigitsKeyListener.getInstance("0123456789.,")
+            if (decimal) {
+                keyListener = DigitsKeyListener.getInstance("0123456789.,")
+                setRawInputType(InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL)
+            }
             filters = arrayOf(InputFilter.LengthFilter(maxLength))
             setPadding((10 * d).toInt(), (8 * d).toInt(), (10 * d).toInt(), (8 * d).toInt())
             background = GradientDrawable().apply {
@@ -1080,7 +1203,6 @@ internal class TurnProfilesSectionHelper(
         private val channelType: String,
         initialRows: List<ResolvedTurnProfile>,
         private val onStartDrag: (RecyclerView.ViewHolder) -> Unit,
-        private val onCommitOrder: (List<String>) -> Unit,
         private val onToggle: (ResolvedTurnProfile, Boolean) -> Unit,
         private val onRequestLayout: () -> Unit
     ) : RecyclerView.Adapter<TurnListAdapter.VH>() {
@@ -1110,9 +1232,7 @@ internal class TurnProfilesSectionHelper(
             notifyItemMoved(from, to)
         }
 
-        fun commitCurrentOrder() {
-            onCommitOrder(rows.map { it.profile.id })
-        }
+        fun currentOrderIds(): List<String> = rows.map { it.profile.id }
 
         inner class VH(val card: LinearLayout) : RecyclerView.ViewHolder(card) {
             lateinit var dragHandle: ImageView
@@ -1123,16 +1243,36 @@ internal class TurnProfilesSectionHelper(
             lateinit var ivChevron: ImageView
             lateinit var headerRow: LinearLayout
             lateinit var expandBox: LinearLayout
+            var rawSubText: String = ""
             var normalStrokeColor: Int = ContextCompat.getColor(activity, R.color.outline)
+            var normalStrokeWidthPx: Int = (1 * activity.resources.displayMetrics.density).toInt().coerceAtLeast(1)
             var expandedProfileId: String? = null
             var refreshQuota: ((ResolvedTurnProfile) -> Unit)? = null
+
+            fun applyCleanSubText(full: String) {
+                rawSubText = full
+                val avail = (tvSub.width - tvSub.paddingLeft - tvSub.paddingRight).toFloat()
+                if (avail <= 0f) {
+                    tvSub.text = full
+                    return
+                }
+                val ellipsized = TextUtils.ellipsize(full, tvSub.paint, avail, TextUtils.TruncateAt.END).toString()
+                val cleaned = if (ellipsized.endsWith(".…") || ellipsized.endsWith("·…") || ellipsized.endsWith(" …")) {
+                    ellipsized.dropLast(1).trimEnd('.', '·', ' ') + "…"
+                } else {
+                    ellipsized
+                }
+                if (tvSub.text.toString() != cleaned) {
+                    tvSub.text = cleaned
+                }
+            }
 
             fun setDragging(active: Boolean) {
                 val d = activity.resources.displayMetrics.density
                 card.elevation = if (active) 6 * d else 0f
                 val bg = card.background as? GradientDrawable ?: return
                 bg.setStroke(
-                    (if (active) 1.5f * d else 1f * d).toInt().coerceAtLeast(1),
+                    if (active) (1.5f * d).toInt().coerceAtLeast(2) else normalStrokeWidthPx,
                     if (active) ContextCompat.getColor(activity, R.color.primary) else normalStrokeColor
                 )
             }
@@ -1151,8 +1291,9 @@ internal class TurnProfilesSectionHelper(
 
             val card = LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
+                clipToOutline = true
                 background = GradientDrawable().apply {
-                    setColor(surfaceHigh)
+                    setColor(surfaceColor)
                     cornerRadius = 12 * d
                     setStroke((1 * d).toInt().coerceAtLeast(1), outlineColor)
                 }
@@ -1165,7 +1306,10 @@ internal class TurnProfilesSectionHelper(
             val header = LinearLayout(activity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding((6 * d).toInt(), (8 * d).toInt(), (10 * d).toInt(), (8 * d).toInt())
+                isClickable = true
+                isFocusable = true
+                applySelectableRipple(this)
+                setPadding((4 * d).toInt(), (8 * d).toInt(), (10 * d).toInt(), (8 * d).toInt())
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
@@ -1175,8 +1319,10 @@ internal class TurnProfilesSectionHelper(
             val dragHandle = ImageView(activity).apply {
                 setImageResource(R.drawable.ic_drag_handle)
                 setColorFilter(onSurfaceMuted)
-                setPadding((5 * d).toInt(), (10 * d).toInt(), (5 * d).toInt(), (10 * d).toInt())
-                layoutParams = LinearLayout.LayoutParams((28 * d).toInt(), (40 * d).toInt())
+                scaleType = ImageView.ScaleType.CENTER_INSIDE
+                val pad = (12 * d).toInt()
+                setPadding(pad, pad, pad, pad)
+                layoutParams = LinearLayout.LayoutParams((44 * d).toInt(), (44 * d).toInt())
             }
 
             val textCol = LinearLayout(activity).apply {
@@ -1236,7 +1382,7 @@ internal class TurnProfilesSectionHelper(
                 setTextColor(onSurfaceMuted)
                 setPadding((5 * d).toInt(), (1.5f * d).toInt(), (5 * d).toInt(), (1.5f * d).toInt())
                 background = GradientDrawable().apply {
-                    setColor(surfaceColor)
+                    setColor(surfaceHigh)
                     cornerRadius = 6 * d
                     setStroke((1 * d).toInt().coerceAtLeast(1), badgeStroke)
                 }
@@ -1247,7 +1393,7 @@ internal class TurnProfilesSectionHelper(
                 visibility = View.GONE
             }
             val tvSub = TextView(activity).apply {
-                textSize = 11.5f
+                textSize = 12f
                 setTextColor(onSurfaceMuted)
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
@@ -1288,7 +1434,7 @@ internal class TurnProfilesSectionHelper(
             card.addView(header)
             card.addView(expandBox)
 
-            return VH(card).apply {
+            val vh = VH(card).apply {
                 this.dragHandle = dragHandle
                 this.tvTitle = tvTitle
                 this.tvBadge = tvBadge
@@ -1298,6 +1444,12 @@ internal class TurnProfilesSectionHelper(
                 this.headerRow = header
                 this.expandBox = expandBox
             }
+            tvSub.addOnLayoutChangeListener { _, left, _, right, _, oldLeft, _, oldRight, _ ->
+                if ((right - left) != (oldRight - oldLeft) && vh.rawSubText.isNotEmpty()) {
+                    tvSub.post { vh.applyCleanSubText(vh.rawSubText) }
+                }
+            }
+            return vh
         }
 
         override fun onBindViewHolder(holder: VH, position: Int, payloads: MutableList<Any>) {
@@ -1358,22 +1510,28 @@ internal class TurnProfilesSectionHelper(
             val outlineColor = ContextCompat.getColor(activity, R.color.outline)
             val d = activity.resources.displayMetrics.density
 
-            holder.normalStrokeColor = if (role == TurnRole.ACTIVE) {
-                ColorUtils.setAlphaComponent(primaryColor, 150)
+            val isActiveRole = role == TurnRole.ACTIVE
+            holder.normalStrokeColor = if (isActiveRole) {
+                ColorUtils.setAlphaComponent(primaryColor, if (isNightMode()) 165 else 190)
             } else {
                 outlineColor
             }
+            holder.normalStrokeWidthPx = if (isActiveRole) {
+                (1.5f * d).toInt().coerceAtLeast(2)
+            } else {
+                (1 * d).toInt().coerceAtLeast(1)
+            }
             (holder.card.background as? GradientDrawable)?.setStroke(
-                (1 * d).toInt().coerceAtLeast(1),
+                holder.normalStrokeWidthPx,
                 holder.normalStrokeColor
             )
 
             val showDrag = rows.size >= 2
             holder.headerRow.setPadding(
                 (if (showDrag) 4 * d else 14 * d).toInt(),
+                (8 * d).toInt(),
                 (10 * d).toInt(),
-                (10 * d).toInt(),
-                (10 * d).toInt()
+                (8 * d).toInt()
             )
             holder.tvTitle.text = title
             holder.tvBadge.visibility = if (p.isBuiltInCf) View.VISIBLE else View.GONE
@@ -1392,8 +1550,8 @@ internal class TurnProfilesSectionHelper(
                 probeFailed -> "$roleLabel · ${activity.getString(R.string.turn_profile_status_err)}"
                 else -> roleLabel
             }
-            val hostPart = if (p.isBuiltInCf) "" else TurnProfile.hostSummary(p.url)
-            holder.tvSub.text = if (hostPart.isNotBlank()) "$statusStr · $hostPart" else statusStr
+            val hostPart = if (p.isBuiltInCf) "" else TurnProfile.hostSummary(p.url).trim().trimEnd('.')
+            holder.applyCleanSubText(if (hostPart.isNotBlank()) "$statusStr · $hostPart" else statusStr)
             holder.tvSub.setTextColor(
                 when {
                     probeFailed -> warnColor
@@ -1492,12 +1650,16 @@ internal class TurnProfilesSectionHelper(
                         LinearLayout.LayoutParams.WRAP_CONTENT
                     )
                     setOnClickListener {
+                        val svc = ClientService.instance ?: run {
+                            Toast.makeText(activity, activity.getString(R.string.toast_server_offline), Toast.LENGTH_SHORT).show()
+                            return@setOnClickListener
+                        }
                         btnRefresh.isEnabled = false
                         btnRefresh.text = activity.getString(R.string.turn_profile_refreshing)
                         if (prefs.cfApiToken.isNotBlank()) {
                             fetchCfQuotaAsync(forceRefresh = true)
                         }
-                        ClientService.instance?.refreshCfBuiltInTurnAsync { ok, rttMs, detail ->
+                        svc.refreshCfBuiltInTurnAsync { ok, rttMs, detail ->
                             activity.runOnUiThread {
                                 if (activity.isFinishing || activity.isDestroyed) return@runOnUiThread
                                 btnRefresh.isEnabled = true

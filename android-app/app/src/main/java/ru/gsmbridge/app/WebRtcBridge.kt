@@ -36,7 +36,8 @@ class WebRtcBridge(
     private val context: Context,
     private val sendSignal: (type: String, payload: JSONObject) -> Unit,
     private val onLog: (String) -> Unit,
-    private val onIceConnected: ((callId: String) -> Unit)? = null
+    private val onIceConnected: ((callId: String) -> Unit)? = null,
+    private val onAsyncClose: (() -> Unit) -> Unit = { it() }
 ) {
     private val lifecycleLock = Any()
     private val routingLock = Any()
@@ -394,7 +395,7 @@ class WebRtcBridge(
             }
             conn.addTrack(track, listOf("tone-stream"))
 
-            conn.setRemoteDescription(simpleSdpObserver("setRemoteOffer", onFailure = { closeIfCurrent(conn) }) {
+            conn.setRemoteDescription(simpleSdpObserver("setRemoteOffer", onFailure = { onAsyncClose { closeIfCurrent(conn) } }) {
                 synchronized(this@WebRtcBridge) {
                     if (pc !== conn) return@simpleSdpObserver
                     flushPendingIce(conn)
@@ -404,7 +405,7 @@ class WebRtcBridge(
                             synchronized(this@WebRtcBridge) {
                                 if (pc !== conn) return
                                 val patched = SessionDescription(desc.type, preferOpusFec(desc.description))
-                                conn.setLocalDescription(simpleSdpObserver("setLocalAnswer", onFailure = { closeIfCurrent(conn) }) {
+                                conn.setLocalDescription(simpleSdpObserver("setLocalAnswer", onFailure = { onAsyncClose { closeIfCurrent(conn) } }) {
                                     val stillCurrent = synchronized(this@WebRtcBridge) { pc === conn }
                                     if (!stillCurrent) return@simpleSdpObserver
                                     sendSignal("webrtc.answer", JSONObject().apply {
@@ -417,11 +418,11 @@ class WebRtcBridge(
                         override fun onSetSuccess() {}
                         override fun onCreateFailure(e: String?) {
                             onLog("WebRTC createAnswer fail: $e")
-                            closeIfCurrent(conn)
+                            onAsyncClose { closeIfCurrent(conn) }
                         }
                         override fun onSetFailure(e: String?) {
                             onLog("WebRTC set fail: $e")
-                            closeIfCurrent(conn)
+                            onAsyncClose { closeIfCurrent(conn) }
                         }
                     }, MediaConstraints())
                 }

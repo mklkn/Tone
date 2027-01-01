@@ -168,6 +168,8 @@ class ClientService : Service() {
         @Volatile var serverAudioProfile: ru.gsmbridge.shared.ServerAudioProfile = ru.gsmbridge.shared.ServerAudioProfile()
         @Volatile var lastMergedCallReport: ru.gsmbridge.shared.CallAudioReport? = null
         @Volatile var pendingHardAudioFailure: Boolean = false
+        @Volatile var dismissedAudioReportTs: Long = 0L
+        val triedAudioPairKeys: MutableSet<String> = java.util.Collections.synchronizedSet(LinkedHashSet())
         @Volatile var serverChargeCapabilities: ru.gsmbridge.shared.ChargeCapabilities? = null
         @Volatile var serverChargeProfile: ru.gsmbridge.shared.ChargeControlProfile = ru.gsmbridge.shared.ChargeControlProfile()
         @Volatile var serverChargeDiagState: ru.gsmbridge.shared.ChargeDiagState? = null
@@ -2912,6 +2914,8 @@ class ClientService : Service() {
 
     fun resetAudioCompatProfiles(): Boolean = compat.resetAudioCompatProfiles()
 
+    fun dismissAudioCompatAlert() = compat.dismissAudioCompatAlert()
+
     fun requestChargeCompatState(): Boolean = compat.requestChargeCompatState()
 
     fun requestChargeCompatProbe(): Boolean = compat.requestChargeCompatProbe()
@@ -5079,6 +5083,8 @@ class ClientService : Service() {
         serverAudioProfile = ru.gsmbridge.shared.ServerAudioProfile()
         lastMergedCallReport = null
         pendingHardAudioFailure = false
+        dismissedAudioReportTs = 0L
+        triedAudioPairKeys.clear()
         serverChargeCapabilities = null
         serverChargeProfile = ru.gsmbridge.shared.ChargeControlProfile()
         serverChargeDiagState = null

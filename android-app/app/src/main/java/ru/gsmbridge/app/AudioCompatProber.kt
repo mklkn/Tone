@@ -13,6 +13,7 @@ import android.os.Process
 import androidx.core.content.ContextCompat
 import ru.gsmbridge.shared.AudioCompatEngine
 import ru.gsmbridge.shared.DeviceAudioCapabilities
+import ru.gsmbridge.shared.FlingerTxTrackState
 import ru.gsmbridge.shared.SharedHelpers
 
 /**
@@ -142,22 +143,26 @@ object AudioCompatProber {
 
     /**
      * One-shot read-only root diagnostic during/after a TX anomaly.
-     * Parses `dumpsys audio` (for `call: muting`) and `dumpsys media.audio_flinger` (for `gainDb=-inf`)
-     * into two booleans only — raw dumps are discarded immediately so zero PII is ever stored.
+     * Parses `dumpsys audio` (scoped to currently started players) and `dumpsys media.audio_flinger`
+     * (ground-truth mixer gain) into two booleans only — raw dumps are discarded immediately so zero PII is ever stored.
      */
-    fun captureLiveTxDiagnostics(context: Context): Pair<Boolean, Boolean> {
+    fun captureLiveTxDiagnostics(context: Context, activeSessionId: Int = -1): Pair<Boolean, Boolean> {
         val uid = context.applicationInfo.uid
         val pid = Process.myPid()
         val (aCode, audioDump) = RootHelper.exec("dumpsys -t 2 audio 2>/dev/null", timeoutSec = 4)
-        val callMuted = if (aCode == 0 && audioDump.isNotBlank()) {
-            AudioCompatEngine.parseAudioCallMuted(audioDump, uid = uid, pid = pid)
+        val rawCallMuted = if (aCode == 0 && audioDump.isNotBlank()) {
+            AudioCompatEngine.parseAudioCallMuted(audioDump, uid = uid, pid = pid, activeSessionId = activeSessionId)
         } else false
 
         val (fCode, flingerDump) = RootHelper.exec("dumpsys -t 2 media.audio_flinger 2>/dev/null", timeoutSec = 4)
-        val gainInf = if (fCode == 0 && flingerDump.isNotBlank()) {
-            AudioCompatEngine.parseFlingerTxGainInf(flingerDump, uid = uid)
-        } else false
+        val flingerState = if (fCode == 0 && flingerDump.isNotBlank()) {
+            AudioCompatEngine.parseFlingerTxState(flingerDump, uid = uid, activeSessionId = activeSessionId)
+        } else FlingerTxTrackState.UNKNOWN
 
+        val gainInf = flingerState == FlingerTxTrackState.MUTED_INF
+        // If AudioFlinger proves the live TELEPHONY_TX track is playing at finite non-zero gain,
+        // do not false-flag a benign PlaybackActivityMonitor log entry as a hard TX mute.
+        val callMuted = rawCallMuted && flingerState != FlingerTxTrackState.ACTIVE_UNMUTED
         return callMuted to gainInf
     }
 }

@@ -85,6 +85,7 @@ class WebRtcBridge(
     @Volatile private var txCallMuted: Boolean = false
     @Volatile private var txTrackGainInf: Boolean = false
     @Volatile private var txMediaVolumeZero: Boolean = false
+    @Volatile private var activeTxSessionId: Int = -1
     private var prevMediaVolume: Int? = null
     private var prevMediaMuted: Boolean = false
     @Volatile private var liveTxDiagCheckedForCall: String? = null
@@ -211,13 +212,14 @@ class WebRtcBridge(
             if (activeCallId != callId) return@postDelayed
             Thread({
                 if (activeCallId != callId) return@Thread
-                val (muted, gainInf) = runCatching { AudioCompatProber.captureLiveTxDiagnostics(context) }
-                    .getOrDefault(false to false)
+                val (muted, gainInf) = runCatching {
+                    AudioCompatProber.captureLiveTxDiagnostics(context, activeSessionId = activeTxSessionId)
+                }.getOrDefault(false to false)
                 if (activeCallId == callId) {
                     if (muted) txCallMuted = true
                     if (gainInf) txTrackGainInf = true
                     if (muted || gainInf) {
-                        onLog("WebRTC TX live diag: callMuted=$muted gainInf=$gainInf")
+                        onLog("WebRTC TX live diag: callMuted=$muted gainInf=$gainInf session=$activeTxSessionId")
                     }
                 }
             }, "tone-tx-live-diag").start()
@@ -237,6 +239,7 @@ class WebRtcBridge(
         txCallMuted = false
         txTrackGainInf = false
         txMediaVolumeZero = false
+        activeTxSessionId = -1
         liveTxDiagCheckedForCall = null
         rxActiveMsCounter.set(0L)
         rxSilentMsCounter.set(0L)
@@ -288,11 +291,13 @@ class WebRtcBridge(
                     val ok = routeWebRtcTrackToTelephony(createdAdm, telephonyOut)
                     BridgeInCallService.instance?.reapplySilentAudioIfActive()
                     onLog("WebRTC TX routed to TELEPHONY_TX: $ok")
-                    if (curCid != null) scheduleLiveTxDiagIfNeeded(curCid, anomalyDetected = !ok || !txFreshTrackUsed)
+                    val needsDiag = !ok || (activeProfile.afterAnswerFreshTrack && !txFreshTrackUsed)
+                    if (curCid != null) scheduleLiveTxDiagIfNeeded(curCid, anomalyDetected = needsDiag)
                 }
 
                 override fun onWebRtcAudioTrackStop() {
                     detachRoutingListener()
+                    activeTxSessionId = -1
                     telephonyRouted = false
                     syncPlayoutMute()
                     onLog("WebRTC TX stopped")
@@ -362,6 +367,7 @@ class WebRtcBridge(
                 syncPlayoutMute()
                 return false
             }
+            activeTxSessionId = runCatching { track.audioSessionId }.getOrDefault(-1)
             attachRoutingListener(track)
             val setOk = track.setPreferredDevice(telephonyOut)
             val routedType = track.routedDevice?.type

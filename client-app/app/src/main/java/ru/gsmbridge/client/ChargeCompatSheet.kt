@@ -41,13 +41,15 @@ internal class ChargeCompatSheet(
     private var manualExpanded = false
     private var limitsDirty = false
     private var updatingLimitInputs = false
-    private val symptomButtons = LinkedHashMap<String, MaterialButton>()
+    private val symptomTiles = LinkedHashMap<String, CompatSheetUi.SymptomTile>()
 
+    private lateinit var rootView: LinearLayout
     private lateinit var tvSheetTitle: TextView
     private lateinit var etLowerLimit: EditText
     private lateinit var etUpperLimit: EditText
     private lateinit var btnApplyLimits: MaterialButton
     private lateinit var banner: CompatSheetUi.BannerWidgets
+    private lateinit var summaryDetails: CompatSheetUi.SummaryDetailsWidgets
     private lateinit var suggestion: CompatSheetUi.SuggestionWidgets
     private lateinit var manual: CompatSheetUi.ManualSectionWidgets
     private lateinit var tvDeviceInfo: TextView
@@ -65,10 +67,12 @@ internal class ChargeCompatSheet(
 
         val sheet = BottomSheetDialog(activity)
         val root = CompatSheetUi.createRoot(activity)
+        rootView = root
         val curInit = ClientService.serverChargeProfile.normalized()
         tvSheetTitle = CompatSheetUi.addHeader(
             activity,
             root,
+            sheet,
             activity.getString(R.string.charge_compat_title_fmt, curInit.lowerLimitPct, curInit.upperLimitPct),
             activity.getString(R.string.charge_compat_subtitle)
         )
@@ -103,6 +107,22 @@ internal class ChargeCompatSheet(
             return rawLow to rawHigh
         }
 
+        fun syncApplyLimitsButtonStyle(enabled: Boolean) {
+            btnApplyLimits.isEnabled = enabled
+            if (enabled) {
+                btnApplyLimits.backgroundTintList = ContextCompat.getColorStateList(activity, R.color.primary)
+                btnApplyLimits.setTextColor(onPrimary)
+                btnApplyLimits.strokeWidth = 0
+                btnApplyLimits.alpha = 1f
+            } else {
+                btnApplyLimits.backgroundTintList = ContextCompat.getColorStateList(activity, R.color.surface)
+                btnApplyLimits.setTextColor(onSurfaceMuted)
+                btnApplyLimits.strokeColor = ContextCompat.getColorStateList(activity, R.color.outline)
+                btnApplyLimits.strokeWidth = (1 * d).toInt().coerceAtLeast(1)
+                btnApplyLimits.alpha = 0.55f
+            }
+        }
+
         fun setLimitInputs(low: Int, high: Int, markDirty: Boolean) {
             updatingLimitInputs = true
             etLowerLimit.setText(low.toString())
@@ -112,8 +132,7 @@ internal class ChargeCompatSheet(
             updatingLimitInputs = false
             limitsDirty = markDirty
             val cur = ClientService.serverChargeProfile.normalized()
-            btnApplyLimits.isEnabled = (low != cur.lowerLimitPct || high != cur.upperLimitPct) || limitsDirty
-            btnApplyLimits.alpha = if (btnApplyLimits.isEnabled) 1f else 0.55f
+            syncApplyLimitsButtonStyle((low != cur.lowerLimitPct || high != cur.upperLimitPct) || limitsDirty)
         }
 
         fun buildStepperColumn(
@@ -156,7 +175,7 @@ internal class ChargeCompatSheet(
                     minWidth = 0
                     minimumWidth = 0
                     setPadding(0, 0, 0, 0)
-                    layoutParams = LinearLayout.LayoutParams((36 * d).toInt(), (40 * d).toInt())
+                    layoutParams = LinearLayout.LayoutParams((40 * d).toInt(), (44 * d).toInt())
                     MotionTokens.attachPressSquash(this, 0.92f)
                     setOnClickListener { onStep(delta) }
                 }
@@ -165,7 +184,7 @@ internal class ChargeCompatSheet(
                 inputType = InputType.TYPE_CLASS_NUMBER
                 filters = arrayOf(InputFilter.LengthFilter(2))
                 gravity = Gravity.CENTER
-                textSize = 15f
+                textSize = 15.5f
                 typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
                 fontFeatureSettings = "tnum"
                 setTextColor(onSurface)
@@ -173,10 +192,10 @@ internal class ChargeCompatSheet(
                 background = GradientDrawable().apply {
                     setColor(surfaceColor)
                     setStroke((1 * d).toInt().coerceAtLeast(1), outlineColor)
-                    cornerRadius = 10 * d
+                    cornerRadius = 12 * d
                 }
                 setPadding((4 * d).toInt(), 0, (4 * d).toInt(), 0)
-                layoutParams = LinearLayout.LayoutParams(0, (40 * d).toInt(), 1f).apply {
+                layoutParams = LinearLayout.LayoutParams(0, (44 * d).toInt(), 1f).apply {
                     marginStart = (6 * d).toInt()
                     marginEnd = (6 * d).toInt()
                 }
@@ -186,8 +205,7 @@ internal class ChargeCompatSheet(
                     override fun afterTextChanged(s: Editable?) {
                         if (updatingLimitInputs) return
                         limitsDirty = true
-                        btnApplyLimits.isEnabled = true
-                        btnApplyLimits.alpha = 1f
+                        syncApplyLimitsButtonStyle(true)
                     }
                 })
             }
@@ -242,17 +260,13 @@ internal class ChargeCompatSheet(
             isAllCaps = false
             textSize = 13f
             setTypeface(null, Typeface.BOLD)
-            setTextColor(onPrimary)
-            backgroundTintList = ContextCompat.getColorStateList(activity, R.color.primary)
-            cornerRadius = (18 * d).toInt()
+            cornerRadius = (12 * d).toInt()
             insetTop = 0
             insetBottom = 0
-            isEnabled = false
-            alpha = 0.55f
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                (40 * d).toInt()
-            ).apply { topMargin = (10 * d).toInt() }
+                (44 * d).toInt()
+            ).apply { topMargin = (12 * d).toInt() }
             MotionTokens.attachPressSquash(this, 0.97f)
             setOnClickListener {
                 if (!ClientService.phoneOnline) {
@@ -294,17 +308,20 @@ internal class ChargeCompatSheet(
             }
         }
         limitsCard.addView(btnApplyLimits)
+        syncApplyLimitsButtonStyle(false)
         root.addView(limitsCard)
 
-        // Capabilities & active profile card
-        val infoCard = CompatSheetUi.createSurfaceHighCard(activity)
+        // Compact capabilities summary with collapsible technical details
+        summaryDetails = CompatSheetUi.addSummaryDetailsCard(activity, root)
         tvDeviceInfo = TextView(activity).apply {
-            textSize = 12.5f
+            textSize = 12f
+            setLineSpacing(0f, 1.3f)
             setTextColor(onSurface)
         }
         tvProfileSummary = TextView(activity).apply {
             textSize = 11.5f
             typeface = Typeface.MONOSPACE
+            setLineSpacing(0f, 1.25f)
             setTextColor(onSurfaceMuted)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -313,30 +330,31 @@ internal class ChargeCompatSheet(
         }
         tvNodesSummary = TextView(activity).apply {
             textSize = 11.5f
+            setLineSpacing(0f, 1.3f)
             setTextColor(onSurfaceMuted)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = (6 * d).toInt() }
         }
-        infoCard.addView(tvDeviceInfo)
-        infoCard.addView(tvProfileSummary)
-        infoCard.addView(tvNodesSummary)
-        root.addView(infoCard)
+        summaryDetails.detailsBody.addView(tvDeviceInfo)
+        summaryDetails.detailsBody.addView(tvProfileSummary)
+        summaryDetails.detailsBody.addView(tvNodesSummary)
 
         CompatSheetUi.addSymptomGrid(
             activity = activity,
             root = root,
             labelRes = R.string.charge_compat_symptoms_label,
             items = listOf(
-                ChargeCompatConstants.SYMPTOM_STUCK_NO_CHARGE to activity.getString(R.string.charge_compat_sym_stuck),
-                ChargeCompatConstants.SYMPTOM_NOT_DISCHARGING to activity.getString(R.string.charge_compat_sym_no_discharge, curInit.upperLimitPct),
-                ChargeCompatConstants.SYMPTOM_KEEPS_CHARGING to activity.getString(R.string.charge_compat_sym_over80, curInit.upperLimitPct),
-                ChargeCompatConstants.SYMPTOM_WRONG_CURRENT to activity.getString(R.string.charge_compat_sym_wrong_ma)
+                CompatSheetUi.SymptomItem(ChargeCompatConstants.SYMPTOM_STUCK_NO_CHARGE, activity.getString(R.string.charge_compat_sym_stuck), R.drawable.ic_pause),
+                CompatSheetUi.SymptomItem(ChargeCompatConstants.SYMPTOM_NOT_DISCHARGING, activity.getString(R.string.charge_compat_sym_no_discharge, curInit.upperLimitPct), R.drawable.ic_battery_std),
+                CompatSheetUi.SymptomItem(ChargeCompatConstants.SYMPTOM_KEEPS_CHARGING, activity.getString(R.string.charge_compat_sym_over80, curInit.upperLimitPct), R.drawable.ic_bolt),
+                CompatSheetUi.SymptomItem(ChargeCompatConstants.SYMPTOM_WRONG_CURRENT, activity.getString(R.string.charge_compat_sym_wrong_ma), R.drawable.ic_warning)
             ),
-            targetMap = symptomButtons
+            targetMap = symptomTiles
         ) { symptom ->
-            selectedSymptom = symptom
+            MotionTokens.beginExpandTransition(rootView, MotionTokens.DUR_BASE)
+            selectedSymptom = if (selectedSymptom == symptom) null else symptom
             candidateIndex = 0
             updateLive()
         }
@@ -405,10 +423,16 @@ internal class ChargeCompatSheet(
         val st = ClientService.serverChargeDiagState
 
         tvSheetTitle.text = activity.getString(R.string.charge_compat_title_fmt, cur.lowerLimitPct, cur.upperLimitPct)
-        symptomButtons[ChargeCompatConstants.SYMPTOM_NOT_DISCHARGING]?.text =
-            activity.getString(R.string.charge_compat_sym_no_discharge, cur.upperLimitPct)
-        symptomButtons[ChargeCompatConstants.SYMPTOM_KEEPS_CHARGING]?.text =
-            activity.getString(R.string.charge_compat_sym_over80, cur.upperLimitPct)
+        val noDisLabel = activity.getString(R.string.charge_compat_sym_no_discharge, cur.upperLimitPct)
+        val overLabel = activity.getString(R.string.charge_compat_sym_over80, cur.upperLimitPct)
+        symptomTiles[ChargeCompatConstants.SYMPTOM_NOT_DISCHARGING]?.let {
+            it.label.text = noDisLabel
+            it.container.contentDescription = noDisLabel
+        }
+        symptomTiles[ChargeCompatConstants.SYMPTOM_KEEPS_CHARGING]?.let {
+            it.label.text = overLabel
+            it.container.contentDescription = overLabel
+        }
         if (!limitsDirty && !etLowerLimit.hasFocus() && !etUpperLimit.hasFocus()) {
             updatingLimitInputs = true
             if (etLowerLimit.text?.toString() != cur.lowerLimitPct.toString()) {
@@ -418,7 +442,12 @@ internal class ChargeCompatSheet(
                 etUpperLimit.setText(cur.upperLimitPct.toString())
             }
             updatingLimitInputs = false
+            val d = activity.resources.displayMetrics.density
             btnApplyLimits.isEnabled = false
+            btnApplyLimits.backgroundTintList = ContextCompat.getColorStateList(activity, R.color.surface)
+            btnApplyLimits.setTextColor(ContextCompat.getColor(activity, R.color.on_surface_muted))
+            btnApplyLimits.strokeColor = ContextCompat.getColorStateList(activity, R.color.outline)
+            btnApplyLimits.strokeWidth = (1 * d).toInt().coerceAtLeast(1)
             btnApplyLimits.alpha = 0.55f
         }
 
@@ -428,25 +457,35 @@ internal class ChargeCompatSheet(
             !ClientService.phoneOnline -> CompatSheetUi.applyBannerState(
                 activity, banner, R.color.surface_high, R.drawable.ic_warning, R.color.on_surface_muted,
                 activity.getString(R.string.audio_compat_banner_offline_title),
-                activity.getString(R.string.charge_compat_banner_offline_body)
+                activity.getString(R.string.charge_compat_banner_offline_body),
+                usePrimaryActionStyle = false
             )
             hasHard -> CompatSheetUi.applyBannerState(
                 activity, banner, R.color.sim2_bg, R.drawable.ic_warning, R.color.sim2,
                 activity.getString(R.string.charge_compat_banner_hard_title),
-                st!!.detectedIssues.joinToString("; ") { describeIssue(it) }
+                st!!.detectedIssues.joinToString("; ") { describeIssue(it) },
+                usePrimaryActionStyle = false
             )
             hasSoft -> CompatSheetUi.applyBannerState(
                 activity, banner, R.color.sim1_bg, R.drawable.ic_warning, R.color.sim1,
                 activity.getString(R.string.charge_compat_banner_warn_title),
-                st!!.detectedIssues.joinToString("; ") { describeIssue(it) }
+                st!!.detectedIssues.joinToString("; ") { describeIssue(it) },
+                usePrimaryActionStyle = false
             )
             else -> {
                 val maStr = st?.normalizedCurrentMa?.let { ma -> "${if (ma > 0) "+$ma" else "$ma"} mA" } ?: "—"
                 val pctStr = if (st != null && st.batteryPct >= 0) "${st.batteryPct}%" else "—"
+                val flowLabel = when (st?.currentFlow) {
+                    "CHARGING" -> activity.getString(R.string.charge_compat_flow_charging)
+                    "DISCHARGING" -> activity.getString(R.string.charge_compat_flow_discharging)
+                    "BYPASS" -> activity.getString(R.string.charge_compat_flow_bypass)
+                    else -> st?.currentFlow ?: "—"
+                }
                 CompatSheetUi.applyBannerState(
                     activity, banner, R.color.primary_container, R.drawable.ic_check_circle, R.color.primary,
                     activity.getString(R.string.charge_compat_banner_ok_title),
-                    activity.getString(R.string.charge_compat_banner_ok_body, pctStr, maStr, st?.currentFlow ?: "—")
+                    activity.getString(R.string.charge_compat_banner_ok_body, pctStr, maStr, flowLabel),
+                    usePrimaryActionStyle = false
                 )
             }
         }
@@ -455,14 +494,31 @@ internal class ChargeCompatSheet(
             (ChargeCompatConstants.ISSUE_STALLED_MID_RANGE in st.detectedIssues || st.paused)
         banner.actionBtn.visibility = if (showQuickRestore) View.VISIBLE else View.GONE
 
+        val activeNode = st?.activeNodeId?.takeIf { it.isNotBlank() }?.substringAfterLast('/') ?: "auto"
+        val writableCount = caps?.writableNodes()?.size ?: 0
+        summaryDetails.title.text = caps?.deviceModel?.ifBlank { "Tone Server" }
+            ?: activity.getString(R.string.audio_compat_server_unknown)
+        if (caps != null) {
+            val hasNodes = writableCount > 0
+            CompatSheetUi.applyStatusPill(
+                activity = activity,
+                pill = summaryDetails.statusPill,
+                text = "${cur.strategy} · $writableCount",
+                bgRes = if (hasNodes) R.color.primary_container else R.color.sim2_bg,
+                textRes = if (hasNodes) R.color.on_primary_container else R.color.sim2
+            )
+        } else {
+            summaryDetails.statusPill.visibility = View.GONE
+        }
+        val maSummary = st?.normalizedCurrentMa?.let { ma -> "${if (ma > 0) "+$ma" else "$ma"} mA" } ?: "—"
+        summaryDetails.subtitle.text = activity.getString(R.string.charge_compat_active_node_fmt, activeNode, maSummary)
+
         tvDeviceInfo.text = if (caps != null) {
-            val writableCount = caps.writableNodes().size
             "${caps.deviceModel.ifBlank { "Server" }} · ${caps.socFamily.uppercase(Locale.ROOT)} · ${caps.romFamily} · " +
                 activity.getString(R.string.charge_compat_nodes_count_fmt, writableCount, caps.detectedCurrentUnit, caps.detectedPolarity)
         } else {
             activity.getString(R.string.audio_compat_server_unknown)
         }
-        val activeNode = st?.activeNodeId?.takeIf { it.isNotBlank() }?.substringAfterLast('/') ?: "auto"
         val rawPart = st?.rawCurrentValue?.let { " · raw=$it" }.orEmpty()
         tvProfileSummary.text = "${cur.shortSummary()}\nActive node: $activeNode$rawPart"
         val writableLabels = caps?.writableNodes()?.joinToString(", ") { "${it.shortLabel()} (${it.kind})" }.orEmpty()
@@ -473,7 +529,7 @@ internal class ChargeCompatSheet(
         }
 
         val sym = selectedSymptom
-        CompatSheetUi.updateSymptomHighlights(activity, symptomButtons, sym)
+        CompatSheetUi.updateSymptomHighlights(activity, symptomTiles, sym)
         if (sym != null) {
             val queue = ChargeCompatEngine.buildCandidateQueue(
                 caps = caps,

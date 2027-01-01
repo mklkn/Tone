@@ -49,8 +49,9 @@ internal class ClientCompatController(
                             clientProfileUsed = prefsProvider().clientAudioProfile
                         ).withAnalyzedIssues()
                         ClientService.lastMergedCallReport = merged
-                        ClientService.pendingHardAudioFailure =
-                            merged.hasHardTechnicalFailure() || p.optBoolean("hard_failure_alert", false)
+                        val reportDismissed = merged.timestampMs > 0L && merged.timestampMs == ClientService.dismissedAudioReportTs
+                        ClientService.pendingHardAudioFailure = !reportDismissed &&
+                            (merged.hasHardTechnicalFailure() || p.optBoolean("hard_failure_alert", false))
                     }
                 }
                 if (p.optBoolean("applied", false)) {
@@ -100,9 +101,22 @@ internal class ClientCompatController(
                 sent = false
             }
         }
-        if (sent) ClientService.pendingHardAudioFailure = false
+        if (sent) {
+            ClientService.pendingHardAudioFailure = false
+            ClientService.lastMergedCallReport?.timestampMs?.takeIf { it > 0L }?.let {
+                ClientService.dismissedAudioReportTs = it
+            }
+        }
         notifyEvent("audio_compat")
         return sent
+    }
+
+    fun dismissAudioCompatAlert() {
+        ClientService.pendingHardAudioFailure = false
+        ClientService.lastMergedCallReport?.timestampMs?.takeIf { it > 0L }?.let {
+            ClientService.dismissedAudioReportTs = it
+        }
+        notifyEvent("audio_compat")
     }
 
     fun resetAudioCompatProfiles(): Boolean {
@@ -122,6 +136,8 @@ internal class ClientCompatController(
         prefsProvider().clientAudioProfile = autoClient
         applyClientWebRtcProfile(autoClient)
         ClientService.pendingHardAudioFailure = false
+        ClientService.dismissedAudioReportTs = 0L
+        ClientService.triedAudioPairKeys.clear()
         val sent = if (isServerOnline()) send("audio.compat_reset", JSONObject()) else false
         notifyEvent("audio_compat")
         return sent

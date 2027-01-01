@@ -816,6 +816,7 @@ class MainActivity : AppCompatActivity() {
         findViewById<RecyclerView>(R.id.rvSmsThreads).apply {
             layoutManager = LinearLayoutManager(this@MainActivity)
             adapter = smsAdapter
+            (itemAnimator as? androidx.recyclerview.widget.SimpleItemAnimator)?.supportsChangeAnimations = false
         }
         val fabSms = findViewById<FloatingActionButton>(R.id.fabNewSms)
         MotionTokens.attachPressSquash(fabSms, 0.92f)
@@ -879,6 +880,7 @@ class MainActivity : AppCompatActivity() {
         findViewById<RecyclerView>(R.id.rvContacts).apply {
             layoutManager = LinearLayoutManager(this@MainActivity)
             adapter = contactsAdapter
+            (itemAnimator as? androidx.recyclerview.widget.SimpleItemAnimator)?.supportsChangeAnimations = false
         }
         val fabContact = findViewById<FloatingActionButton>(R.id.fabAddContact)
         MotionTokens.attachPressSquash(fabContact, 0.92f)
@@ -915,6 +917,7 @@ class MainActivity : AppCompatActivity() {
         findViewById<RecyclerView>(R.id.rvHistory).apply {
             layoutManager = LinearLayoutManager(this@MainActivity)
             adapter = historyAdapter
+            (itemAnimator as? androidx.recyclerview.widget.SimpleItemAnimator)?.supportsChangeAnimations = false
         }
         val etHistorySearch = findViewById<EditText>(R.id.etHistorySearch)
         attachSearchClear(etHistorySearch, findViewById(R.id.btnClearHistorySearch))
@@ -1011,7 +1014,6 @@ class MainActivity : AppCompatActivity() {
         val btnSec = findViewById<MaterialButton>(R.id.btnSelSecondary)
         val showMore = selectedKeys.size == 1
         if ((btnMore.visibility == View.VISIBLE) != showMore) {
-            if (bottomBar.visibility == View.VISIBLE) MotionTokens.beginExpandTransition(bottomBar)
             btnMore.visibility = if (showMore) View.VISIBLE else View.GONE
             (btnSec.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
                 lp.marginStart = if (showMore) (8 * resources.displayMetrics.density).toInt() else 0
@@ -1654,6 +1656,10 @@ class MainActivity : AppCompatActivity() {
             MotionTokens.attachPressSquash(this, 0.96f)
             setOnClickListener { showAudioCompatWizard() }
         }
+        findViewById<View>(R.id.tvAudioCompatAlert)?.apply {
+            MotionTokens.attachPressSquash(this, 0.97f)
+            setOnClickListener { showAudioCompatWizard() }
+        }
         refreshAudioCompatAlertBanner()
 
         findViewById<MaterialButton>(R.id.btnDiagSmsIncoming).apply {
@@ -1862,8 +1868,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshAudioCompatAlertBanner() {
-        val tv = findViewById<TextView>(R.id.tvAudioCompatAlert) ?: return
-        tv.visibility = if (ClientService.pendingHardAudioFailure) View.VISIBLE else View.GONE
+        val alertView = findViewById<View>(R.id.tvAudioCompatAlert) ?: return
+        alertView.visibility = if (ClientService.pendingHardAudioFailure) View.VISIBLE else View.GONE
     }
 
     private fun showChargeCompatWizard() {

@@ -35,20 +35,20 @@ internal class AudioCompatSheet(
     private var dismissed = false
     private var selectedSymptom: String? = null
     private var candidateIndex = 0
-    private val triedPairKeys = LinkedHashSet<String>()
     private var rollbackServerProfile: ServerAudioProfile? = null
     private var rollbackClientProfile: ClientAudioProfile? = null
     private var manualExpanded = false
-    private val symptomButtons = LinkedHashMap<String, MaterialButton>()
+    private val symptomTiles = LinkedHashMap<String, CompatSheetUi.SymptomTile>()
 
+    private lateinit var rootView: LinearLayout
     private lateinit var banner: CompatSheetUi.BannerWidgets
+    private lateinit var summaryDetails: CompatSheetUi.SummaryDetailsWidgets
     private lateinit var suggestion: CompatSheetUi.SuggestionWidgets
     private lateinit var manual: CompatSheetUi.ManualSectionWidgets
     private lateinit var tvDeviceInfo: TextView
     private lateinit var tvProfileSummary: TextView
     private lateinit var tvLastCallSummary: TextView
     private lateinit var btnRollback: MaterialButton
-    private lateinit var tvGsmReadiness: TextView
 
     fun show(): BottomSheetDialog {
         val d = activity.resources.displayMetrics.density
@@ -57,24 +57,42 @@ internal class AudioCompatSheet(
 
         val sheet = BottomSheetDialog(activity)
         val root = CompatSheetUi.createRoot(activity)
+        rootView = root
         CompatSheetUi.addHeader(
             activity,
             root,
+            sheet,
             activity.getString(R.string.audio_compat_title),
             activity.getString(R.string.audio_compat_subtitle)
         )
 
         banner = CompatSheetUi.addBannerCard(activity, root, R.string.audio_compat_btn_apply_fix)
+        banner.dismissBtn.setOnClickListener {
+            val svc = ClientService.instance
+            if (svc != null) {
+                svc.dismissAudioCompatAlert()
+            } else {
+                ClientService.pendingHardAudioFailure = false
+                ClientService.lastMergedCallReport?.timestampMs?.takeIf { it > 0L }?.let {
+                    ClientService.dismissedAudioReportTs = it
+                }
+            }
+            Toast.makeText(activity, activity.getString(R.string.audio_compat_toast_alert_dismissed), Toast.LENGTH_SHORT).show()
+            MotionTokens.beginExpandTransition(rootView, MotionTokens.DUR_BASE)
+            updateLive()
+        }
 
-        // Device pair & active profile card
-        val infoCard = CompatSheetUi.createSurfaceHighCard(activity)
+        // Compact device-pair & last-call summary with collapsible technical details
+        summaryDetails = CompatSheetUi.addSummaryDetailsCard(activity, root)
         tvDeviceInfo = TextView(activity).apply {
-            textSize = 12.5f
+            textSize = 12f
+            setLineSpacing(0f, 1.3f)
             setTextColor(onSurface)
         }
         tvProfileSummary = TextView(activity).apply {
             textSize = 11.5f
             typeface = Typeface.MONOSPACE
+            setLineSpacing(0f, 1.25f)
             setTextColor(onSurfaceMuted)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -83,30 +101,31 @@ internal class AudioCompatSheet(
         }
         tvLastCallSummary = TextView(activity).apply {
             textSize = 12f
+            fontFeatureSettings = "tnum"
             setTextColor(onSurfaceMuted)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = (6 * d).toInt() }
         }
-        infoCard.addView(tvDeviceInfo)
-        infoCard.addView(tvProfileSummary)
-        infoCard.addView(tvLastCallSummary)
-        root.addView(infoCard)
+        summaryDetails.detailsBody.addView(tvDeviceInfo)
+        summaryDetails.detailsBody.addView(tvProfileSummary)
+        summaryDetails.detailsBody.addView(tvLastCallSummary)
 
         CompatSheetUi.addSymptomGrid(
             activity = activity,
             root = root,
             labelRes = R.string.audio_compat_symptoms_label,
             items = listOf(
-                AudioCompatConstants.SYMPTOM_NO_RX to activity.getString(R.string.audio_compat_sym_no_rx),
-                AudioCompatConstants.SYMPTOM_NO_TX to activity.getString(R.string.audio_compat_sym_no_tx),
-                AudioCompatConstants.SYMPTOM_ECHO to activity.getString(R.string.audio_compat_sym_echo),
-                AudioCompatConstants.SYMPTOM_DISTORTED to activity.getString(R.string.audio_compat_sym_distorted)
+                CompatSheetUi.SymptomItem(AudioCompatConstants.SYMPTOM_NO_RX, activity.getString(R.string.audio_compat_sym_no_rx), R.drawable.ic_speaker),
+                CompatSheetUi.SymptomItem(AudioCompatConstants.SYMPTOM_NO_TX, activity.getString(R.string.audio_compat_sym_no_tx), R.drawable.ic_mic_off),
+                CompatSheetUi.SymptomItem(AudioCompatConstants.SYMPTOM_ECHO, activity.getString(R.string.audio_compat_sym_echo), R.drawable.ic_headset),
+                CompatSheetUi.SymptomItem(AudioCompatConstants.SYMPTOM_DISTORTED, activity.getString(R.string.audio_compat_sym_distorted), R.drawable.ic_warning)
             ),
-            targetMap = symptomButtons
+            targetMap = symptomTiles
         ) { symptom ->
-            selectedSymptom = symptom
+            MotionTokens.beginExpandTransition(rootView, MotionTokens.DUR_BASE)
+            selectedSymptom = if (selectedSymptom == symptom) null else symptom
             candidateIndex = 0
             updateLive()
         }
@@ -122,28 +141,20 @@ internal class AudioCompatSheet(
         val echoCard = CompatSheetUi.createSurfaceHighCard(activity)
         echoCard.addView(TextView(activity).apply {
             text = activity.getString(R.string.audio_compat_echo_title)
-            textSize = 13f
+            textSize = 13.5f
             typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
             setTextColor(onSurface)
         })
         echoCard.addView(TextView(activity).apply {
             text = activity.getString(R.string.audio_compat_echo_note)
-            textSize = 11.5f
+            textSize = 12f
+            setLineSpacing(0f, 1.35f)
             setTextColor(onSurfaceMuted)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = (3 * d).toInt() }
+            ).apply { topMargin = (4 * d).toInt() }
         })
-        tvGsmReadiness = TextView(activity).apply {
-            textSize = 11.5f
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = (6 * d).toInt() }
-        }
-        echoCard.addView(tvGsmReadiness)
 
         val echoRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -151,16 +162,16 @@ internal class AudioCompatSheet(
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = (10 * d).toInt() }
+            ).apply { topMargin = (12 * d).toInt() }
         }
         fun makeEchoBtn(labelRes: Int, iconRes: Int, marginEndDp: Int, onRun: () -> Boolean): MaterialButton =
             MaterialButton(activity, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
                 text = activity.getString(labelRes)
                 isAllCaps = false
-                textSize = 12.5f
+                textSize = 13f
                 setTextColor(onSurface)
                 strokeColor = ContextCompat.getColorStateList(activity, R.color.outline)
-                cornerRadius = (18 * d).toInt()
+                cornerRadius = (12 * d).toInt()
                 insetTop = 0
                 insetBottom = 0
                 setIconResource(iconRes)
@@ -168,7 +179,7 @@ internal class AudioCompatSheet(
                 iconSize = (18 * d).toInt()
                 iconPadding = (6 * d).toInt()
                 iconTint = ContextCompat.getColorStateList(activity, R.color.primary)
-                layoutParams = LinearLayout.LayoutParams(0, (44 * d).toInt(), 1f).apply {
+                layoutParams = LinearLayout.LayoutParams(0, (46 * d).toInt(), 1f).apply {
                     if (marginEndDp > 0) marginEnd = (marginEndDp * d).toInt()
                 }
                 MotionTokens.attachPressSquash(this, 0.96f)
@@ -210,7 +221,6 @@ internal class AudioCompatSheet(
                 val prevCli = prefs.clientAudioProfile
                 val ok = ClientService.instance?.resetAudioCompatProfiles() == true
                 if (ok) {
-                    triedPairKeys.clear()
                     selectedSymptom = null
                     candidateIndex = 0
                     rollbackServerProfile = prevSrv
@@ -251,39 +261,50 @@ internal class AudioCompatSheet(
         val curClient = prefs.clientAudioProfile
         val report = ClientService.lastMergedCallReport
 
-        val hardCandidates = if (report != null && report.hasHardTechnicalFailure()) {
+        val triedSnapshot = synchronized(ClientService.triedAudioPairKeys) {
+            ClientService.triedAudioPairKeys.toSet()
+        }
+        val reportDismissed = report != null &&
+            report.timestampMs > 0L &&
+            report.timestampMs == ClientService.dismissedAudioReportTs
+        val hasHard = !reportDismissed && report?.hasHardTechnicalFailure() == true
+        val hasSoftIssue = !reportDismissed && report != null && report.detectedIssues.isNotEmpty()
+
+        val hardCandidates = if (hasHard) {
             AudioCompatEngine.buildCandidateQueue(
                 caps = caps,
                 currentServer = curServer,
                 currentClient = curClient,
                 symptom = AudioCompatConstants.SYMPTOM_AUTO_HARD_FAIL,
                 report = report,
-                triedKeys = triedPairKeys
+                triedKeys = triedSnapshot
             )
         } else emptyList()
 
-        val hasHard = report?.hasHardTechnicalFailure() == true
-        val hasSoftIssue = report != null && report.detectedIssues.isNotEmpty()
         when {
             hasHard -> CompatSheetUi.applyBannerState(
                 activity, banner, R.color.sim2_bg, R.drawable.ic_warning, R.color.sim2,
                 activity.getString(R.string.audio_compat_banner_hard_title),
-                report!!.detectedIssues.joinToString("; ") { describeIssue(it) }
+                report!!.detectedIssues.joinToString("; ") { describeIssue(it) },
+                usePrimaryActionStyle = false
             )
             hasSoftIssue -> CompatSheetUi.applyBannerState(
                 activity, banner, R.color.sim1_bg, R.drawable.ic_warning, R.color.sim1,
                 activity.getString(R.string.audio_compat_banner_warn_title),
-                report!!.detectedIssues.joinToString("; ") { describeIssue(it) }
+                report!!.detectedIssues.joinToString("; ") { describeIssue(it) },
+                usePrimaryActionStyle = false
             )
             !ClientService.phoneOnline -> CompatSheetUi.applyBannerState(
                 activity, banner, R.color.surface_high, R.drawable.ic_warning, R.color.on_surface_muted,
                 activity.getString(R.string.audio_compat_banner_offline_title),
-                activity.getString(R.string.audio_compat_banner_offline_body)
+                activity.getString(R.string.audio_compat_banner_offline_body),
+                usePrimaryActionStyle = false
             )
             else -> CompatSheetUi.applyBannerState(
                 activity, banner, R.color.primary_container, R.drawable.ic_check_circle, R.color.primary,
                 activity.getString(R.string.audio_compat_banner_ok_title),
-                activity.getString(R.string.audio_compat_banner_ok_body)
+                activity.getString(R.string.audio_compat_banner_ok_body),
+                usePrimaryActionStyle = true
             )
         }
 
@@ -298,7 +319,50 @@ internal class AudioCompatSheet(
         } else {
             banner.actionBtn.visibility = View.GONE
         }
+        banner.dismissBtn.visibility = if (hasHard || hasSoftIssue) View.VISIBLE else View.GONE
 
+        // Compact scannable device-pair header + GSM status pill
+        val cliModel = Build.MODEL.orEmpty().ifBlank { "Android" }
+        summaryDetails.title.text = if (caps != null) {
+            "${caps.deviceModel.ifBlank { "Tone Server" }} ↔ $cliModel"
+        } else {
+            activity.getString(R.string.audio_compat_server_unknown)
+        }
+        if (caps != null) {
+            val gsmReady = caps.privAudioReady && caps.hasTelephonyTxDevice
+            CompatSheetUi.applyStatusPill(
+                activity = activity,
+                pill = summaryDetails.statusPill,
+                text = activity.getString(
+                    if (gsmReady) R.string.audio_compat_chip_gsm_ready else R.string.audio_compat_chip_gsm_warn
+                ),
+                bgRes = if (gsmReady) R.color.primary_container else R.color.sim2_bg,
+                textRes = if (gsmReady) R.color.on_primary_container else R.color.sim2
+            )
+        } else {
+            summaryDetails.statusPill.visibility = View.GONE
+        }
+        val dirLabel = when (report?.direction) {
+            "incoming" -> activity.getString(R.string.btn_diag_tile_incoming).lowercase(Locale.getDefault())
+            "outgoing" -> activity.getString(R.string.btn_diag_tile_outgoing).lowercase(Locale.getDefault())
+            else -> report?.direction.orEmpty()
+        }
+        summaryDetails.subtitle.text = when {
+            report == null -> activity.getString(R.string.audio_compat_no_call_yet)
+            reportDismissed || report.detectedIssues.isEmpty() -> activity.getString(
+                R.string.audio_compat_last_call_clean_fmt,
+                dirLabel,
+                report.durationSec
+            )
+            else -> activity.getString(
+                R.string.audio_compat_last_call_issue_fmt,
+                dirLabel,
+                report.durationSec,
+                report.detectedIssues.size
+            )
+        }
+
+        // Full raw HAL / profile / RTP details inside collapsible drawer
         val srvLabel = if (caps != null) {
             val rates = if (caps.telephonyTxRates.isNotEmpty()) {
                 caps.telephonyTxRates.joinToString("/") { "${it / 1000}k" }
@@ -313,13 +377,13 @@ internal class AudioCompatSheet(
         } else {
             activity.getString(R.string.audio_compat_server_unknown)
         }
-        val cliLabel = "${Build.MODEL.orEmpty()} · ${SharedHelpers.detectRomFamily()} · API ${Build.VERSION.SDK_INT}"
+        val cliLabel = "$cliModel · ${SharedHelpers.detectRomFamily()} · API ${Build.VERSION.SDK_INT}"
         tvDeviceInfo.text = activity.getString(R.string.audio_compat_pair_fmt, srvLabel, cliLabel)
         tvProfileSummary.text = "Server: ${curServer.shortSummary()}\nClient: ${curClient.shortSummary()}"
         tvLastCallSummary.text = formatLastCallSummary(report)
 
         val sym = selectedSymptom
-        CompatSheetUi.updateSymptomHighlights(activity, symptomButtons, sym)
+        CompatSheetUi.updateSymptomHighlights(activity, symptomTiles, sym)
         if (sym != null) {
             val queue = AudioCompatEngine.buildCandidateQueue(
                 caps = caps,
@@ -327,7 +391,7 @@ internal class AudioCompatSheet(
                 currentClient = curClient,
                 symptom = sym,
                 report = report,
-                triedKeys = triedPairKeys
+                triedKeys = triedSnapshot
             )
             suggestion.card.visibility = View.VISIBLE
             if (queue.isEmpty()) {
@@ -361,18 +425,6 @@ internal class AudioCompatSheet(
             suggestion.card.visibility = View.GONE
         }
 
-        if (caps != null) {
-            val gsmReady = caps.privAudioReady && caps.hasTelephonyTxDevice
-            tvGsmReadiness.text = activity.getString(
-                if (gsmReady) R.string.audio_compat_gsm_ready_ok else R.string.audio_compat_gsm_ready_warn
-            )
-            tvGsmReadiness.setTextColor(
-                ContextCompat.getColor(activity, if (gsmReady) R.color.success else R.color.sim2)
-            )
-            tvGsmReadiness.visibility = View.VISIBLE
-        } else {
-            tvGsmReadiness.visibility = View.GONE
-        }
         btnRollback.visibility = if (rollbackServerProfile != null || rollbackClientProfile != null) View.VISIBLE else View.GONE
         if (manualExpanded) rebuildManualControls()
     }
@@ -388,9 +440,12 @@ internal class AudioCompatSheet(
         if (ok) {
             rollbackServerProfile = curServer
             rollbackClientProfile = curClient
-            triedPairKeys.add("${curServer.profileKey()}||${curClient.profileKey()}")
-            triedPairKeys.add(cand.pairKey(curServer, curClient))
+            synchronized(ClientService.triedAudioPairKeys) {
+                ClientService.triedAudioPairKeys.add("${curServer.profileKey()}||${curClient.profileKey()}")
+                ClientService.triedAudioPairKeys.add(cand.pairKey(curServer, curClient))
+            }
             candidateIndex = 0
+            MotionTokens.beginExpandTransition(rootView, MotionTokens.DUR_BASE)
         }
         val msgRes = if (ok) R.string.audio_compat_toast_applied else R.string.toast_server_offline
         Toast.makeText(activity, activity.getString(msgRes), Toast.LENGTH_SHORT).show()

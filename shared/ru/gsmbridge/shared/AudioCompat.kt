@@ -525,10 +525,27 @@ data class PolicyProbeSummary(
     val supportsMono: Boolean = true
 )
 
+enum class FlingerTxTrackState {
+    UNKNOWN,
+    ACTIVE_UNMUTED,
+    MUTED_INF
+}
+
 object AudioCompatEngine {
     private val rateTokenRegex = Regex("""\b(8000|16000|24000|32000|44100|48000)\b""")
-    private val flingerGainInfRegex = Regex("""(?i)(gaindb\s*=\s*-inf|volume[^,\n]*-inf|gain[^,\n]*-inf|\b0\.000\s+0\.000\b)""")
+    private val flingerGainInfRegex = Regex("""(?i)(gaindb\s*=\s*-inf|volume[^,\n]*-inf|gain[^,\n]*-inf|\b0\.000\s+0\.000\b|(?:\s|^)-inf\b)""")
+    private val flingerActiveFiniteGainRegex = Regex("""(?i)(?:\byes\b.*?-?\d+\.\d+\s+-?\d+\.\d+|gaindb\s*=\s*-?\d+(?:\.\d+)?)""")
+    private val flingerInactiveTrackRegex = Regex("""(?i)^\s*(?:\d+\s+)?no\s+\d+\b""")
     private val callMutingRegex = Regex("""(?i)(call:\s*muting|mutebycall|muted\s+for\s+call|player\s+muted\s+by\s+call)""")
+    private val unmutingRegex = Regex("""(?i)(call:\s*unmut|unmuting\s+player|unmute\s+player)""")
+    private val releasingRegex = Regex("""(?i)(releasing\s+player|player\s+piid:\s*\d+\s+released|\bstate\s*:\s*released\b)""")
+    private val newPlayerRegex = Regex("""(?i)\bnew\s+player\b""")
+    private val piidRegex = Regex("""(?i)\bpiid[:=]\s*(\d+)\b""")
+    private val sessionIdRegex = Regex("""(?i)\bsessionId[:=]\s*(\d+)\b""")
+    private val stateStartedRegex = Regex("""(?i)\bstate\s*:\s*started\b""")
+    private val mutedByCallLineRegex = Regex("""(?i)(mutedState\s*:\s*[^,\s]*call|mutedByCall)""")
+    private val mutedPiidsListRegex = Regex("""(?i)muted\s+player\s+piids\s+due\s+to\s+call[^:\n]*:\s*(.*)""")
+    private val digitsRegex = Regex("""\d+""")
 
     fun detectSocFamily(
         hardware: String,
@@ -607,13 +624,23 @@ object AudioCompatEngine {
     }
 
     /**
-     * Parses `dumpsys media.audio_flinger` output (read-only root check) for an incall_music / TELEPHONY_TX
-     * track muted at `-inf` dB gain. Never extracts phone numbers or user strings.
+     * Inspects `dumpsys media.audio_flinger` (read-only root check) inside `incall_music` / `TELEPHONY_TX`
+     * threads to distinguish an actively playing unmuted track from a `-inf` dB muted track.
+     * Ignores inactive (`no`) tracks and never extracts PII.
      */
-    fun parseFlingerTxGainInf(flingerDump: String, uid: Int = -1): Boolean {
-        if (flingerDump.isBlank()) return false
+    fun parseFlingerTxState(
+        flingerDump: String,
+        uid: Int = -1,
+        activeSessionId: Int = -1
+    ): FlingerTxTrackState {
+        if (flingerDump.isBlank()) return FlingerTxTrackState.UNKNOWN
         val lines = flingerDump.lineSequence().toList()
+        val uidToken = if (uid > 0) Regex("""\b$uid\b""") else null
+        val sessionToken = if (activeSessionId > 0) Regex("""\b$activeSessionId\b""") else null
         var inIncallOutput = false
+        var sessionResult: FlingerTxTrackState? = null
+        var uidResult: FlingerTxTrackState = FlingerTxTrackState.UNKNOWN
+
         for (i in lines.indices) {
             val line = lines[i]
             val lower = line.lowercase(Locale.ROOT)
@@ -623,32 +650,138 @@ object AudioCompatEngine {
                 inIncallOutput = true
             }
             if (!inIncallOutput) continue
-            val matchesUid = uid <= 0 || Regex("""\b$uid\b""").containsMatchIn(line)
-            if (matchesUid && flingerGainInfRegex.containsMatchIn(line)) {
-                return true
+            if (flingerInactiveTrackRegex.containsMatchIn(line)) continue
+
+            val matchesUid = uidToken == null || uidToken.containsMatchIn(line)
+            if (!matchesUid) continue
+
+            val nextLine = if (uid > 0 && i + 1 < lines.size) lines[i + 1] else ""
+            val isMutedInf = flingerGainInfRegex.containsMatchIn(line) ||
+                (nextLine.isNotBlank() && flingerGainInfRegex.containsMatchIn(nextLine))
+            val isActiveUnmuted = !isMutedInf && flingerActiveFiniteGainRegex.containsMatchIn(line)
+            val lineState = when {
+                isMutedInf -> FlingerTxTrackState.MUTED_INF
+                isActiveUnmuted -> FlingerTxTrackState.ACTIVE_UNMUTED
+                else -> FlingerTxTrackState.UNKNOWN
             }
-            // Sometimes volume/gain appears on the line immediately after a track header matching our UID.
-            if (uid > 0 && matchesUid && i + 1 < lines.size) {
-                if (flingerGainInfRegex.containsMatchIn(lines[i + 1])) return true
+            if (lineState == FlingerTxTrackState.UNKNOWN) continue
+
+            if (sessionToken != null && sessionToken.containsMatchIn(line)) {
+                sessionResult = if (lineState == FlingerTxTrackState.ACTIVE_UNMUTED) {
+                    FlingerTxTrackState.ACTIVE_UNMUTED
+                } else {
+                    sessionResult ?: FlingerTxTrackState.MUTED_INF
+                }
+            } else if (uidResult != FlingerTxTrackState.ACTIVE_UNMUTED) {
+                uidResult = lineState
             }
         }
-        return false
+        return sessionResult ?: uidResult
     }
 
     /**
-     * Parses `dumpsys audio` output for Android `PlaybackActivityMonitor` "call: muting" events
-     * targeting our app's UID/PID.
+     * Parses `dumpsys media.audio_flinger` output (read-only root check) for an incall_music / TELEPHONY_TX
+     * track muted at `-inf` dB gain. Never extracts phone numbers or user strings.
      */
-    fun parseAudioCallMuted(audioDump: String, uid: Int = -1, pid: Int = -1): Boolean {
+    fun parseFlingerTxGainInf(flingerDump: String, uid: Int = -1, activeSessionId: Int = -1): Boolean =
+        parseFlingerTxState(flingerDump, uid = uid, activeSessionId = activeSessionId) == FlingerTxTrackState.MUTED_INF
+
+    /**
+     * Parses `dumpsys audio` output for Android `PlaybackActivityMonitor` "call: muting" state
+     * affecting our app's CURRENTLY active (`state:started`) player.
+     *
+     * Ignores stale/historical events in `dumpsys audio`'s rolling ring buffer belonging to
+     * previously released tracks (e.g. replaced pre-call tracks or earlier calls).
+     */
+    fun parseAudioCallMuted(
+        audioDump: String,
+        uid: Int = -1,
+        pid: Int = -1,
+        activeSessionId: Int = -1
+    ): Boolean {
         if (audioDump.isBlank()) return false
-        val uidRegex = if (uid > 0) Regex("""(?i)(?:u/pid:$uid/|uid[:=]$uid\b)""") else null
-        val pidRegex = if (pid > 0) Regex("""(?i)(?:u/pid:\d+/$pid\b|pid[:=]$pid\b)""") else null
-        for (line in audioDump.lineSequence()) {
-            if (!callMutingRegex.containsMatchIn(line)) continue
+        val uidRegex = if (uid > 0) Regex("""(?i)(?:u(?:id)?/pid:$uid/|uid[:=]$uid\b)""") else null
+        val pidRegex = if (pid > 0) Regex("""(?i)(?:u(?:id)?/pid:\d+/$pid\b|pid[:=]$pid\b)""") else null
+        fun matchesOwner(line: String): Boolean {
             if (uidRegex == null && pidRegex == null) return true
-            if (uidRegex?.containsMatchIn(line) == true || pidRegex?.containsMatchIn(line) == true) return true
+            return uidRegex?.containsMatchIn(line) == true || pidRegex?.containsMatchIn(line) == true
         }
-        return false
+
+        val lines = audioDump.lineSequence().toList()
+        var hasPlayersSection = false
+        data class LivePlayer(val piid: Int, val sessionId: Int?, val explicitlyMutedByCall: Boolean)
+        val startedPlayers = mutableListOf<LivePlayer>()
+        var hasLiveMutedPiidsHeader = false
+        val liveMutedPiids = HashSet<Int>()
+
+        for (line in lines) {
+            val trimmed = line.trim()
+            if (trimmed.equals("players:", ignoreCase = true) ||
+                line.contains("AudioPlaybackConfiguration", ignoreCase = true)
+            ) {
+                hasPlayersSection = true
+            }
+            if (line.contains("AudioPlaybackConfiguration", ignoreCase = true) && matchesOwner(line)) {
+                val piid = piidRegex.find(line)?.groupValues?.get(1)?.toIntOrNull() ?: continue
+                if (!stateStartedRegex.containsMatchIn(line)) continue
+                val sid = sessionIdRegex.find(line)?.groupValues?.get(1)?.toIntOrNull()
+                val explicitMute = mutedByCallLineRegex.containsMatchIn(line)
+                startedPlayers.add(LivePlayer(piid, sid, explicitMute))
+                continue
+            }
+            val mutedListMatch = mutedPiidsListRegex.find(line)
+            if (mutedListMatch != null) {
+                hasLiveMutedPiidsHeader = true
+                for (num in digitsRegex.findAll(mutedListMatch.groupValues[1])) {
+                    num.value.toIntOrNull()?.let { liveMutedPiids.add(it) }
+                }
+            }
+        }
+
+        if (hasPlayersSection) {
+            val scopedPlayers = if (activeSessionId > 0 && startedPlayers.any { it.sessionId != null }) {
+                startedPlayers.filter { it.sessionId == activeSessionId }
+            } else {
+                startedPlayers
+            }
+            if (scopedPlayers.isEmpty()) return false
+            if (scopedPlayers.any { it.explicitlyMutedByCall }) return true
+            val activePiids = scopedPlayers.map { it.piid }.toSet()
+            if (hasLiveMutedPiidsHeader) {
+                return activePiids.any { it in liveMutedPiids }
+            }
+            val mutedByPiid = HashMap<Int, Boolean>()
+            for (line in lines) {
+                if (line.contains("AudioPlaybackConfiguration", ignoreCase = true)) continue
+                val piid = piidRegex.find(line)?.groupValues?.get(1)?.toIntOrNull() ?: continue
+                if (piid !in activePiids) continue
+                when {
+                    callMutingRegex.containsMatchIn(line) -> mutedByPiid[piid] = true
+                    unmutingRegex.containsMatchIn(line) || releasingRegex.containsMatchIn(line) -> mutedByPiid[piid] = false
+                }
+            }
+            return mutedByPiid.values.any { it }
+        }
+
+        // Partial dump without live players: section — replay chronologically per piid so
+        // unmuted or released players do not stay stuck as muted.
+        val mutedByPiid = HashMap<Int, Boolean>()
+        for (line in lines) {
+            val piid = piidRegex.find(line)?.groupValues?.get(1)?.toIntOrNull()
+            when {
+                callMutingRegex.containsMatchIn(line) && matchesOwner(line) -> {
+                    mutedByPiid[piid ?: -1] = true
+                }
+                piid != null && (
+                    unmutingRegex.containsMatchIn(line) ||
+                        releasingRegex.containsMatchIn(line) ||
+                        newPlayerRegex.containsMatchIn(line)
+                    ) -> {
+                    mutedByPiid.remove(piid)
+                }
+            }
+        }
+        return mutedByPiid.values.any { it }
     }
 
     /** Deterministically selects the best initial ServerAudioProfile from probed hardware capabilities. */

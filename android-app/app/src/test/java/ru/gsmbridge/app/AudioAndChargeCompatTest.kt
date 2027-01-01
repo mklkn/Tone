@@ -22,6 +22,7 @@ import ru.gsmbridge.shared.ChargeNodeInfo
 import ru.gsmbridge.shared.ClientAudioProfile
 import ru.gsmbridge.shared.CurrentFlow
 import ru.gsmbridge.shared.DeviceAudioCapabilities
+import ru.gsmbridge.shared.FlingerTxTrackState
 import ru.gsmbridge.shared.ServerAudioProfile
 import ru.gsmbridge.shared.SharedHelpers
 
@@ -508,5 +509,91 @@ class AudioAndChargeCompatTest {
         assertEquals(70 to 75, tightFallback.limitsFromTelemetry(JSONObject().put("charge_lower_limit", 74).put("charge_upper_limit", 75)))
         // Out-of-range upper falls back to profile upper (80).
         assertEquals(50 to 80, fallback.limitsFromTelemetry(JSONObject().put("charge_lower_limit", 50).put("charge_upper_limit", 99)))
+    }
+
+    @Test
+    fun parseAudioCallMuted_ignoresStaleReleasedHistoryAndScopesToLivePlayer() {
+        // Real Redmi/AOSP pattern: old pre-call piid:95 was call-muted & released, fresh piid:101 is playing cleanly.
+        val healthyDump = """
+            PlaybackActivityMonitor dump time: 05:00:00 PM
+              players:
+              AudioPlaybackConfiguration piid:101 type:android.media.AudioTrack u/pid:10234/5678 state:started attr:AudioAttributes: usage=USAGE_MEDIA content=CONTENT_TYPE_SPEECH
+              AudioPlaybackConfiguration piid:95 type:android.media.AudioTrack u/pid:10234/5678 state:released attr:AudioAttributes: usage=USAGE_MEDIA content=CONTENT_TYPE_SPEECH
+              muted player piids due to call/ring:
+              events:
+              01-01 12:00:01:000 new player piid:95 uid/pid:10234/5678 type:android.media.AudioTrack
+              01-01 12:00:02:000 call: muting player piid:95 u/pid:10234/5678
+              01-01 12:00:03:000 releasing player piid:95
+              01-01 12:00:04:000 new player piid:101 uid/pid:10234/5678 type:android.media.AudioTrack
+        """.trimIndent()
+        assertFalse(AudioCompatEngine.parseAudioCallMuted(healthyDump, uid = 10234, pid = 5678))
+
+        // Same dump without the "muted player piids" header: still ignores stale piid:95!
+        val healthyNoHeader = healthyDump.replace("muted player piids due to call/ring:", "")
+        assertFalse(AudioCompatEngine.parseAudioCallMuted(healthyNoHeader, uid = 10234, pid = 5678))
+
+        // Real live call-mute on currently started piid:101 MUST still be detected!
+        val liveMutedDump = """
+              players:
+              AudioPlaybackConfiguration piid:101 type:android.media.AudioTrack u/pid:10234/5678 state:started attr:AudioAttributes: usage=USAGE_MEDIA
+              muted player piids due to call/ring: 101
+              events:
+              01-01 12:00:04:000 call: muting player piid:101 u/pid:10234/5678
+        """.trimIndent()
+        assertTrue(AudioCompatEngine.parseAudioCallMuted(liveMutedDump, uid = 10234, pid = 5678))
+
+        // Android 12+ sessionId scoping & mutedState:mutedByCall
+        val multiSessionDump = """
+              players:
+              AudioPlaybackConfiguration piid:201 type:android.media.AudioTrack u/pid:10234/5678 state:started sessionId:42 mutedState:none
+              AudioPlaybackConfiguration piid:202 type:android.media.AudioTrack u/pid:10234/5678 state:started sessionId:99 mutedState:mutedByCall
+        """.trimIndent()
+        assertFalse(AudioCompatEngine.parseAudioCallMuted(multiSessionDump, uid = 10234, pid = 5678, activeSessionId = 42))
+        assertTrue(AudioCompatEngine.parseAudioCallMuted(multiSessionDump, uid = 10234, pid = 5678, activeSessionId = 99))
+
+        // Minimal event-only dump: releasing or unmuting clears the mute.
+        val releasedOnly = """
+            01-01 12:00:02:000 call: muting player piid:101 u/pid:10234/5678
+            01-01 12:00:05:000 releasing player piid:101
+        """.trimIndent()
+        assertFalse(AudioCompatEngine.parseAudioCallMuted(releasedOnly, uid = 10234, pid = 5678))
+    }
+
+    @Test
+    fun parseFlingerTxState_distinguishesActiveUnmutedFromMutedInfAndInactiveTracks() {
+        val activeUnmutedDump = """
+            Output thread 0xb400007a, name AudioOut_25, tid 4100, type 0 (MIXER):
+              AudioStreamOut flags: AUDIO_OUTPUT_FLAG_INCALL_MUSIC
+              Active tracks (1):
+                no  10234     77     100 S  0x000 00000001 00000003  48000  3   1  1  -inf  -inf  -inf   0.0
+                yes 10234     78     101 A  0x000 00000001 00000003  48000  3   1  1   0.0   0.0   0.0   0.0
+        """.trimIndent()
+        assertEquals(
+            FlingerTxTrackState.ACTIVE_UNMUTED,
+            AudioCompatEngine.parseFlingerTxState(activeUnmutedDump, uid = 10234, activeSessionId = 78)
+        )
+        assertFalse(AudioCompatEngine.parseFlingerTxGainInf(activeUnmutedDump, uid = 10234, activeSessionId = 78))
+
+        val mutedInfDump = """
+            Output thread 0xb400007a, name AudioOut_25, tid 4100, type 0 (MIXER):
+              AudioStreamOut flags: AUDIO_OUTPUT_FLAG_INCALL_MUSIC
+                yes 10234     78     101 A  0x000 00000001 00000003  48000  3   1  1  -inf  -inf  -inf   0.0
+        """.trimIndent()
+        assertEquals(
+            FlingerTxTrackState.MUTED_INF,
+            AudioCompatEngine.parseFlingerTxState(mutedInfDump, uid = 10234, activeSessionId = 78)
+        )
+        assertTrue(AudioCompatEngine.parseFlingerTxGainInf(mutedInfDump, uid = 10234, activeSessionId = 78))
+
+        // Only an inactive ("no") track with -inf must NOT trigger MUTED_INF.
+        val inactiveOnlyDump = """
+            Output thread 0xb400007a, name AudioOut_25, tid 4100, type 0 (MIXER):
+              AudioStreamOut flags: AUDIO_OUTPUT_FLAG_INCALL_MUSIC
+                no  10234     77     100 S  0x000 00000001 00000003  48000  3   1  1  -inf  -inf  -inf   0.0
+        """.trimIndent()
+        assertEquals(
+            FlingerTxTrackState.UNKNOWN,
+            AudioCompatEngine.parseFlingerTxState(inactiveOnlyDump, uid = 10234, activeSessionId = 77)
+        )
     }
 }

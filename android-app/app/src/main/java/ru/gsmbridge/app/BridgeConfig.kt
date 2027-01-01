@@ -2,6 +2,13 @@ package ru.gsmbridge.app
 
 import android.content.Context
 import org.json.JSONArray
+import ru.gsmbridge.shared.AudioCompatConstants
+import ru.gsmbridge.shared.CallAudioReport
+import ru.gsmbridge.shared.ChargeCapabilities
+import ru.gsmbridge.shared.ChargeCompatConstants
+import ru.gsmbridge.shared.ChargeControlProfile
+import ru.gsmbridge.shared.DeviceAudioCapabilities
+import ru.gsmbridge.shared.ServerAudioProfile
 import ru.gsmbridge.shared.SharedHelpers
 import ru.gsmbridge.shared.TransportProfile
 import ru.gsmbridge.shared.TurnProfile
@@ -317,6 +324,76 @@ class BridgeConfig(context: Context) {
     var hwDlMuteEnabled: Boolean
         get() = prefs.getBoolean("hw_dl_mute_enabled", SharedHelpers.isMediaTekHal())
         set(value) = prefs.edit().putBoolean("hw_dl_mute_enabled", value).apply()
+
+    val hasExplicitServerAudioProfile: Boolean
+        get() = prefs.contains("server_audio_profile_json")
+
+    var serverAudioProfile: ServerAudioProfile
+        get() {
+            val saved = ServerAudioProfile.fromJsonString(prefs.getString("server_audio_profile_json", null))
+            if (saved != null) return saved
+            val defaultSilence = if (hwDlMuteEnabled) {
+                AudioCompatConstants.SILENCE_MTK_HAL
+            } else {
+                AudioCompatConstants.SILENCE_AOSP_ONLY
+            }
+            return ServerAudioProfile(silenceMode = defaultSilence).normalized()
+        }
+        set(value) {
+            val norm = value.normalized()
+            val hwMute = when (norm.silenceMode) {
+                AudioCompatConstants.SILENCE_MTK_HAL -> true
+                AudioCompatConstants.SILENCE_AOSP_ONLY, AudioCompatConstants.SILENCE_NONE -> false
+                else -> SharedHelpers.isMediaTekHal()
+            }
+            prefs.edit()
+                .putString("server_audio_profile_json", norm.toJson().toString())
+                .putBoolean("hw_dl_mute_enabled", hwMute)
+                .apply()
+        }
+
+    var serverAudioCapabilities: DeviceAudioCapabilities?
+        get() = DeviceAudioCapabilities.fromJsonString(prefs.getString("server_audio_caps_json", null))
+        set(value) {
+            val ed = prefs.edit()
+            if (value == null) ed.remove("server_audio_caps_json")
+            else ed.putString("server_audio_caps_json", value.toJson().toString())
+            ed.apply()
+        }
+
+    var lastCallAudioReport: CallAudioReport?
+        get() = CallAudioReport.fromJsonString(prefs.getString("last_call_audio_report_json", null))
+        set(value) {
+            val ed = prefs.edit()
+            if (value == null) ed.remove("last_call_audio_report_json")
+            else ed.putString("last_call_audio_report_json", value.toJson().toString())
+            ed.apply()
+        }
+
+    val hasExplicitChargeProfile: Boolean
+        get() = prefs.contains("charge_control_profile_json")
+
+    var chargeControlProfile: ChargeControlProfile
+        get() = ChargeControlProfile.fromJsonString(prefs.getString("charge_control_profile_json", null))
+            ?: ChargeControlProfile()
+        set(value) = prefs.edit().putString("charge_control_profile_json", value.normalized().toJson().toString()).apply()
+
+    var chargeCapabilities: ChargeCapabilities?
+        get() = ChargeCapabilities.fromJsonString(prefs.getString("charge_caps_json", null))
+        set(value) {
+            val ed = prefs.edit()
+            if (value == null) ed.remove("charge_caps_json")
+            else ed.putString("charge_caps_json", value.toJson().toString())
+            ed.apply()
+        }
+
+    var detectedBatteryUnit: String
+        get() = prefs.getString("detected_battery_unit", ChargeCompatConstants.UNIT_UNKNOWN) ?: ChargeCompatConstants.UNIT_UNKNOWN
+        set(value) = prefs.edit().putString("detected_battery_unit", value).apply()
+
+    var detectedBatteryPolarity: String
+        get() = prefs.getString("detected_battery_polarity", ChargeCompatConstants.POLARITY_UNKNOWN) ?: ChargeCompatConstants.POLARITY_UNKNOWN
+        set(value) = prefs.edit().putString("detected_battery_polarity", value).apply()
 
     var setupCompleted: Boolean
         get() = prefs.getBoolean("setup_completed", false)

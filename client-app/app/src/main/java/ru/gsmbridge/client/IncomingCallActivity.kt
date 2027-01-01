@@ -10,7 +10,9 @@ import android.os.Handler
 import android.os.Looper
 import android.view.HapticFeedbackConstants
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -20,6 +22,7 @@ import androidx.core.content.ContextCompat
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.button.MaterialButton
 import ru.gsmbridge.shared.MotionTokens
+import java.util.Locale
 
 class IncomingCallActivity : AppCompatActivity() {
 
@@ -30,12 +33,24 @@ class IncomingCallActivity : AppCompatActivity() {
     private lateinit var tvSub: TextView
     private lateinit var tvState: TextView
     private lateinit var tvStats: TextView
+    private lateinit var llCallRoot: ViewGroup
+    private lateinit var llQualityCard: LinearLayout
+    private lateinit var vQualityDot: View
+    private lateinit var tvQualitySummary: TextView
+    private lateinit var ivQualityChevron: ImageView
+    private lateinit var llMetricsDetails: LinearLayout
+    private lateinit var tvMetricPing: TextView
+    private lateinit var tvMetricLoss: TextView
+    private lateinit var tvMetricBitrate: TextView
+    private lateinit var tvMetricRoute: TextView
     private lateinit var llActive: LinearLayout
+    private val qualityDotBg = GradientDrawable().apply { shape = GradientDrawable.OVAL }
+    private var metricsExpanded = false
+    private var lastRenderedCallId: String? = null
     private lateinit var btnAnswer: MaterialButton
     private lateinit var btnMute: MaterialButton
     private lateinit var btnRoute: MaterialButton
     private lateinit var btnHold: MaterialButton
-    private lateinit var btnMuteRedmi: MaterialButton
     private lateinit var tvAudioDevice: TextView
     private var avatarPulse: ObjectAnimator? = null
     private var dtmfDialog: BottomSheetDialog? = null
@@ -75,21 +90,46 @@ class IncomingCallActivity : AppCompatActivity() {
         tvSub = findViewById(R.id.tvCallSub)
         tvState = findViewById(R.id.tvCallState)
         tvStats = findViewById(R.id.tvCallRtcStats)
+        llCallRoot = findViewById(R.id.llCallRoot)
+        llQualityCard = findViewById(R.id.llCallQualityCard)
+        vQualityDot = findViewById(R.id.vQualityDot)
+        tvQualitySummary = findViewById(R.id.tvQualitySummary)
+        ivQualityChevron = findViewById(R.id.ivQualityChevron)
+        llMetricsDetails = findViewById(R.id.llCallMetricsDetails)
+        tvMetricPing = findViewById(R.id.tvMetricPing)
+        tvMetricLoss = findViewById(R.id.tvMetricLoss)
+        tvMetricBitrate = findViewById(R.id.tvMetricBitrate)
+        tvMetricRoute = findViewById(R.id.tvMetricRoute)
         llActive = findViewById(R.id.llActiveControls)
         btnAnswer = findViewById(R.id.btnCallAnswer)
         btnMute = findViewById(R.id.btnCallMute)
         btnRoute = findViewById(R.id.btnCallRoute)
         btnHold = findViewById(R.id.btnCallHold)
-        btnMuteRedmi = findViewById(R.id.btnMuteRedmi)
         tvAudioDevice = findViewById(R.id.tvCallAudioDevice)
         tvState.fontFeatureSettings = "tnum"
-        tvStats.fontFeatureSettings = "tnum"
+        tvQualitySummary.fontFeatureSettings = "tnum"
+        tvMetricPing.fontFeatureSettings = "tnum"
+        tvMetricLoss.fontFeatureSettings = "tnum"
+        tvMetricBitrate.fontFeatureSettings = "tnum"
         tvTitle.fontFeatureSettings = "tnum"
 
-        btnMuteRedmi.setOnClickListener {
-            val next = !ClientService.activeCallRedmiMicMuted
-            ClientService.instance?.setPhoneMicMuted(next)
-            render()
+        val d = resources.displayMetrics.density
+        val maxCardWidthPx = (resources.displayMetrics.widthPixels - (48 * d).toInt()).coerceAtLeast((220 * d).toInt())
+        llQualityCard.layoutParams = llQualityCard.layoutParams.apply {
+            width = minOf((284 * d).toInt(), maxCardWidthPx)
+        }
+        llQualityCard.background = GradientDrawable().apply {
+            setColor(ContextCompat.getColor(this@IncomingCallActivity, R.color.surface_high))
+            setStroke((1 * d).toInt().coerceAtLeast(1), ContextCompat.getColor(this@IncomingCallActivity, R.color.outline))
+            cornerRadius = 20 * d
+        }
+        vQualityDot.background = qualityDotBg
+        MotionTokens.attachPressSquash(llQualityCard, 0.98f)
+        llQualityCard.setOnClickListener {
+            metricsExpanded = !metricsExpanded
+            MotionTokens.beginExpandTransition(llCallRoot)
+            llMetricsDetails.visibility = if (metricsExpanded) View.VISIBLE else View.GONE
+            MotionTokens.animateChevron(ivQualityChevron, metricsExpanded)
         }
 
         btnAnswer.setOnClickListener {
@@ -155,6 +195,12 @@ class IncomingCallActivity : AppCompatActivity() {
             finishAndRemoveTask()
             return
         }
+        if (snap.callId != lastRenderedCallId) {
+            lastRenderedCallId = snap.callId
+            metricsExpanded = false
+            ivQualityChevron.rotation = 0f
+            llMetricsDetails.visibility = View.GONE
+        }
         val slot = snap.simSlot
         var simLabel = prefs.formatSimEndpoint(slot)
         ClientService.lastTelemetry?.optJSONArray("sims")?.let { arr ->
@@ -190,17 +236,21 @@ class IncomingCallActivity : AppCompatActivity() {
         btnAnswer.isEnabled = isIncomingRinging
         btnAnswer.alpha = if (isIncomingRinging && blockedNoTurn) 0.35f else 1f
         llActive.visibility = if (isIncomingRinging) View.GONE else View.VISIBLE
-        btnMuteRedmi.visibility = if (isIncomingRinging) View.GONE else View.VISIBLE
         updateAvatarPulse(isIncomingRinging || isConnecting)
 
         val effectiveState = snap.effectiveState()
         val answeredOnServer = st == "active" && !ClientService.webrtcInitiatedByThisClient
         val connectingHint = ClientService.callConnectingHint
+        val isActiveChrono = effectiveState == "active" && !answeredOnServer && snap.effectiveConnectedBaseMs() > 0L
         tvState.text = when {
             answeredOnServer -> getString(R.string.call_state_answered_on_server)
             isConnecting && connectingHint.isNotBlank() -> connectingHint
             else -> ClientService.formatCallState(this, effectiveState, snap.effectiveConnectedBaseMs())
         }
+        tvState.setTextColor(
+            ContextCompat.getColor(this, if (isActiveChrono) R.color.on_surface else R.color.on_surface_muted)
+        )
+        tvState.textSize = if (isActiveChrono) 26f else 18f
         val muted = snap.muted
         btnMute.setIconResource(if (muted) R.drawable.ic_mic_off else R.drawable.ic_mic)
         btnMute.backgroundTintList = ContextCompat.getColorStateList(this, if (muted) R.color.primary_container else R.color.surface_high)
@@ -215,15 +265,19 @@ class IncomingCallActivity : AppCompatActivity() {
         val holdFg = ContextCompat.getColorStateList(this, if (held) R.color.on_primary_container else R.color.on_surface)
         btnHold.setTextColor(holdFg)
         btnHold.iconTint = holdFg
-        val redmiMuted = snap.redmiMicMuted
-        btnMuteRedmi.text = getString(if (redmiMuted) R.string.call_btn_server_mic_muted else R.string.call_btn_mute_server_mic)
-        btnMuteRedmi.setTextColor(ContextCompat.getColor(this, if (redmiMuted) R.color.on_primary_container else R.color.on_surface_muted))
-        btnMuteRedmi.backgroundTintList = ContextCompat.getColorStateList(this, if (redmiMuted) R.color.primary_container else R.color.bg)
 
-        tvStats.text = when {
-            isIncomingRinging && blockedNoTurn -> getString(R.string.call_blocked_no_turn)
-            isIncomingRinging || answeredOnServer -> ""
-            else -> ClientService.lastStatsText
+        if (isIncomingRinging && blockedNoTurn) {
+            llQualityCard.visibility = View.GONE
+            llMetricsDetails.visibility = View.GONE
+            tvStats.text = getString(R.string.call_blocked_no_turn)
+            tvStats.visibility = View.VISIBLE
+        } else if (isIncomingRinging || answeredOnServer) {
+            llQualityCard.visibility = View.GONE
+            llMetricsDetails.visibility = View.GONE
+            tvStats.visibility = View.GONE
+        } else {
+            tvStats.visibility = View.GONE
+            renderQualityMetrics(ClientService.lastMetricsSnapshot, ClientService.lastStatsText, isActiveChrono)
         }
         if (isIncomingRinging) {
             val bt = ClientService.instance?.previewHeadset()
@@ -236,6 +290,51 @@ class IncomingCallActivity : AppCompatActivity() {
         } else {
             ClientService.instance?.currentAudioRoute()?.let { applyRouteIcon(it) }
         }
+    }
+
+    private fun renderQualityMetrics(m: ClientLogic.CallMetricsSnapshot?, fallbackText: String, isActiveChrono: Boolean) {
+        if (m == null && fallbackText.isBlank() && !isActiveChrono) {
+            llQualityCard.visibility = View.GONE
+            llMetricsDetails.visibility = View.GONE
+            return
+        }
+        val tier = m?.qualityTier() ?: ClientLogic.CallQualityTier.CONNECTING
+        val dotColorRes = when (tier) {
+            ClientLogic.CallQualityTier.GOOD -> R.color.success
+            ClientLogic.CallQualityTier.FAIR -> R.color.sim2
+            ClientLogic.CallQualityTier.POOR -> R.color.danger_text
+            ClientLogic.CallQualityTier.CONNECTING -> R.color.on_surface_muted
+        }
+        qualityDotBg.setColor(ContextCompat.getColor(this, dotColorRes))
+        val connectingText = fallbackText.ifBlank { getString(R.string.call_state_connecting) }
+        val summary = m?.compactPillSummary(connectingText) ?: connectingText
+        tvQualitySummary.text = summary
+        llQualityCard.contentDescription = getString(R.string.cd_call_quality_pill, summary)
+        llQualityCard.visibility = View.VISIBLE
+
+        val pingColor = when {
+            m?.rttMs == null -> ContextCompat.getColor(this, R.color.on_surface_muted)
+            m.rttMs > 350 -> ContextCompat.getColor(this, R.color.danger_text)
+            m.rttMs >= 150 -> ContextCompat.getColor(this, R.color.sim2)
+            else -> ContextCompat.getColor(this, R.color.success)
+        }
+        tvMetricPing.text = m?.rttMs?.let { "$it ms" } ?: "—"
+        tvMetricPing.setTextColor(pingColor)
+
+        val lossColor = when {
+            m?.lossPct == null -> ContextCompat.getColor(this, R.color.on_surface_muted)
+            m.lossPct > 5.0 -> ContextCompat.getColor(this, R.color.danger_text)
+            m.lossPct >= 2.0 -> ContextCompat.getColor(this, R.color.sim2)
+            else -> ContextCompat.getColor(this, R.color.success)
+        }
+        tvMetricLoss.text = m?.lossPct?.let { String.format(Locale.US, "%.1f%%", it) } ?: "—"
+        tvMetricLoss.setTextColor(lossColor)
+
+        tvMetricBitrate.text = m?.kbps?.takeIf { it > 0 }?.let { "$it kbps" } ?: "—"
+        val ch = m?.channelTitle?.ifBlank { "—" } ?: "—"
+        val path = m?.pathLabel?.ifBlank { "—" } ?: "—"
+        tvMetricRoute.text = getString(R.string.call_metric_route_fmt, ch, path)
+        llMetricsDetails.visibility = if (metricsExpanded) View.VISIBLE else View.GONE
     }
 
     private fun applyRouteIcon(r: AudioRoute) {

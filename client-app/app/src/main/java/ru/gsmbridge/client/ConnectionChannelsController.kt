@@ -297,7 +297,7 @@ internal class ConnectionChannelsController(
         val svc = ClientService.instance
 
         if (primaryChanged && svc != null && ClientService.connected && ClientService.phoneOnline) {
-            if (!svc.requestManagedSwitch(newPrimary, fullMerged, pinToTop = true)) {
+            if (!svc.requestManagedSwitch(newPrimary, fullMerged, pinToTop = true, manualSwitch = true)) {
                 Toast.makeText(activity, activity.getString(R.string.toast_server_offline), Toast.LENGTH_SHORT).show()
                 refresh(forceFullRebind = false)
             } else {
@@ -402,14 +402,12 @@ internal class ConnectionChannelsController(
             return
         }
         val svc = ClientService.instance
-        val toastMsg = activity.getString(R.string.toast_channel_disabled_switching, title, nextPrimary.displayTitle())
         if (svc != null && ClientService.connected && ClientService.phoneOnline) {
-            if (!svc.requestManagedSwitch(nextPrimary, toggled, pinToTop = false)) {
+            if (!svc.requestManagedSwitch(nextPrimary, toggled, pinToTop = false, manualSwitch = true)) {
                 Toast.makeText(activity, activity.getString(R.string.toast_server_offline), Toast.LENGTH_SHORT).show()
                 refresh(forceFullRebind = false)
                 return
             }
-            Toast.makeText(activity, toastMsg, Toast.LENGTH_SHORT).show()
             refresh(forceFullRebind = false)
             return
         }
@@ -419,7 +417,6 @@ internal class ConnectionChannelsController(
         prefs.applyProfile(nextPrimary)
         prefs.clientEnabled = true
         onSwitchOrSaveApplied(nextPrimary.type)
-        Toast.makeText(activity, toastMsg, Toast.LENGTH_SHORT).show()
         ContextCompat.startForegroundService(
             activity,
             Intent(activity, ClientService::class.java).setAction("RECONNECT")
@@ -524,7 +521,7 @@ internal class ConnectionChannelsController(
                 turnUser = if (type == "mqtt") turnUser.trim() else prefs.turnUser,
                 turnPass = if (type == "mqtt") turnPass.trim() else prefs.turnPass
             )
-            if (!svc.requestManagedSwitch(target, toCommit)) {
+            if (!svc.requestManagedSwitch(target, toCommit, manualSwitch = true)) {
                 Toast.makeText(activity, activity.getString(R.string.toast_server_offline), Toast.LENGTH_SHORT).show()
             } else {
                 expandedType = null

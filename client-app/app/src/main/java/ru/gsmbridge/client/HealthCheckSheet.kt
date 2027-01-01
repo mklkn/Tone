@@ -414,13 +414,14 @@ internal class HealthCheckSheet(
             val paused = t.optBoolean("charge_limit_paused", false)
             val isCharging = t.optBoolean("is_charging", false)
             val chargeLimitActive = t.optBoolean("charge_limit_enabled", false)
+            val (lowerPct, upperPct) = ClientService.serverChargeProfile.limitsFromTelemetry(t)
             val ma = if (t.has("battery_current_ma") && !t.isNull("battery_current_ma")) {
                 " (${t.optInt("battery_current_ma")} mA)"
             } else ""
             val modeText = when {
-                paused && chargeMode == "discharge" -> activity.getString(R.string.charge_status_discharge, ma)
+                paused && chargeMode == "discharge" -> activity.getString(R.string.charge_status_discharge, lowerPct, ma)
                 paused && chargeMode == "idle" -> activity.getString(R.string.charge_status_idle, ma)
-                isCharging -> activity.getString(R.string.charge_status_charging, ma)
+                isCharging -> activity.getString(R.string.charge_status_charging, upperPct, ma)
                 else -> "${String.format(Locale.US, "%.1f", temp)}°C"
             }
             val batWarn = pct <= 15 || temp >= 42.0

@@ -211,59 +211,19 @@ object AppUpdater {
         onProgress: ((percent: Int) -> Unit)? = null
     ): Long = SharedHelpers.copyBounded(input, outFile, maxBytes, digest, totalBytes, onProgress)
 
-    private val ALLOWED_GITHUB_HOSTS = setOf(
-        "github.com",
-        "api.github.com",
-        "objects.githubusercontent.com",
-        "release-assets.githubusercontent.com",
-        "codeload.github.com"
-    )
-
-    internal fun isAllowedGithubUrl(url: HttpUrl): Boolean {
-        if (!url.isHttps) return false
-        if (url.port != 443) return false
-        if (url.username.isNotEmpty() || url.password.isNotEmpty()) return false
-        if (url.host.lowercase(java.util.Locale.ROOT) !in ALLOWED_GITHUB_HOSTS) return false
-        val encoded = url.encodedPath
-        if (encoded.contains("..") || encoded.contains('\\') ||
-            encoded.contains("%2e", ignoreCase = true) || encoded.contains("%5c", ignoreCase = true)
-        ) return false
-        if (url.pathSegments.any { it == ".." }) return false
-        return true
-    }
+    internal fun isAllowedGithubUrl(url: HttpUrl): Boolean =
+        SharedHelpers.isAllowedGithubUrl(url)
 
     private fun executeGithubWithAllowedRedirects(
         client: OkHttpClient,
         initialReq: Request,
         maxRedirects: Int = 5
-    ): Response {
-        var req = initialReq
-        if (!isAllowedGithubUrl(req.url)) error("Disallowed update host: ${req.url.host}")
-        repeat(maxRedirects + 1) { hop ->
-            val resp = client.newCall(req).execute()
-            if (resp.code in listOf(301, 302, 303, 307, 308)) {
-                val loc = resp.header("Location").orEmpty()
-                resp.close()
-                if (hop >= maxRedirects) error("Too many redirects")
-                val nextUrl = req.url.resolve(loc)
-                if (nextUrl == null || !isAllowedGithubUrl(nextUrl)) {
-                    error("Disallowed update redirect target")
-                }
-                val nextBuilder = Request.Builder()
-                    .url(nextUrl)
-                    .header("User-Agent", "ToneClient-Updater")
-                if (nextUrl.host.equals("api.github.com", ignoreCase = true)) {
-                    nextBuilder
-                        .header("Accept", "application/vnd.github+json")
-                        .header("X-GitHub-Api-Version", "2022-11-28")
-                }
-                req = nextBuilder.build()
-            } else {
-                return resp
-            }
-        }
-        error("Too many redirects")
-    }
+    ): Response = SharedHelpers.executeGithubWithAllowedRedirects(
+        client = client,
+        initialReq = initialReq,
+        userAgent = "ToneClient-Updater",
+        maxRedirects = maxRedirects
+    )
 
     private val apiHttp = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -435,15 +395,8 @@ object AppUpdater {
         val archive = pm.getPackageArchiveInfo(apkFile.absolutePath, flags) ?: return "invalid_apk"
         if (archive.packageName != context.packageName) return "package_mismatch"
         if (archive.longVersionCode < installed.longVersionCode) return "downgrade_rejected"
-        fun hashes(info: android.content.pm.PackageInfo): Set<String> {
-            val sigs = info.signingInfo?.apkContentsSigners ?: info.signatures
-            if (sigs.isNullOrEmpty()) return emptySet()
-            return sigs.map { sig ->
-                MessageDigest.getInstance("SHA-256").digest(sig.toByteArray()).joinToString("") { "%02x".format(it) }
-            }.toSet()
-        }
-        val instCerts = hashes(installed)
-        val archCerts = hashes(archive)
+        val instCerts = SharedHelpers.extractCertSha256Hashes(installed)
+        val archCerts = SharedHelpers.extractCertSha256Hashes(archive)
         return if (instCerts.isNotEmpty() && instCerts == archCerts) null else "signature_mismatch"
     }
 

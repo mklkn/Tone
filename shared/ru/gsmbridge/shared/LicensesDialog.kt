@@ -227,13 +227,15 @@ object LicensesDialog {
                     "• При использовании Cloudflare Workers, Cloudflare Realtime TURN или собственного VPS-релея весь сигналинг и аудио шифруются E2E, однако хостинг-провайдер видит IP-адреса и технические метаданные соединений. API-токен Cloudflare хранится на вашем устройстве в зашифрованном виде (Android Keystore) и отправляется только на api.cloudflare.com при автодеплое.\n" +
                     "• Tailscale (WireGuard P2P / DERP) и пользовательские TURN-серверы обрабатывают сетевые метаданные (IP/порты) в соответствии с политиками выбранных вами операторов; при добавлении TURN выполняется прямой проверочный запрос к его адресу.\n" +
                     "• Канал Tone Relay (публичные MQTT-брокеры EMQX / HiveMQ) также шифрует трафик E2E, но оператор брокера видит IP-адреса и метаданные. Для постоянной работы рекомендуется свой брокер, Cloudflare Worker, Tailscale или VPS.\n" +
-                    "• Для обхода NAT в WebRTC используются STUN-серверы (Google, Cloudflare, Sipnet). Автоматическая проверка обновлений в Tone Client (включена по умолчанию, отключается в Настройках) обращается к api.github.com / github.com."
+                    "• Для обхода NAT в WebRTC используются STUN-серверы (Google, Cloudflare, Sipnet). Автоматическая проверка обновлений в Tone Client (включена по умолчанию, отключается в Настройках) обращается к api.github.com / github.com.\n" +
+                    "• Диагностические JSON-отчёты мастеров звука и зарядки не содержат персональных данных (без номеров, SMS и записей), никуда не отправляются и копируются только локально по нажатию пользователя."
             } else {
                 "• Fully self-hosted: the author (mklkn) collects no telemetry, analytics, or personal data.\n" +
                     "• When using Cloudflare Workers, Cloudflare Realtime TURN, or a self-hosted VPS relay, all signaling and media are E2E-encrypted, while the hosting provider observes IP addresses and connection metadata. Your Cloudflare API token is stored encrypted on-device (Android Keystore) and sent only to api.cloudflare.com during auto-deploy.\n" +
                     "• Tailscale (WireGuard P2P / DERP) and custom TURN profiles observe network metadata (IP/ports) under your chosen providers' policies; adding a TURN profile performs a direct verification probe to its endpoint.\n" +
                     "• Tone Relay (public EMQX / HiveMQ MQTT brokers) is E2E-encrypted, while broker operators can observe IP addresses and metadata. For regular use, deploy your own broker, Cloudflare Worker, Tailscale, or VPS.\n" +
-                    "• WebRTC NAT traversal uses STUN servers (Google, Cloudflare, Sipnet). Automatic update checks in Tone Client (enabled by default, can be disabled in Settings) connect to api.github.com / github.com."
+                    "• WebRTC NAT traversal uses STUN servers (Google, Cloudflare, Sipnet). Automatic update checks in Tone Client (enabled by default, can be disabled in Settings) connect to api.github.com / github.com.\n" +
+                    "• Optional Audio & Charge Compatibility JSON reports contain strictly technical hardware flags (no phone numbers, SMS, or recordings), are never sent automatically, and are copied locally only when you tap Copy."
             }
             textSize = 12.5f
             setLineSpacing(2f * d, 1.05f)

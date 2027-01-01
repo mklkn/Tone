@@ -146,7 +146,8 @@ class ClientService : Service() {
         val activeCallHeld: Boolean get() = callSnapshot.held
         val activeCallRedmiMicMuted: Boolean get() = callSnapshot.redmiMicMuted
 
-        @Volatile var lastStatsText: String = "Connecting..."
+        @Volatile var lastStatsText: String = ""
+        @Volatile var lastMetricsSnapshot: ClientLogic.CallMetricsSnapshot? = null
         @Volatile var webrtcInitiatedByThisClient: Boolean = false
         @Volatile private var serverUpdatingUntilMs: Long = 0L
         @Volatile private var serverRestartObserved: Boolean = false
@@ -163,6 +164,13 @@ class ClientService : Service() {
         @Volatile var vpsDynamicHasTurn: Boolean? = null
         @Volatile var localTailscaleVpnActive: Boolean? = null
         @Volatile var callConnectingHint: String = ""
+        @Volatile var serverAudioCapabilities: ru.gsmbridge.shared.DeviceAudioCapabilities? = null
+        @Volatile var serverAudioProfile: ru.gsmbridge.shared.ServerAudioProfile = ru.gsmbridge.shared.ServerAudioProfile()
+        @Volatile var lastMergedCallReport: ru.gsmbridge.shared.CallAudioReport? = null
+        @Volatile var pendingHardAudioFailure: Boolean = false
+        @Volatile var serverChargeCapabilities: ru.gsmbridge.shared.ChargeCapabilities? = null
+        @Volatile var serverChargeProfile: ru.gsmbridge.shared.ChargeControlProfile = ru.gsmbridge.shared.ChargeControlProfile()
+        @Volatile var serverChargeDiagState: ru.gsmbridge.shared.ChargeDiagState? = null
         val turnProbes = ConcurrentHashMap<String, TurnProbeResult>()
         private val lastServerActionNoticeRef = AtomicReference<String?>(null)
         var lastServerActionNotice: String
@@ -305,6 +313,16 @@ class ClientService : Service() {
         .connectTimeout(4, TimeUnit.SECONDS)
         .build()
     private val dbSyncExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, "tone-db-sync") }
+    private val compat by lazy {
+        ClientCompatController(
+            prefsProvider = { prefs },
+            isServerOnline = { connected && phoneOnline },
+            send = { t, payload -> send(t, payload) },
+            snapshotClientRtp = { webRtc.snapshotRtpSummary() },
+            applyClientWebRtcProfile = { prof -> webRtc.applyAudioProfile(prof) },
+            notifyEvent = { ev -> notifyEvent(ev) }
+        )
+    }
     private val dbSyncDispatcher = dbSyncExecutor.asCoroutineDispatcher()
 
     lateinit var db: ClientDb
@@ -391,6 +409,10 @@ class ClientService : Service() {
     @Volatile private var pendingSwitchProfilesToCommit: List<TransportProfile>? = null
     @Volatile private var pendingSwitchTriedIds: Set<String> = emptySet()
     @Volatile private var pendingSwitchAcked = false
+    @Volatile private var pendingSwitchManual = false
+    @Volatile private var lastOnlineChannelKey: String? = null
+    @Volatile private var lastSwitchedChannelKey: String? = null
+    @Volatile private var lastNoTurnNotifiedChannelKey: String? = null
     @Volatile private var lastActiveTurnBatch: List<TurnProfile> = emptyList()
     @Volatile private var lastTurnUsageNotifyMonoMs: Long = 0L
     @Volatile private var callHadCustomTurnUsage: Boolean = false
@@ -501,7 +523,9 @@ class ClientService : Service() {
                         }
                     }
                 }
-            }
+            },
+            profileProvider = { prefs.clientAudioProfile },
+            onMetrics = { snap -> lastMetricsSnapshot = snap }
         )
         webRtc.warmUp()
         ClientNotifications.createChannels(this)
@@ -1562,6 +1586,10 @@ class ClientService : Service() {
                 notifyEvent("server_logs")
                 return
             }
+            "audio.compat_state", "charge.compat_state" -> {
+                compat.handleServerMessage(type, p)
+                return
+            }
             "phone.welcome" -> {
                 if (p.has("relay_ota_v")) serverRelayOtaVersion = p.optInt("relay_ota_v", 0)
                 p.optJSONObject("settings")?.let { s ->
@@ -1596,9 +1624,6 @@ class ClientService : Service() {
                 if (pendingTarget != null && pendingTarget.id == targetId && !pendingSwitchAcked) {
                     val stayLabel = pendingSwitchRollbackProfile?.displayTitle() ?: TransportProfile.shortTitle(activeMode)
                     log("Server preparing ${pendingTarget.displayTitle()} ($reason)...")
-                    if (reason == "waking_tailscale") {
-                        emitSwitchNotice(getString(R.string.toast_switch_waking_tailscale))
-                    }
                     managedSwitchJob?.cancel()
                     managedSwitchJob = scope.launch {
                         delay(15_000L)
@@ -2512,7 +2537,6 @@ class ClientService : Service() {
                 p2pProbeWakeRequested = true
                 log("P2P probe round 1 timed out — asking server to restart Tailscale over live ${activeMode.uppercase()}")
                 send("transport.p2p_probe_retry_wake", JSONObject().put("profile_id", target.id))
-                emitSwitchNotice(getString(R.string.toast_switch_waking_tailscale))
                 managedSwitchJob?.cancel()
                 managedSwitchJob = scope.launch {
                     delay(16_000L)
@@ -2551,6 +2575,7 @@ class ClientService : Service() {
         pendingSwitchProfilesToCommit = null
         pendingSwitchTriedIds = emptySet()
         pendingSwitchAcked = false
+        pendingSwitchManual = false
     }
 
     private fun scheduleOtaTimeout() {
@@ -2768,6 +2793,7 @@ class ClientService : Service() {
         // Release proximity lock & audio resources on dead media; hang up if server link is also gone.
         webRtc.close()
         webRtcStartedForCallId = null
+        lastMetricsSnapshot = null
         lastStatsText = "ICE failed"
         notifyEvent("stats")
         if (!phoneOnline) {
@@ -2833,7 +2859,19 @@ class ClientService : Service() {
         return cur.ws.send(env.toString())
     }
 
-    fun currentEffectiveIceServers(): List<PeerConnection.IceServer> = effectiveIceServers()
+    fun currentEffectiveIceServers(batchIndex: Int = 0): List<PeerConnection.IceServer> =
+        effectiveIceServers(batchIndex)
+
+    fun otaOfferIceExtras(batchIndex: Int = 0): JSONObject = JSONObject().apply {
+        put("turn_batch", batchIndex)
+        cachedCfIceJsonArrayIfNeeded(activeMode, batchIndex)?.let { put("cf_ice_servers", it) }
+    }
+
+    fun hasOtaSecondaryTurnBatch(): Boolean = hasEnabledTurnBatch(activeMode, 1)
+
+    fun finishRelayOta() {
+        cfCallSetupFreezeUntilMonoMs = 0L
+    }
 
     fun registerOtaSignalListener(sessionId: String, listener: (String, JSONObject) -> Unit) {
         otaSignalListeners[sessionId] = listener
@@ -2863,14 +2901,39 @@ class ClientService : Service() {
         return send("server.logs_req", JSONObject().put("max_lines", maxLines))
     }
 
+    fun requestAudioCompatState(): Boolean = compat.requestAudioCompatState()
+
+    fun requestAudioCompatProbe(): Boolean = compat.requestAudioCompatProbe()
+
+    fun applyAudioCompatProfiles(
+        nextServer: ru.gsmbridge.shared.ServerAudioProfile?,
+        nextClient: ru.gsmbridge.shared.ClientAudioProfile?
+    ): Boolean = compat.applyAudioCompatProfiles(nextServer, nextClient)
+
+    fun resetAudioCompatProfiles(): Boolean = compat.resetAudioCompatProfiles()
+
+    fun requestChargeCompatState(): Boolean = compat.requestChargeCompatState()
+
+    fun requestChargeCompatProbe(): Boolean = compat.requestChargeCompatProbe()
+
+    fun applyChargeCompatProfile(profile: ru.gsmbridge.shared.ChargeControlProfile): Boolean =
+        compat.applyChargeCompatProfile(profile)
+
+    fun resetChargeCompatProfile(): Boolean = compat.resetChargeCompatProfile()
+
+    fun forceRestoreServerCharging(): Boolean = compat.forceRestoreServerCharging()
+
     /** Prepares a clean, fresh relay socket + TURN ICE before WebRTC DataChannel OTA signaling starts. */
-    fun prepareForRelayOta() {
+    fun prepareForRelayOta(forceRotate: Boolean = false) {
         val mode = activeMode
         if (mode == "cf") {
-            val d = maybeRotateCfSocket(ClientLogic.CF_ROTATE_PRECALL_BYTES)
+            cfCallSetupFreezeUntilMonoMs = 0L
+            val minBytes = if (forceRotate) 1L else ClientLogic.CF_ROTATE_PRECALL_BYTES
+            val d = maybeRotateCfSocket(minBytes)
             if (d != null) {
-                runCatching { runBlocking { withTimeoutOrNull(1_500L) { d.await() } } }
+                runCatching { runBlocking { withTimeoutOrNull(2_000L) { d.await() } } }
             }
+            cfCallSetupFreezeUntilMonoMs = monoMs() + 18_000L
         }
         if (mode == "cf" || mode == "mqtt") {
             val needsCfTurn = isCfBuiltInEnabledForChannel(mode) && (
@@ -4222,6 +4285,7 @@ class ClientService : Service() {
         val toCommit = pendingSwitchProfilesToCommit
         val tried = if (failedTarget != null) pendingSwitchTriedIds + failedTarget.id else pendingSwitchTriedIds
         val pinTop = pendingSwitchPinToTop
+        val wasManual = pendingSwitchManual
         val disablingRollback = rollback != null && (
             toCommit?.firstOrNull { it.id == rollback.id }?.enabled == false ||
                 prefs.getTransportProfiles().firstOrNull { it.id == rollback.id }?.enabled == false
@@ -4251,7 +4315,8 @@ class ClientService : Service() {
                     profilesToCommit = baseList,
                     pinToTop = pinTop,
                     rollbackOverride = rollback,
-                    triedIds = tried + nextFallback.id
+                    triedIds = tried + nextFallback.id,
+                    manualSwitch = wasManual
                 )
             ) {
                 log("Switch fallback: ${failedTarget?.displayTitle() ?: "?"} failed -> trying ${nextFallback.displayTitle()}")
@@ -4266,7 +4331,7 @@ class ClientService : Service() {
                 connect()
             }
         }
-        emitSwitchNotice(finalNotice)
+        if (wasManual) emitSwitchNotice(finalNotice)
         notifyEvent("connection")
         notifyEvent("profiles")
     }
@@ -4279,13 +4344,15 @@ class ClientService : Service() {
     fun requestManagedSwitch(
         target: TransportProfile,
         profilesToCommit: List<TransportProfile>? = null,
-        pinToTop: Boolean = true
+        pinToTop: Boolean = true,
+        manualSwitch: Boolean = false
     ): Boolean = requestManagedSwitchInternal(
         target = target,
         profilesToCommit = profilesToCommit,
         pinToTop = pinToTop,
         rollbackOverride = null,
-        triedIds = setOf(target.id)
+        triedIds = setOf(target.id),
+        manualSwitch = manualSwitch
     )
 
     private fun requestManagedSwitchInternal(
@@ -4293,7 +4360,8 @@ class ClientService : Service() {
         profilesToCommit: List<TransportProfile>?,
         pinToTop: Boolean,
         rollbackOverride: TransportProfile?,
-        triedIds: Set<String>
+        triedIds: Set<String>,
+        manualSwitch: Boolean = false
     ): Boolean {
         val currentProfiles = prefs.getTransportProfiles()
         val previous = rollbackOverride
@@ -4321,6 +4389,7 @@ class ClientService : Service() {
         pendingSwitchProfilesToCommit = profilesToCommit
         pendingSwitchTriedIds = triedIds
         pendingSwitchAcked = false
+        pendingSwitchManual = manualSwitch
         p2pProbeWakeRequested = false
         val switchPayload = JSONObject().apply {
             put("profile_id", target.id)
@@ -4332,7 +4401,6 @@ class ClientService : Service() {
             return false
         }
         log("Requesting managed switch -> ${target.displayTitle()}...")
-        emitSwitchNotice(getString(R.string.toast_switch_starting, target.displayTitle()))
         notifyEvent("connection")
         managedSwitchJob?.cancel()
         managedSwitchJob = scope.launch {
@@ -4379,6 +4447,48 @@ class ClientService : Service() {
                 vpsDynamicHasTurn = hasTurn
             }
             pendingRelayIceDeferred?.complete(hasTurn)
+            if (phoneOnline) {
+                val curKey = activeProfileId.ifBlank { activeMode }
+                evaluateNoTurnSwitchAlert(switched = (lastSwitchedChannelKey == curKey))
+            }
+        }
+    }
+
+    private fun evaluateNoTurnSwitchAlert(switched: Boolean) {
+        val mode = activeMode
+        val curKey = activeProfileId.ifBlank { mode }
+        val hasTurn = when (mode) {
+            "cf", "mqtt" -> prefs.hasEnabledTurnForChannel(mode, cfDynamicHasTurn)
+            "vps" -> vpsDynamicHasTurn == true
+            else -> true
+        }
+        val dynKnown = when (mode) {
+            "cf" -> cfDynamicHasTurn
+            "vps" -> vpsDynamicHasTurn
+            else -> null
+        }
+        if (!ClientLogic.isChannelWithoutTurn(mode, hasTurn, dynKnown)) {
+            lastNoTurnNotifiedChannelKey = null
+            ClientNotifications.cancelFailoverNotice(this)
+            return
+        }
+        if (ClientLogic.shouldShowNoTurnSwitchAlert(
+                switched = switched,
+                newChannelType = mode,
+                newChannelId = curKey,
+                hasEnabledTurn = hasTurn,
+                dynamicTurnKnown = dynKnown,
+                alreadyNotifiedChannelId = lastNoTurnNotifiedChannelKey
+            )
+        ) {
+            lastNoTurnNotifiedChannelKey = curKey
+            val title = TransportProfile.shortTitle(mode)
+            ClientNotifications.showFailoverNotice(
+                this,
+                getString(R.string.notif_switch_no_turn_title),
+                getString(R.string.notif_switch_no_turn_body, title)
+            )
+            emitSwitchNotice(getString(R.string.toast_switch_no_turn, title))
         }
     }
 
@@ -4409,7 +4519,8 @@ class ClientService : Service() {
         callConnectingHint = ""
         cfCallSetupFreezeUntilMonoMs = 0L
         updateCallState { CallSnapshot() }
-        lastStatsText = getString(R.string.call_state_connecting)
+        lastMetricsSnapshot = null
+        lastStatsText = ""
         if (!stoppedByUser) {
             startForegroundSafe(currentServiceStatusText(), withMicrophone = false)
         }
@@ -4655,11 +4766,8 @@ class ClientService : Service() {
                                 is FailoverController.Decision.EnteredBackup -> {
                                     val configuredIdx = configuredProfiles.indexOfFirst { it.id == decision.backup.id }
                                     if (configuredIdx >= 1 && decision.backup.id != enabledProfiles.first().id) {
-                                        ClientNotifications.showFailoverNotice(
-                                            this@ClientService,
-                                            getString(R.string.notif_failover_backup_title),
-                                            getString(R.string.notif_failover_backup_body, decision.backup.displayTitle())
-                                        )
+                                        lastSwitchedChannelKey = activeProfileId.ifBlank { activeMode }
+                                        evaluateNoTurnSwitchAlert(switched = true)
                                     }
                                 }
                                 is FailoverController.Decision.AttemptFailback -> {
@@ -4850,15 +4958,21 @@ class ClientService : Service() {
                 }
                 send("transport.confirm", JSONObject().put("profile_id", activeProfileId))
                 log("Transport switch confirmed ($activeProfileId)")
-                emitSwitchNotice(getString(R.string.toast_switch_confirmed, target!!.displayTitle()))
             } else if (pendingProfileSyncOnOnline) {
                 pendingProfileSyncOnOnline = false
                 pushProfilesToServer(prefs.getTransportProfiles())
             }
+            val curChannelKey = activeProfileId.ifBlank { activeMode }
+            val switchedChannel = confirmedSwitch || (lastOnlineChannelKey != null && lastOnlineChannelKey != curChannelKey)
+            lastOnlineChannelKey = curChannelKey
+            if (switchedChannel) lastSwitchedChannelKey = curChannelKey
+            evaluateNoTurnSwitchAlert(switched = switchedChannel)
             if (confirmedSwitch || !wasOnline) {
                 scope.launch {
                     delay(600L)
                     if (!stoppedByUser && prefs.clientEnabled && phoneOnline) {
+                        requestAudioCompatState()
+                        requestChargeCompatState()
                         if (prefs.autoPriorityEnabled) {
                             evaluateAutoPriorityAsync(forceProbe = true, forceSwitchIfBetter = false)
                         } else {
@@ -4961,6 +5075,16 @@ class ClientService : Service() {
         cfDynamicHasTurn = null
         vpsDynamicHasTurn = null
         lastTelemetry = null
+        serverAudioCapabilities = null
+        serverAudioProfile = ru.gsmbridge.shared.ServerAudioProfile()
+        lastMergedCallReport = null
+        pendingHardAudioFailure = false
+        serverChargeCapabilities = null
+        serverChargeProfile = ru.gsmbridge.shared.ChargeControlProfile()
+        serverChargeDiagState = null
+        lastOnlineChannelKey = null
+        lastSwitchedChannelKey = null
+        lastNoTurnNotifiedChannelKey = null
         cachedRelayKeyPair = null
         activeTargetKey = ""
         hasCompletedFullSync = false
@@ -4983,6 +5107,7 @@ class ClientService : Service() {
         activeMode = prefs.connectionMode
         activeProfileId = prefs.activeProfileId.ifBlank { activeMode }
         loadCachedCfTurnFromPrefs()
+        webRtc.applyAudioProfile(prefs.clientAudioProfile)
 
         if (prefs.clientEnabled && prefs.isConfigured()) {
             stoppedByUser = false
@@ -4994,6 +5119,8 @@ class ClientService : Service() {
         notifyEvent("connection")
         notifyEvent("telemetry")
         notifyEvent("profiles")
+        notifyEvent("audio_compat")
+        notifyEvent("charge_compat")
         notifyEvent("calls")
         notifyEvent("sms")
         notifyEvent("contacts")

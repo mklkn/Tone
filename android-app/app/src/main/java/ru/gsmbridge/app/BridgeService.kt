@@ -43,11 +43,19 @@ import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 import org.webrtc.PeerConnection
+import ru.gsmbridge.shared.AudioCompatEngine
+import ru.gsmbridge.shared.CallAudioReport
 import ru.gsmbridge.shared.ChannelProbes
+import ru.gsmbridge.shared.ChargeCompatConstants
+import ru.gsmbridge.shared.ChargeCompatEngine
+import ru.gsmbridge.shared.ChargeControlProfile
+import ru.gsmbridge.shared.ChargeDiagState
+import ru.gsmbridge.shared.CurrentFlow
 import ru.gsmbridge.shared.FailoverScheduler
 import ru.gsmbridge.shared.MqttE2eClient
 import ru.gsmbridge.shared.MqttE2eCodec
 import ru.gsmbridge.shared.ReplayGuard
+import ru.gsmbridge.shared.ServerAudioProfile
 import ru.gsmbridge.shared.SharedHelpers
 import ru.gsmbridge.shared.TransportProfile
 import ru.gsmbridge.shared.TurnProfile
@@ -107,6 +115,15 @@ class BridgeService : Service() {
         @Volatile private var chargeLimitUnsupported = false
         var onLog: ((String) -> Unit)? = null
         var onPairRedeemed: (() -> Unit)? = null
+        var onAudioCompatChanged: (() -> Unit)? = null
+
+        fun triggerAudioCompatProbe(applyRecommended: Boolean = false) {
+            instance?.compat?.probeAudioCompatAsync(applyIfNotExplicit = applyRecommended, forceApplyRecommended = applyRecommended)
+        }
+
+        fun triggerAudioCompatReset() {
+            instance?.compat?.resetAudioCompatToAutoAsync()
+        }
 
         fun resetChargeLimitSupport() {
             chargeLimitUnsupported = false
@@ -314,6 +331,7 @@ class BridgeService : Service() {
     private lateinit var diagEcho: DiagEchoBridge
     private lateinit var otaReceiver: OtaDataChannelReceiver
     private lateinit var chargeLimit: ChargeLimitController
+    private lateinit var compat: ServerCompatController
 
     @Volatile private var relayClient: CfE2eWsClient? = null
     @Volatile private var mqttClient: MqttE2eClient? = null
@@ -462,9 +480,28 @@ class BridgeService : Service() {
         isRunning = true
         serviceStartedElapsedMs = android.os.SystemClock.elapsedRealtime()
         config = BridgeConfig(this)
+        compat = ServerCompatController(
+            context = this,
+            config = config,
+            scope = scope,
+            isPeerOnline = { pcOnline },
+            sendPeer = { type, payload -> sendPeer(type, payload) },
+            emitLog = { emitLog(it) },
+            readBatterySnapshot = {
+                val b = readBatteryInfo()
+                ServerCompatController.BatterySnapshotData(b.pct, b.plugged, b.activelyCharging, b)
+            },
+            buildTelemetry = { snap -> buildTelemetry(snap?.rawSnapshot as? BatterySnapshot) },
+            chargeLimitProvider = { chargeLimit },
+            applyWebRtcProfile = { profile, probe ->
+                if (::webRtc.isInitialized) webRtc.applyAudioProfile(profile, probeLiveDiagOnNextCall = probe)
+            },
+            notifyAudioCompatChanged = { onAudioCompatChanged?.invoke() }
+        )
         config.migrateLegacyVpsTokenIfNeeded()
         config.syncLegacyFieldsIntoProfiles(makeCurrentPrimary = false)
         clientSupportsSmsAck = config.clientSupportsSmsAck
+        RootHelper.seedLearnedBatteryCalibration(config.detectedBatteryUnit, config.detectedBatteryPolarity)
         val currentBootCount = runCatching {
             android.provider.Settings.Global.getInt(contentResolver, android.provider.Settings.Global.BOOT_COUNT, -1)
         }.getOrDefault(-1)
@@ -489,8 +526,20 @@ class BridgeService : Service() {
             setCharging = { enabled, skip, pref, mode ->
                 RootHelper.setChargingEnabled(enabled, skip, pref, mode)
             },
-            isDischargingNow = { RootHelper.isDischargingNow(this, chargeLimitPaused = chargeLimit.isPauseOrProbing) },
+            isDischargingNow = {
+                RootHelper.isDischargingNow(this, chargeLimitPaused = chargeLimit.isPauseOrProbing, profile = config.chargeControlProfile)
+            },
             restoreAllCharging = { RootHelper.restoreAllChargingNodes() },
+            profileProvider = { config.chargeControlProfile },
+            currentReadingProvider = {
+                val r = RootHelper.readBatteryCurrentSnapshot(
+                    this,
+                    profile = config.chargeControlProfile,
+                    chargeLimitPaused = chargeLimit.isPauseOrProbing
+                )
+                compat.persistBatteryCalibrationIfLearned(r)
+                r.normalizedMa to r.flow
+            },
             onLog = { emitLog(it) }
         )
         lastChargeLimitPaused = chargeLimit.paused
@@ -513,7 +562,9 @@ class BridgeService : Service() {
             },
             onLog = { emitLog(it) },
             onIceConnected = { cid -> scope.launch(rtcDispatcher) { handlePreConnectIceReady(cid) } },
-            onAsyncClose = { task -> runCatching { rtcExecutor.execute(task) } }
+            onAsyncClose = { task -> runCatching { rtcExecutor.execute(task) } },
+            profileProvider = { config.serverAudioProfile },
+            onCallReport = { report -> compat.onAudioCallReport(report) }
         )
         diagEcho = DiagEchoBridge.acquire(
             context = this,
@@ -622,6 +673,8 @@ class BridgeService : Service() {
         startFailoverWatcher()
         startStabilityBootstrap()
         probeToneRelayBackupAsync()
+        compat.probeAudioCompatAsync(applyIfNotExplicit = !config.hasExplicitServerAudioProfile)
+        compat.probeChargeCompatAsync(applyIfNotExplicit = !config.hasExplicitChargeProfile)
     }
 
     private fun wantsTailscale(): Boolean =
@@ -2298,7 +2351,8 @@ class BridgeService : Service() {
                 else runCatching {
                     val am = getSystemService(AUDIO_SERVICE) as AudioManager
                     am.isMicrophoneMute = muted
-                    if (!muted || config.hwDlMuteEnabled) {
+                    val useMtkHal = BridgeInCallService.resolveUseMtkHalMute(config.serverAudioProfile.silenceMode, config.hwDlMuteEnabled)
+                    if (!muted || BridgeInCallService.shouldApplyHalSpeechMutes(useMtkHal, am.mode)) {
                         am.setParameters("Set_SpeechCall_UL_Mute=${if (muted) 1 else 0}")
                     }
                 }
@@ -2449,9 +2503,11 @@ class BridgeService : Service() {
                     sendPeer("ota.result", JSONObject().put("session_id", sid).put("ok", false).put("detail", "call_in_progress"))
                     return
                 }
-                if (activeMode == "cf") relayClient?.freezeRotationForMs(12_000L)
+                if (activeMode == "cf") relayClient?.freezeRotationForMs(15_000L)
+                p.optJSONArray("cf_ice_servers")?.let { arr -> cacheCfIceServers(arr) }
                 maybeRequestRelayIceRefresh()
-                otaReceiver.handleOffer(sid, sdp, defaultIceServers())
+                val otaIceServers = resolveCallIceServers(activeMode, p)
+                otaReceiver.handleOffer(sid, sdp, otaIceServers)
             }
             "ota.rtc_ice" -> {
                 otaReceiver.addIceCandidate(
@@ -2555,8 +2611,13 @@ class BridgeService : Service() {
                 scope.launch(rtcDispatcher) {
                     if (isPreConnect && pendingPreConnect?.callId != callId) return@launch
                     if (!isRetryOffer && callId.isNotBlank() && webRtc.hasActivePeerFor(callId)) return@launch
+                    val offerDirection = when (intent) {
+                        "answer" -> "incoming"
+                        "dial" -> "outgoing"
+                        else -> p.optString("direction", "unknown")
+                    }
                     runCatching {
-                        webRtc.handleOffer(callId, sdp, iceServers, preConnect = isPreConnect)
+                        webRtc.handleOffer(callId, sdp, iceServers, preConnect = isPreConnect, direction = offerDirection)
                         for (ice in drainPreOfferIce(callId)) {
                             webRtc.addIceCandidate(ice.candidate, ice.sdpMid, ice.mLineIndex)
                         }
@@ -2627,6 +2688,11 @@ class BridgeService : Service() {
                     sendPeer("diag.sms_status", report)
                     emitLog("Diag SMS readiness: ok=${report.optBoolean("ok")}")
                 }
+            }
+            "audio.compat_get", "audio.compat_probe", "audio.compat_set", "audio.compat_reset",
+            "charge.compat_get", "charge.compat_probe", "charge.compat_set", "charge.compat_reset",
+            "charge.compat_restore_now" -> {
+                compat.handleCommand(type, p)
             }
             "call.preconnect_cancel" -> {
                 val cid = p.optString("call_id")
@@ -4324,9 +4390,20 @@ class BridgeService : Service() {
             put("audio_backend", if (SharedHelpers.isMediaTekHal()) "mtk_webrtc_incall" else "aosp_webrtc_incall")
             val isPaused = chargeLimit.paused == true
             val isPausedOrProbing = chargeLimit.isPauseOrProbing
-            val rawCurrentMa = RootHelper.readBatteryCurrentMa(this@BridgeService, chargeLimitPaused = isPausedOrProbing)
-            val actuallyDischarging = RootHelper.isDischargingNow(this@BridgeService, chargeLimitPaused = isPausedOrProbing)
-            val effectiveCharging = !actuallyDischarging && (bat.activelyCharging || (bat.plugged && !isPausedOrProbing))
+            val chargeProf = config.chargeControlProfile
+            val curReading = RootHelper.readBatteryCurrentSnapshot(
+                this@BridgeService,
+                profile = chargeProf,
+                chargeLimitPaused = isPausedOrProbing
+            )
+            compat.persistBatteryCalibrationIfLearned(curReading)
+            val actuallyDischarging = curReading.flow == CurrentFlow.DISCHARGING
+            val isBypass = curReading.flow == CurrentFlow.IDLE_BYPASS
+            val effectiveCharging = !actuallyDischarging && !isBypass && (
+                curReading.flow == CurrentFlow.CHARGING ||
+                    bat.activelyCharging ||
+                    (bat.plugged && !isPausedOrProbing)
+                )
             put("battery_pct", bat.pct)
             put("is_charging", effectiveCharging)
             put("battery_plugged", bat.plugged)
@@ -4339,16 +4416,11 @@ class BridgeService : Service() {
             put("charge_limit_paused", isPaused)
             if (chargeLimit.mode.isNotBlank()) put("charge_limit_mode", chargeLimit.mode)
             chargeLimit.lastTarget?.let { put("charge_limit_target", it) }
-            rawCurrentMa?.let { rawMa ->
-                put(
-                    "battery_current_ma",
-                    SharedHelpers.normalizeBatteryCurrentWithPolarity(
-                        rawMa,
-                        RootHelper.chargingCurrentSign(),
-                        effectiveCharging,
-                        actuallyDischarging
-                    )
-                )
+            put("charge_current_flow", curReading.flow.name)
+            put("charge_upper_limit", chargeProf.upperLimitPct)
+            put("charge_lower_limit", chargeProf.lowerLimitPct)
+            curReading.normalizedMa?.let { ma ->
+                put("battery_current_ma", ma)
             }
             put("oem_killer_disabled", config.oemKillerDisabled)
             put("oem_killer_name", ServerStabilityHelper.detectOemKiller()?.displayName ?: "")

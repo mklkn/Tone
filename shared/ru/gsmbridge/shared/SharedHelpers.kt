@@ -4,8 +4,14 @@ import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.pm.PackageInfo
+import android.content.pm.Signature
 import android.os.Build
 import android.os.PersistableBundle
+import okhttp3.HttpUrl
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
 import org.webrtc.PeerConnection
@@ -445,5 +451,72 @@ object SharedHelpers {
         val typIdx = parts.indexOf("typ")
         val typ = if (typIdx >= 0 && typIdx + 1 < parts.size) parts[typIdx + 1].lowercase(Locale.ROOT) else ""
         return typ == "host" && proto == "tcp"
+    }
+
+    val ALLOWED_GITHUB_HOSTS = setOf(
+        "github.com",
+        "api.github.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com",
+        "codeload.github.com"
+    )
+
+    /** Allows only HTTPS:443 URLs on official GitHub release hosts without userinfo or path traversal. */
+    fun isAllowedGithubUrl(url: HttpUrl): Boolean {
+        if (!url.isHttps) return false
+        if (url.port != 443) return false
+        if (url.username.isNotEmpty() || url.password.isNotEmpty()) return false
+        if (url.host.lowercase(Locale.ROOT) !in ALLOWED_GITHUB_HOSTS) return false
+        val encoded = url.encodedPath
+        if (encoded.contains("..") || encoded.contains('\\') ||
+            encoded.contains("%2e", ignoreCase = true) || encoded.contains("%5c", ignoreCase = true)
+        ) return false
+        if (url.pathSegments.any { it == ".." }) return false
+        return true
+    }
+
+    /** Executes a GitHub request validating every HTTP redirect hop against [ALLOWED_GITHUB_HOSTS] over HTTPS:443. */
+    fun executeGithubWithAllowedRedirects(
+        client: OkHttpClient,
+        initialReq: Request,
+        userAgent: String,
+        maxRedirects: Int = 5
+    ): Response {
+        var req = initialReq
+        if (!isAllowedGithubUrl(req.url)) error("Disallowed update host: ${req.url.host}")
+        repeat(maxRedirects + 1) { hop ->
+            val resp = client.newCall(req).execute()
+            if (resp.code in listOf(301, 302, 303, 307, 308)) {
+                val loc = resp.header("Location").orEmpty()
+                resp.close()
+                if (hop >= maxRedirects) error("Too many redirects")
+                val nextUrl = req.url.resolve(loc)
+                if (nextUrl == null || !isAllowedGithubUrl(nextUrl)) {
+                    error("Disallowed update redirect target")
+                }
+                val nextBuilder = Request.Builder()
+                    .url(nextUrl)
+                    .header("User-Agent", userAgent)
+                if (nextUrl.host.equals("api.github.com", ignoreCase = true)) {
+                    nextBuilder
+                        .header("Accept", "application/vnd.github+json")
+                        .header("X-GitHub-Api-Version", "2022-11-28")
+                }
+                req = nextBuilder.build()
+            } else {
+                return resp
+            }
+        }
+        error("Too many redirects")
+    }
+
+    /** Extracts lowercase SHA-256 hashes of an APK's signing certificates (API 28+ signingInfo with legacy fallback). */
+    @Suppress("DEPRECATION")
+    fun extractCertSha256Hashes(info: PackageInfo): Set<String> {
+        val sigs: Array<Signature>? = info.signingInfo?.apkContentsSigners?.takeIf { it.isNotEmpty() } ?: info.signatures
+        if (sigs.isNullOrEmpty()) return emptySet()
+        return sigs.map { sig ->
+            MessageDigest.getInstance("SHA-256").digest(sig.toByteArray()).joinToString("") { "%02x".format(it) }
+        }.toSet()
     }
 }

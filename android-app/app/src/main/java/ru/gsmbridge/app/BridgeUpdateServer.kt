@@ -2,9 +2,7 @@ package ru.gsmbridge.app
 
 import android.app.NotificationManager
 import android.content.Context
-import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
-import android.content.pm.Signature
 import androidx.core.app.NotificationCompat
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -52,8 +50,6 @@ class BridgeUpdateServer(
     @Volatile private var running = false
     @Volatile private var serverSocket: ServerSocket? = null
     private var clientPool: ExecutorService? = null
-    @Volatile private var cachedManifest: Pair<String, ApkDeltaCodec.Manifest>? = null
-    @Volatile private var cachedManifestJson: Pair<String, String>? = null
 
     fun start() {
         if (running) return
@@ -281,23 +277,8 @@ class BridgeUpdateServer(
         writeJson(sock, 200, json)
     }
 
-    private fun loadInstalledManifest(): Pair<ApkDeltaCodec.Manifest, String>? {
-        val file = baseApkProvider() ?: return null
-        if (!file.isFile || !file.canRead()) return null
-        val key = "${file.absolutePath}:${file.lastModified()}:${file.length()}"
-        val cManifest = cachedManifest
-        val cJson = cachedManifestJson
-        if (cManifest != null && cJson != null && cManifest.first == key && cJson.first == key) {
-            return cManifest.second to cJson.second
-        }
-        return runCatching {
-            val manifest = ApkDeltaCodec.indexFile(file)
-            val json = ApkDeltaCodec.serializeManifest(manifest)
-            cachedManifest = key to manifest
-            cachedManifestJson = key to json
-            manifest to json
-        }.getOrNull()
-    }
+    private fun loadInstalledManifest(): Pair<ApkDeltaCodec.Manifest, String>? =
+        loadManifestForFile(baseApkProvider())
 
     private class BoundedProgressInputStream(
         private val upstream: InputStream,
@@ -387,23 +368,29 @@ class BridgeUpdateServer(
         private val installing = AtomicBoolean(false)
         private const val MAX_APK_BYTES = SharedHelpers.MAX_SERVER_APK_BYTES
         private const val ALLOWED_GH_PATH_PREFIX = "/mklkn/tone/releases/download/"
-        @Volatile private var staticCachedManifest: Pair<String, String>? = null
+        private val manifestLock = Any()
+        @Volatile private var cachedManifestEntry: Triple<String, ApkDeltaCodec.Manifest, String>? = null
+
+        private fun loadManifestForFile(file: File?): Pair<ApkDeltaCodec.Manifest, String>? {
+            if (file == null || !file.isFile || !file.canRead()) return null
+            val key = "${file.absolutePath}:${file.lastModified()}:${file.length()}"
+            cachedManifestEntry?.takeIf { it.first == key }?.let { return it.second to it.third }
+            return synchronized(manifestLock) {
+                cachedManifestEntry?.takeIf { it.first == key }?.let { return@synchronized it.second to it.third }
+                runCatching {
+                    val manifest = ApkDeltaCodec.indexFile(file)
+                    val json = ApkDeltaCodec.serializeManifest(manifest)
+                    cachedManifestEntry = Triple(key, manifest, json)
+                    manifest to json
+                }.getOrNull()
+            }
+        }
 
         /** Returns FastCDC manifest JSON for the currently installed Tone Server APK (cached by mtime+size). */
         fun loadInstalledManifestJson(context: Context): String {
             val file = runCatching { File(context.applicationInfo.sourceDir) }.getOrNull()
-            if (file == null || !file.isFile || !file.canRead()) {
-                return """{"version":1,"gzip":true,"base_sha256":"","base_size":0,"chunks":[]}"""
-            }
-            val key = "${file.absolutePath}:${file.lastModified()}:${file.length()}"
-            staticCachedManifest?.takeIf { it.first == key }?.let { return it.second }
-            return runCatching {
-                val json = ApkDeltaCodec.serializeManifest(ApkDeltaCodec.indexFile(file))
-                staticCachedManifest = key to json
-                json
-            }.getOrElse {
-                """{"version":1,"gzip":true,"base_sha256":"","base_size":0,"chunks":[]}"""
-            }
+            return loadManifestForFile(file)?.second
+                ?: """{"version":1,"gzip":true,"base_sha256":"","base_size":0,"chunks":[]}"""
         }
 
         /**
@@ -518,6 +505,7 @@ class BridgeUpdateServer(
             OkHttpClient.Builder()
                 .connectTimeout(15, TimeUnit.SECONDS)
                 .readTimeout(180, TimeUnit.SECONDS)
+                .followRedirects(false)
                 .followSslRedirects(false)
                 .build()
         }
@@ -581,9 +569,9 @@ class BridgeUpdateServer(
                         showOtaNotification(context, "Downloading update…", progress = -1)
                         val req = Request.Builder().url(url).header("User-Agent", "ToneServer-Updater").build()
                         val md = MessageDigest.getInstance("SHA-256")
-                        ghHttp.newCall(req).execute().use { resp ->
+                        SharedHelpers.executeGithubWithAllowedRedirects(ghHttp, req, "ToneServer-Updater").use { resp ->
                             if (!resp.isSuccessful) error("http_${resp.code}")
-                            if (!resp.request.url.isHttps) error("non_https_redirect")
+                            if (!SharedHelpers.isAllowedGithubUrl(resp.request.url)) error("disallowed_redirect")
                             val body = resp.body ?: error("empty_body")
                             var lastPct = Int.MIN_VALUE
                             var lastNotifMs = 0L
@@ -662,23 +650,12 @@ class BridgeUpdateServer(
             val archive = pm.getPackageArchiveInfo(apkFile.absolutePath, flags) ?: return "invalid_apk"
             if (archive.packageName != context.packageName) return "package_mismatch"
             if (archive.longVersionCode < installed.longVersionCode) return "downgrade_rejected"
-            val instSigs = extractCertHashes(installed)
-            val archSigs = extractCertHashes(archive)
+            val instSigs = SharedHelpers.extractCertSha256Hashes(installed)
+            val archSigs = SharedHelpers.extractCertSha256Hashes(archive)
             if (certsMatch(instSigs, archSigs)) return null
             val i = instSigs.joinToString(",") { it.take(8) }.ifEmpty { "empty" }
             val a = archSigs.joinToString(",") { it.take(8) }.ifEmpty { "empty" }
             return "signature_mismatch (installed=$i, apk=$a)"
-        }
-
-        @Suppress("DEPRECATION")
-        private fun extractCertHashes(info: PackageInfo): Set<String> =
-            certHashes(info.signingInfo?.apkContentsSigners).ifEmpty { certHashes(info.signatures) }
-
-        private fun certHashes(sigs: Array<Signature>?): Set<String> {
-            if (sigs.isNullOrEmpty()) return emptySet()
-            return sigs.map { sig ->
-                MessageDigest.getInstance("SHA-256").digest(sig.toByteArray()).joinToString("") { "%02x".format(it) }
-            }.toSet()
         }
     }
 }

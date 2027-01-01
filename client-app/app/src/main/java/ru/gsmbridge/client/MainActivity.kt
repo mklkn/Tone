@@ -19,6 +19,7 @@ import android.text.TextUtils
 import android.text.TextWatcher
 import android.view.HapticFeedbackConstants
 import android.view.View
+import android.view.ViewGroup
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.ImageButton
@@ -89,6 +90,8 @@ class MainActivity : AppCompatActivity() {
     private var updatingCallAlertUi = false
     private var activeDialog: Dialog? = null
     private var activeHealthCheckSheet: HealthCheckSheet? = null
+    private var activeAudioCompatSheet: AudioCompatSheet? = null
+    private var activeChargeCompatSheet: ChargeCompatSheet? = null
     private var logListener: ((String) -> Unit)? = null
     private val logLines = ArrayDeque<String>()
     private var logDirtyWhileSelecting = false
@@ -177,6 +180,7 @@ class MainActivity : AppCompatActivity() {
                     syncConnModeFromService?.invoke()
                     updateController.refreshUpdateVersions()
                     activeHealthCheckSheet?.updateLive()
+                    activeChargeCompatSheet?.updateLive()
                 }
                 "turn_usage" -> connController?.refresh(forceFullRebind = false)
                 "update_available" -> updateController.refreshUpdateVersions()
@@ -198,6 +202,14 @@ class MainActivity : AppCompatActivity() {
                 }
                 "diag_sms" -> {
                     ClientService.consumeDiagSmsStatus()?.let { activeHealthCheckSheet?.onSmsReport(it) }
+                }
+                "audio_compat" -> {
+                    activeAudioCompatSheet?.updateLive()
+                    refreshAudioCompatAlertBanner()
+                }
+                "charge_compat" -> {
+                    activeChargeCompatSheet?.updateLive()
+                    refreshServerChargeLimitSwitch()
                 }
                 "server_logs" -> {
                     ClientService.consumeServerLogs()?.let { txt ->
@@ -795,7 +807,11 @@ class MainActivity : AppCompatActivity() {
             if (isUnread) row.unreadBadge.text = if (unread > 99) "99+" else unread.toString()
             row.avatar.text = name.firstOrNull { it.isLetterOrDigit() }?.uppercase() ?: "#"
             row.root.setOnClickListener { openSmsThread(itemSlot, addr) }
-            row.root.setOnLongClickListener { showSmsThreadActions(item); true }
+            row.root.setOnLongClickListener {
+                it.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                enterSelectionMode(1, smsSelectionKey(item))
+                true
+            }
         }
         findViewById<RecyclerView>(R.id.rvSmsThreads).apply {
             layoutManager = LinearLayoutManager(this@MainActivity)
@@ -855,7 +871,8 @@ class MainActivity : AppCompatActivity() {
                 setDialpadOpen(true)
             }
             row.root.setOnLongClickListener {
-                showContactActions(item)
+                it.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                enterSelectionMode(2, contactSelectionKey(item))
                 true
             }
         }
@@ -889,7 +906,10 @@ class MainActivity : AppCompatActivity() {
                 refreshSimButtons()
                 setDialpadOpen(true)
             },
-            onLongPress = { item -> showHistoryActions(item) },
+            onLongPress = { item ->
+                window.decorView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                enterSelectionMode(0, item.optString("call_id"))
+            },
             onToggleSelection = ::toggleSelectionKey
         )
         findViewById<RecyclerView>(R.id.rvHistory).apply {
@@ -919,6 +939,10 @@ class MainActivity : AppCompatActivity() {
                 selectedKeys.addAll(allKeys)
                 updateSelectionUi()
             }
+        }
+        findViewById<MaterialButton>(R.id.btnSelMore).apply {
+            MotionTokens.attachPressSquash(this, 0.96f)
+            setOnClickListener { handleSelectionMoreAction() }
         }
         findViewById<MaterialButton>(R.id.btnSelSecondary).apply {
             MotionTokens.attachPressSquash(this, 0.96f)
@@ -982,7 +1006,18 @@ class MainActivity : AppCompatActivity() {
         val allKeys = currentSelectionAdapterKeys()
         val allSelected = allKeys.isNotEmpty() && allKeys.all { it in selectedKeys }
         findViewById<MaterialButton>(R.id.btnSelAll).setText(if (allSelected) R.string.sel_none else R.string.sel_all)
+        val bottomBar = findViewById<ViewGroup>(R.id.selectionBottomBar)
+        val btnMore = findViewById<MaterialButton>(R.id.btnSelMore)
         val btnSec = findViewById<MaterialButton>(R.id.btnSelSecondary)
+        val showMore = selectedKeys.size == 1
+        if ((btnMore.visibility == View.VISIBLE) != showMore) {
+            if (bottomBar.visibility == View.VISIBLE) MotionTokens.beginExpandTransition(bottomBar)
+            btnMore.visibility = if (showMore) View.VISIBLE else View.GONE
+            (btnSec.layoutParams as? LinearLayout.LayoutParams)?.let { lp ->
+                lp.marginStart = if (showMore) (8 * resources.displayMetrics.density).toInt() else 0
+                btnSec.layoutParams = lp
+            }
+        }
         if (tab == 1) {
             btnSec.setText(R.string.sel_action_read)
             btnSec.setIconResource(R.drawable.ic_done_all)
@@ -1037,6 +1072,16 @@ class MainActivity : AppCompatActivity() {
             }
         }
         Toast.makeText(this, getString(R.string.sel_toast_deleted, pairs.size), Toast.LENGTH_SHORT).show()
+    }
+
+    private fun handleSelectionMoreAction() {
+        val tab = selectionTab ?: return
+        if (selectedKeys.size != 1) return
+        when (tab) {
+            0 -> historyAdapter.selectedItems(selectedKeys).firstOrNull()?.let { showHistoryActions(it) }
+            1 -> smsAdapter.selectedItems(selectedKeys).firstOrNull()?.let { showSmsThreadActions(it) }
+            2 -> contactsAdapter.selectedItems(selectedKeys).firstOrNull()?.let { showContactActions(it) }
+        }
     }
 
     private fun handleSelectionSecondaryAction() {
@@ -1146,22 +1191,28 @@ class MainActivity : AppCompatActivity() {
         val title = contactName ?: addr
         val subtitle = if (contactName != null && addr.isNotBlank() && addr != contactName) addr else null
         val hasUnread = item.optInt("unread_count", 0) > 0
-        val key = smsSelectionKey(item)
         trackDialog(
             ClientDialogs.showSmsThreadActions(
                 activity = this,
                 title = title,
                 subtitle = subtitle,
                 hasUnread = hasUnread,
-                onOpen = { openSmsThread(slot, addr) },
-                onMarkRead = { markSmsThreadsRead(listOf(slot to addr)) },
+                onOpen = {
+                    exitSelectionMode()
+                    openSmsThread(slot, addr)
+                },
+                onMarkRead = {
+                    exitSelectionMode()
+                    markSmsThreadsRead(listOf(slot to addr))
+                },
                 onCopy = {
+                    exitSelectionMode()
                     val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                     cm.setPrimaryClip(ClipData.newPlainText("Phone", addr))
                     Toast.makeText(this, getString(R.string.toast_copied_val, addr), Toast.LENGTH_SHORT).show()
                 },
-                onSelectMultiple = { enterSelectionMode(1, key) },
                 onDelete = {
+                    exitSelectionMode()
                     trackDialog(
                         MaterialAlertDialogBuilder(this)
                             .setTitle(getString(R.string.sms_clear_title))
@@ -1190,7 +1241,7 @@ class MainActivity : AppCompatActivity() {
         openSmsThread = ::openSmsThread,
         onContactChanged = ::onContactsModified,
         onHistoryChanged = ::refreshHistory,
-        onSelectMultiple = { enterSelectionMode(0, item.optString("call_id")) },
+        onActionPicked = { exitSelectionMode() },
         onDialogShown = { trackDialog(it) }
     )
 
@@ -1592,36 +1643,18 @@ class MainActivity : AppCompatActivity() {
             MotionTokens.animateChevron(ivLogChev, open)
         }
 
+        findViewById<ImageButton>(R.id.btnChargeCompat).setOnClickListener {
+            showChargeCompatWizard()
+        }
         findViewById<MaterialButton>(R.id.btnDiagHealthCheck).apply {
             MotionTokens.attachPressSquash(this, 0.96f)
             setOnClickListener { showConnectionHealthCheck() }
         }
-
-        findViewById<MaterialButton>(R.id.btnDiagIncoming).apply {
+        findViewById<MaterialButton>(R.id.btnDiagAudioCompat).apply {
             MotionTokens.attachPressSquash(this, 0.96f)
-            setOnClickListener {
-                if (ClientService.isToneRelayCallBlocked(prefs)) {
-                    MotionTokens.shakeError(this)
-                    Toast.makeText(this@MainActivity, getString(R.string.toast_tone_relay_no_turn), Toast.LENGTH_LONG).show()
-                } else if (ClientService.instance?.startDiagIncomingCall() != true) {
-                    MotionTokens.shakeError(this)
-                    Toast.makeText(this@MainActivity, getString(R.string.toast_server_offline), Toast.LENGTH_SHORT).show()
-                }
-            }
+            setOnClickListener { showAudioCompatWizard() }
         }
-
-        findViewById<MaterialButton>(R.id.btnDiagOutgoing).apply {
-            MotionTokens.attachPressSquash(this, 0.96f)
-            setOnClickListener {
-                if (ClientService.isToneRelayCallBlocked(prefs)) {
-                    MotionTokens.shakeError(this)
-                    Toast.makeText(this@MainActivity, getString(R.string.toast_tone_relay_no_turn), Toast.LENGTH_LONG).show()
-                } else if (ClientService.instance?.startDiagOutgoingCall() != true) {
-                    MotionTokens.shakeError(this)
-                    Toast.makeText(this@MainActivity, getString(R.string.toast_server_offline), Toast.LENGTH_SHORT).show()
-                }
-            }
-        }
+        refreshAudioCompatAlertBanner()
 
         findViewById<MaterialButton>(R.id.btnDiagSmsIncoming).apply {
             MotionTokens.attachPressSquash(this, 0.96f)
@@ -1817,6 +1850,33 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun showAudioCompatWizard() {
+        activeAudioCompatSheet?.dismiss()
+        val sheet = AudioCompatSheet(activity = this, prefs = prefs)
+        activeAudioCompatSheet = sheet
+        val dlg = sheet.show()
+        trackDialog(dlg) {
+            sheet.markDismissed()
+            if (activeAudioCompatSheet === sheet) activeAudioCompatSheet = null
+        }
+    }
+
+    private fun refreshAudioCompatAlertBanner() {
+        val tv = findViewById<TextView>(R.id.tvAudioCompatAlert) ?: return
+        tv.visibility = if (ClientService.pendingHardAudioFailure) View.VISIBLE else View.GONE
+    }
+
+    private fun showChargeCompatWizard() {
+        activeChargeCompatSheet?.dismiss()
+        val sheet = ChargeCompatSheet(activity = this)
+        activeChargeCompatSheet = sheet
+        val dlg = sheet.show()
+        trackDialog(dlg) {
+            sheet.markDismissed()
+            if (activeChargeCompatSheet === sheet) activeChargeCompatSheet = null
+        }
+    }
+
     private fun refreshServerChargeLimitSwitch() {
         val sw = findViewById<MaterialSwitch>(R.id.swServerChargeLimit)
         val chargePending = ClientService.pendingChargeLimitAction
@@ -1831,28 +1891,43 @@ class MainActivity : AppCompatActivity() {
         val chargeMode = t?.optString("charge_limit_mode")?.trim().orEmpty()
         val chargePaused = t?.optBoolean("charge_limit_paused", false) == true
         val isCharging = t?.optBoolean("is_charging", false) == true
+        val plugged = t?.optBoolean("battery_plugged", isCharging) == true
+        val flow = t?.optString("charge_current_flow")?.trim().orEmpty()
         val ivChargeSub = findViewById<ImageView>(R.id.ivChargeLimitSubIcon)
         val tvChargeSub = findViewById<TextView>(R.id.tvChargeLimitSub)
         val subRes = when {
             !prefs.serverChargeLimitEnabled || t == null -> null
             chargePaused && chargeMode == "discharge" -> R.string.charge_sub_discharge
             chargePaused && chargeMode == "idle" -> R.string.charge_sub_idle
-            !chargePaused && (isCharging || chargeMode.isNotEmpty()) -> R.string.charge_sub_charging
+            !chargePaused && !plugged -> R.string.charge_sub_on_battery
+            !chargePaused && plugged && flow == "IDLE_BYPASS" && !isCharging -> R.string.charge_sub_stalled
+            !chargePaused -> R.string.charge_sub_charging
             chargeMode == "discharge" -> R.string.charge_sub_discharge
             chargeMode == "idle" -> R.string.charge_sub_idle
-            else -> null
+            else -> R.string.charge_sub_charging
         }
+        val (lowerPct, upperPct) = ClientService.serverChargeProfile.limitsFromTelemetry(t)
+        val dynamicTitle = getString(R.string.sw_server_charge_limit_fmt, upperPct)
+        findViewById<TextView>(R.id.tvChargeLimitTitle).text = dynamicTitle
+        sw.contentDescription = dynamicTitle
         if (subRes != null) {
             val ma = if (t != null && t.has("battery_current_ma") && !t.isNull("battery_current_ma")) {
-                " · ${t.optInt("battery_current_ma")} mA"
+                val v = t.optInt("battery_current_ma")
+                " · ${if (v > 0) "+$v" else "$v"} mA"
             } else ""
-            tvChargeSub.text = getString(subRes, ma)
-            val isEcoMode = subRes == R.string.charge_sub_discharge || subRes == R.string.charge_sub_idle
-            ivChargeSub.setImageResource(if (isEcoMode) R.drawable.ic_eco else R.drawable.ic_bolt)
-            ivChargeSub.imageTintList = ContextCompat.getColorStateList(
-                this,
-                if (isEcoMode) R.color.success else R.color.primary
-            )
+            tvChargeSub.text = when (subRes) {
+                R.string.charge_sub_discharge -> getString(subRes, lowerPct, ma)
+                R.string.charge_sub_charging -> getString(subRes, upperPct, ma)
+                else -> getString(subRes, ma)
+            }
+            val (iconRes, tintRes) = when (subRes) {
+                R.string.charge_sub_discharge, R.string.charge_sub_idle -> R.drawable.ic_eco to R.color.success
+                R.string.charge_sub_stalled -> R.drawable.ic_warning to R.color.sim2
+                R.string.charge_sub_on_battery -> R.drawable.ic_battery_std to R.color.on_surface_muted
+                else -> R.drawable.ic_bolt to R.color.primary
+            }
+            ivChargeSub.setImageResource(iconRes)
+            ivChargeSub.imageTintList = ContextCompat.getColorStateList(this, tintRes)
             ivChargeSub.visibility = View.VISIBLE
         } else {
             ivChargeSub.visibility = View.GONE
@@ -2360,7 +2435,7 @@ class MainActivity : AppCompatActivity() {
         item = item,
         openSmsThread = ::openSmsThread,
         onContactChanged = ::onContactsModified,
-        onSelectMultiple = { enterSelectionMode(2, contactSelectionKey(item)) },
+        onActionPicked = { exitSelectionMode() },
         onDialogShown = { trackDialog(it) }
     )
 
@@ -2385,6 +2460,10 @@ class MainActivity : AppCompatActivity() {
         pendingAuthCancelSignal = null
         activeHealthCheckSheet?.dismiss()
         activeHealthCheckSheet = null
+        activeAudioCompatSheet?.dismiss()
+        activeAudioCompatSheet = null
+        activeChargeCompatSheet?.dismiss()
+        activeChargeCompatSheet = null
         activeDialog?.dismiss()
         activeDialog = null
         mainHandler.removeCallbacks(callBannerTick)

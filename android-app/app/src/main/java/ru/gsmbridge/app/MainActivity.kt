@@ -53,6 +53,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvPairInfo: TextView
     private lateinit var tvModeHint: TextView
     private lateinit var tvDiagInfo: TextView
+    private lateinit var tvAudioCompatSummary: TextView
+    private lateinit var swHwDlMute: MaterialSwitch
     private lateinit var tvLog: TextView
     private lateinit var etServerUrl: EditText
     private lateinit var etVpsPhoneToken: EditText
@@ -75,8 +77,10 @@ class MainActivity : AppCompatActivity() {
     private var advancedExpanded = false
     private var updatingChargeLimitUi = false
     private var updatingOemKillerUi = false
-    private val audioSelfTestRunning = AtomicBoolean(false)
+    private var updatingHwDlMuteUi = false
+    private val audioProbeRunning = AtomicBoolean(false)
     private val logListener: (String) -> Unit = { line -> appendLogSafe(line) }
+    private val audioCompatListener: () -> Unit = { runOnUiThread { if (!isFinishing && !isDestroyed) refreshStatus() } }
     private var pairRedeemedListener: (() -> Unit)? = null
     private var lastSyncedMode: String = ""
     private var syncingModeUi = false
@@ -112,6 +116,8 @@ class MainActivity : AppCompatActivity() {
         tvPairInfo = findViewById(R.id.tvPairInfo)
         tvModeHint = findViewById(R.id.tvModeHint)
         tvDiagInfo = findViewById(R.id.tvDiagInfo)
+        tvAudioCompatSummary = findViewById(R.id.tvAudioCompatSummary)
+        swHwDlMute = findViewById(R.id.swHwDlMute)
         tvLog = findViewById(R.id.tvLog)
         etServerUrl = findViewById(R.id.etServerUrl)
         etVpsPhoneToken = findViewById(R.id.etVpsPhoneToken)
@@ -150,6 +156,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         BridgeService.onLog = logListener
+        BridgeService.onAudioCompatChanged = audioCompatListener
         syncModeFromService()
         refreshPairInfo()
         refreshStatus()
@@ -507,68 +514,74 @@ class MainActivity : AppCompatActivity() {
             if (expanding) refreshStatus()
         }
 
-        findViewById<Button>(R.id.btnTestRx).apply {
+        findViewById<Button>(R.id.btnProbeAudioCompat).apply {
             MotionTokens.attachPressSquash(this, 0.96f)
             setOnClickListener {
-                if (!audioSelfTestRunning.compareAndSet(false, true)) return@setOnClickListener
-                tvLog.append("=== RX test (3s)... ===\n")
-                Thread {
-                    try {
-                        CallAudioSelfTest.runRxSelfTest { l -> appendLogSafe(l) }
-                    } finally {
-                        audioSelfTestRunning.set(false)
-                    }
-                }.start()
+                if (!audioProbeRunning.compareAndSet(false, true)) return@setOnClickListener
+                if (BridgeService.isRunning) {
+                    BridgeService.triggerAudioCompatProbe(applyRecommended = false)
+                    audioProbeRunning.set(false)
+                    Toast.makeText(this@MainActivity, getString(R.string.toast_audio_compat_probing), Toast.LENGTH_SHORT).show()
+                } else {
+                    val appCtx = applicationContext
+                    Thread {
+                        try {
+                            val caps = AudioCompatProber.probeCapabilities(appCtx, safeToOpenAudioRecord = BridgeInCallService.currentCall == null)
+                            config.serverAudioCapabilities = caps
+                            if (!config.hasExplicitServerAudioProfile) {
+                                config.serverAudioProfile = ru.gsmbridge.shared.AudioCompatEngine.recommendInitialServerProfile(caps)
+                            }
+                            runOnUiThread {
+                                if (!isFinishing && !isDestroyed) {
+                                    refreshStatus()
+                                    Toast.makeText(this@MainActivity, getString(R.string.toast_audio_compat_probed), Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        } finally {
+                            audioProbeRunning.set(false)
+                        }
+                    }.start()
+                }
             }
         }
-        findViewById<Button>(R.id.btnTestTx).apply {
+        findViewById<Button>(R.id.btnResetAudioCompat).apply {
             MotionTokens.attachPressSquash(this, 0.96f)
             setOnClickListener {
-                if (!audioSelfTestRunning.compareAndSet(false, true)) return@setOnClickListener
-                tvLog.append("=== TX test (48k stereo -> TELEPHONY_TX)... ===\n")
-                val appCtx = applicationContext
-                Thread {
-                    try {
-                        CallAudioSelfTest.runTxSelfTest(appCtx) { l -> appendLogSafe(l) }
-                    } finally {
-                        audioSelfTestRunning.set(false)
+                if (BridgeService.isRunning) {
+                    BridgeService.triggerAudioCompatReset()
+                    Toast.makeText(this@MainActivity, getString(R.string.toast_audio_compat_reset), Toast.LENGTH_SHORT).show()
+                } else {
+                    val caps = config.serverAudioCapabilities
+                    config.serverAudioProfile = if (caps != null) {
+                        ru.gsmbridge.shared.AudioCompatEngine.recommendInitialServerProfile(caps)
+                    } else {
+                        ru.gsmbridge.shared.ServerAudioProfile()
                     }
-                }.start()
+                    refreshStatus()
+                    Toast.makeText(this@MainActivity, getString(R.string.toast_audio_compat_reset), Toast.LENGTH_SHORT).show()
+                }
             }
         }
-        findViewById<MaterialSwitch>(R.id.swHwDlMute).apply {
+        swHwDlMute.apply {
             isChecked = config.hwDlMuteEnabled
             setOnCheckedChangeListener { _, checked ->
-                config.hwDlMuteEnabled = checked
+                if (updatingHwDlMuteUi) return@setOnCheckedChangeListener
+                val nextSilence = if (checked) {
+                    ru.gsmbridge.shared.AudioCompatConstants.SILENCE_MTK_HAL
+                } else {
+                    ru.gsmbridge.shared.AudioCompatConstants.SILENCE_AOSP_ONLY
+                }
+                config.serverAudioProfile = config.serverAudioProfile.copy(silenceMode = nextSilence, autoAdapted = false)
                 if (!checked) {
                     BridgeInCallService.resetHalMutes(this@MainActivity)
                     tvLog.append("HAL DL/UL_Mute disabled (reset to 0)\n")
                 } else {
                     if (BridgeInCallService.currentCall != null && config.routingMode != "phone_and_pc") {
-                        runCatching {
-                            val am = getSystemService(AUDIO_SERVICE) as AudioManager
-                            am.setParameters("Set_SpeechCall_DL_Mute=1")
-                            am.setParameters("Set_SpeechCall_UL_Mute=1")
-                        }
-                        BridgeInCallService.instance?.setPhoneMicMuted(true)
+                        BridgeInCallService.instance?.reapplySilentAudioIfActive()
                     }
                     tvLog.append("HAL DL/UL_Mute enabled\n")
                 }
-            }
-        }
-        findViewById<Button>(R.id.btnTestSilentRx).apply {
-            MotionTokens.attachPressSquash(this, 0.96f)
-            setOnClickListener {
-                if (!audioSelfTestRunning.compareAndSet(false, true)) return@setOnClickListener
-                tvLog.append("=== Silence test (DL_Mute=0 vs DL_Mute=1)... ===\n")
-                val appCtx = applicationContext
-                Thread {
-                    try {
-                        CallAudioSelfTest.runSilentRxCheck(appCtx) { l -> appendLogSafe(l) }
-                    } finally {
-                        audioSelfTestRunning.set(false)
-                    }
-                }.start()
+                refreshStatus()
             }
         }
         findViewById<Button>(R.id.btnCopyLog).setOnClickListener {
@@ -984,18 +997,18 @@ class MainActivity : AppCompatActivity() {
             swOem.isChecked = config.oemKillerDisabled
             updatingOemKillerUi = false
         }
-        val baseCharge = getString(R.string.sw_charge_limit)
+        val chargeProf = config.chargeControlProfile.normalized()
+        val baseCharge = getString(R.string.sw_charge_limit_fmt, chargeProf.upperLimitPct)
         val paused = BridgeService.lastChargeLimitPaused ?: config.chargeLimitPausedState
         val modeStr = BridgeService.lastChargeLimitMode.ifBlank { config.chargeLimitModeState }
-        val statusRes = when {
+        val statusText = when {
             !config.chargeLimitEnabled -> null
-            paused == true && modeStr == "discharge" -> R.string.charge_status_discharge
-            paused == true && modeStr == "idle" -> R.string.charge_status_idle
-            paused == false && modeStr.isNotEmpty() -> R.string.charge_status_charging
-            else -> null
+            paused == true && modeStr == "discharge" -> getString(R.string.charge_status_discharge, chargeProf.lowerLimitPct)
+            paused == true && modeStr == "idle" -> getString(R.string.charge_status_idle)
+            else -> getString(R.string.charge_status_charging, chargeProf.upperLimitPct)
         }
-        if (statusRes != null) {
-            val full = "$baseCharge | ${getString(statusRes)}"
+        if (statusText != null) {
+            val full = "$baseCharge | $statusText"
             val span = android.text.SpannableString(full)
             val muted = ContextCompat.getColor(this, R.color.on_surface_muted)
             span.setSpan(android.text.style.ForegroundColorSpan(muted), baseCharge.length, full.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
@@ -1025,6 +1038,31 @@ class MainActivity : AppCompatActivity() {
             if (capOk) "OK" else no,
             if (routeOk) "OK" else no
         )
+        val audioProfile = config.serverAudioProfile
+        val audioCaps = config.serverAudioCapabilities
+        val lastReport = config.lastCallAudioReport
+        val capLine = if (audioCaps != null) {
+            val ratesText = if (audioCaps.telephonyTxRates.isNotEmpty()) {
+                audioCaps.telephonyTxRates.joinToString("/") { "${it / 1000}k" }
+            } else "auto"
+            val chText = when {
+                audioCaps.telephonyTxStereo && audioCaps.telephonyTxMono -> "stereo/mono"
+                audioCaps.telephonyTxStereo -> "stereo"
+                else -> "mono"
+            }
+            "SoC: ${audioCaps.socFamily.uppercase()} · TELEPHONY_TX: ${if (audioCaps.hasTelephonyTxDevice) "OK ($ratesText, $chText)" else no}"
+        } else {
+            getString(R.string.audio_compat_not_probed)
+        }
+        val issueSuffix = if (lastReport != null && lastReport.detectedIssues.isNotEmpty()) {
+            "\n⚠ ${lastReport.detectedIssues.joinToString(", ")}"
+        } else ""
+        tvAudioCompatSummary.text = "$capLine\n${audioProfile.shortSummary()}$issueSuffix"
+        if (swHwDlMute.isChecked != config.hwDlMuteEnabled) {
+            updatingHwDlMuteUi = true
+            swHwDlMute.isChecked = config.hwDlMuteEnabled
+            updatingHwDlMuteUi = false
+        }
         llTailscaleHint.visibility = if (config.mode == "p2p" && BridgeConfig.detectTailscaleIp() == null) View.VISIBLE else View.GONE
     }
 
@@ -1061,6 +1099,9 @@ class MainActivity : AppCompatActivity() {
         pairRedeemedListener = null
         if (BridgeService.onLog === logListener) {
             BridgeService.onLog = null
+        }
+        if (BridgeService.onAudioCompatChanged === audioCompatListener) {
+            BridgeService.onAudioCompatChanged = null
         }
         super.onDestroy()
     }

@@ -59,6 +59,7 @@
     <string name="card_setup_power">Настройка и питание 24/7</string>
     <string name="btn_open_setup">Мастер настройки и разрешений</string>
     <string name="sw_charge_limit" formatted="false">Зарядка до 80%</string>
+    <string name="sw_charge_limit_fmt">Зарядка до %1$d%%</string>
     <string name="btn_sync_now">Синхронизировать звонки / SMS / контакты</string>
 
     <!-- Settings: Theme & Language -->
@@ -74,11 +75,14 @@
     <!-- Settings: Diagnostics (collapsed by default) -->
     <string name="card_diagnostics">Диагностика и журнал</string>
     <string name="diag_info_fmt">Платформа: %1$s · %2$s\nPriv-app: RX(CAP)=%3$s · TX(ROUTE)=%4$s</string>
-    <string name="diag_audio_label">Проверка звука (во время звонка)</string>
-    <string name="btn_test_rx">Тест RX (3с)</string>
-    <string name="btn_test_tx">Тест TX (2/3)</string>
+    <string name="diag_audio_label">Аудио-совместимость</string>
+    <string name="btn_probe_audio_compat">Определить профиль</string>
+    <string name="btn_reset_audio_compat">Сбросить на авто</string>
+    <string name="audio_compat_not_probed">Профиль железа ещё не определён</string>
+    <string name="toast_audio_compat_probing">Проверяю аудио-политику устройства…</string>
+    <string name="toast_audio_compat_probed">Параметры железа обновлены</string>
+    <string name="toast_audio_compat_reset">Аудио-профиль сброшен на авто</string>
     <string name="sw_hw_dl_mute">Аппаратное глушение динамика и микрофона (MediaTek HAL DL/UL_Mute)</string>
-    <string name="btn_test_silent">Тест тишины (DL_Mute)</string>
     <string name="card_log">Логи</string>
     <string name="btn_copy_short">Копировать</string>
     <string name="btn_clear_short">Очистить</string>
@@ -152,8 +156,8 @@
     <string name="server_backup_fmt">Резерв: %1$s ✓</string>
     <string name="server_backup_wait">проверка…</string>
     <string name="server_backup_err">нет доступа</string>
-    <string name="charge_status_discharge" formatted="false">режим: разряд до 60%</string>
-    <string name="charge_status_charging" formatted="false">режим: заряд до 80%</string>
+    <string name="charge_status_discharge">режим: разряд до %1$d%%</string>
+    <string name="charge_status_charging">режим: заряд до %1$d%%</string>
     <string name="charge_status_idle">режим: обход USB</string>
 
     <!-- Foreground service notifications -->

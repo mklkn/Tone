@@ -1,6 +1,6 @@
 id=gsmbridge_privapp
 name=Tone Server Priv-App Permissions
-version=v1.1.2
-versionCode=27
+version=v1.1.3
+versionCode=28
 author=mklkn
-description=System priv-app permissions and WebRTC call audio routing for Tone Server v1.1.2.
+description=System priv-app permissions and WebRTC call audio routing for Tone Server v1.1.3.

@@ -430,6 +430,28 @@ class ClientPrefs(context: Context) {
         get() = prefs.getString("server_device_model", "")?.trim().orEmpty()
         set(v) = prefs.edit().putString("server_device_model", v.trim()).apply()
 
+    var clientAudioProfile: ru.gsmbridge.shared.ClientAudioProfile
+        get() {
+            val saved = ru.gsmbridge.shared.ClientAudioProfile.fromJsonString(
+                prefs.getString("client_audio_profile_json", null)
+            )
+            if (saved != null) return saved
+            val socMfg = if (android.os.Build.VERSION.SDK_INT >= 31) android.os.Build.SOC_MANUFACTURER.orEmpty() else ""
+            val socModel = if (android.os.Build.VERSION.SDK_INT >= 31) android.os.Build.SOC_MODEL.orEmpty() else ""
+            val soc = ru.gsmbridge.shared.AudioCompatEngine.detectSocFamily(
+                android.os.Build.HARDWARE.orEmpty(),
+                android.os.Build.BOARD.orEmpty(),
+                socMfg,
+                socModel
+            )
+            return ru.gsmbridge.shared.AudioCompatEngine.recommendInitialClientProfile(
+                romFamily = SharedHelpers.detectRomFamily(),
+                socFamily = soc,
+                sdkInt = android.os.Build.VERSION.SDK_INT
+            )
+        }
+        set(v) = prefs.edit().putString("client_audio_profile_json", v.toJson().toString()).apply()
+
     var activeProfileId: String
         get() = prefs.getString("active_profile_id", "")?.trim().orEmpty()
         set(v) = prefs.edit().putString("active_profile_id", v.trim()).apply()
@@ -836,6 +858,7 @@ class ClientPrefs(context: Context) {
             serverChargeLimitEnabled = serverChargeLimitEnabled,
             serverOemKillerDisabled = serverOemKillerDisabled,
             serverDeviceModel = serverDeviceModel,
+            clientAudioProfile = clientAudioProfile,
             secrets = ProfileSecrets(
                 p2pToken = token,
                 mqttToken = mqttToken,
@@ -901,6 +924,7 @@ class ClientPrefs(context: Context) {
                 ed.putBoolean("server_charge_limit_enabled", resolved.serverChargeLimitEnabled)
                 ed.putBoolean("server_oem_killer_disabled", resolved.serverOemKillerDisabled)
                 ed.putString("server_device_model", resolved.serverDeviceModel.trim())
+                ed.putString("client_audio_profile_json", resolved.clientAudioProfile.toJson().toString())
 
                 ed.remove("cf_api_token")
                 if (sealedCfApi != null) ed.putString("cf_api_token_enc", sealedCfApi) else ed.remove("cf_api_token_enc")

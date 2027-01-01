@@ -169,7 +169,7 @@ class BridgeLogicTest {
         assertTrue(enablePreferred.contains("echo '0 0' > '/proc/mtk_battery_cmd/current_cmd'"))
         assertTrue(enablePreferred.contains("echo '0' > '/sys/class/power_supply/battery/batt_slate_mode'"))
         assertTrue(enablePreferred.contains("OK:$mtkKey"))
-        assertFalse(enablePreferred.contains("battery/input_suspend"))
+        assertFalse(enablePreferred.contains("/sys/class/power_supply/battery/input_suspend"))
         assertFalse(enablePreferred.contains("prioritize_batt_idle_mode=false"))
         assertTrue(enablePreferred.contains("OK:acc#discharge"))
         assertTrue(
@@ -662,5 +662,165 @@ class BridgeLogicTest {
             cooldownTypes = setOf("cf")
         )
         assertEquals("mqtt", pick4?.id)
+    }
+
+    @Test
+    fun inCallSilenceAction_separatesRingingFromLiveCall() {
+        assertEquals(
+            BridgeInCallService.SilenceAction.NONE,
+            BridgeInCallService.resolveSilenceAction("phone_and_pc", listOf(android.telecom.Call.STATE_ACTIVE), false)
+        )
+        assertEquals(
+            BridgeInCallService.SilenceAction.NONE,
+            BridgeInCallService.resolveSilenceAction("pc_only_silent", emptyList(), false)
+        )
+        // Incoming ringing must only silence the ringer (never apply in-call HAL DL/UL mutes before MODE_IN_CALL)
+        assertEquals(
+            BridgeInCallService.SilenceAction.RINGER_ONLY,
+            BridgeInCallService.resolveSilenceAction("pc_only_silent", listOf(android.telecom.Call.STATE_RINGING), false)
+        )
+        assertEquals(
+            BridgeInCallService.SilenceAction.NONE,
+            BridgeInCallService.resolveSilenceAction("pc_only_ring", listOf(android.telecom.Call.STATE_RINGING), false)
+        )
+        // Answering transitions into IN_CALL silence immediately so Telecom mute resets are caught
+        assertEquals(
+            BridgeInCallService.SilenceAction.IN_CALL,
+            BridgeInCallService.resolveSilenceAction("pc_only_silent", listOf(android.telecom.Call.STATE_RINGING), true)
+        )
+        assertEquals(
+            BridgeInCallService.SilenceAction.IN_CALL,
+            BridgeInCallService.resolveSilenceAction("pc_only_ring", listOf(android.telecom.Call.STATE_DIALING), false)
+        )
+        assertEquals(
+            BridgeInCallService.SilenceAction.IN_CALL,
+            BridgeInCallService.resolveSilenceAction("pc_only_silent", listOf(android.telecom.Call.STATE_ACTIVE), false)
+        )
+    }
+
+    @Test
+    fun halSpeechMutes_requireInCallModeAndRefreshCachedDriverOnActive() {
+        assertFalse(BridgeInCallService.shouldApplyHalSpeechMutes(true, android.media.AudioManager.MODE_NORMAL))
+        assertFalse(BridgeInCallService.shouldApplyHalSpeechMutes(true, android.media.AudioManager.MODE_RINGTONE))
+        assertFalse(BridgeInCallService.shouldApplyHalSpeechMutes(false, android.media.AudioManager.MODE_IN_CALL))
+        assertTrue(BridgeInCallService.shouldApplyHalSpeechMutes(true, android.media.AudioManager.MODE_IN_CALL))
+
+        val steadyCalls = mutableListOf<String>()
+        BridgeInCallService.applyHalSpeechMutesWith(
+            forceRefresh = false,
+            muteUplink = true,
+            setMicMute = { steadyCalls += "mic=$it" }
+        ) { steadyCalls += it }
+        assertEquals(
+            listOf("Set_SpeechCall_DL_Mute=1", "mic=true", "Set_SpeechCall_UL_Mute=1"),
+            steadyCalls
+        )
+
+        val refreshCalls = mutableListOf<String>()
+        BridgeInCallService.applyHalSpeechMutesWith(
+            forceRefresh = true,
+            muteUplink = true,
+            setMicMute = { refreshCalls += "mic=$it" }
+        ) { refreshCalls += it }
+        assertEquals(
+            listOf(
+                "Set_SpeechCall_DL_Mute=0",
+                "mic=false",
+                "Set_SpeechCall_DL_Mute=1",
+                "mic=true",
+                "Set_SpeechCall_UL_Mute=1"
+            ),
+            refreshCalls
+        )
+
+        val userUnmutedCalls = mutableListOf<String>()
+        BridgeInCallService.applyHalSpeechMutesWith(
+            forceRefresh = true,
+            muteUplink = false,
+            setMicMute = { userUnmutedCalls += "mic=$it" }
+        ) { userUnmutedCalls += it }
+        assertEquals(
+            listOf("Set_SpeechCall_DL_Mute=0", "Set_SpeechCall_DL_Mute=1"),
+            userUnmutedCalls
+        )
+    }
+
+    @Test
+    fun muteStreamSafely_neverUnmutesAlreadyMutedStream() {
+        val actions = mutableListOf<String>()
+        // Already muted stream with minVolume=1 must not call setStreamVolume(1) (which unmutes on Android 10)
+        BridgeInCallService.muteStreamSafely(
+            isAlreadyMuted = true,
+            currentVolume = 1,
+            minVolume = 1,
+            setVolume = { actions += "set=$it" },
+            muteStream = { actions += "mute" }
+        )
+        assertEquals(emptyList<String>(), actions)
+
+        // Unmuted stream above minVolume drops to minVolume first, then mutes
+        BridgeInCallService.muteStreamSafely(
+            isAlreadyMuted = false,
+            currentVolume = 5,
+            minVolume = 1,
+            setVolume = { actions += "set=$it" },
+            muteStream = { actions += "mute" }
+        )
+        assertEquals(listOf("set=1", "mute"), actions)
+
+        // Unmuted stream already at minVolume skips redundant setStreamVolume and mutes directly
+        actions.clear()
+        BridgeInCallService.muteStreamSafely(
+            isAlreadyMuted = false,
+            currentVolume = 1,
+            minVolume = 1,
+            setVolume = { actions += "set=$it" },
+            muteStream = { actions += "mute" }
+        )
+        assertEquals(listOf("mute"), actions)
+    }
+
+    @Test
+    fun shouldReassertTelecomMute_catchesAnswerUnmuteRaceWithoutOverridingUser() {
+        assertTrue(
+            BridgeInCallService.shouldReassertTelecomMute(
+                routingMode = "pc_only_silent",
+                userOverrodeMicMute = false,
+                telecomIsMuted = false,
+                action = BridgeInCallService.SilenceAction.IN_CALL
+            )
+        )
+        assertFalse(
+            BridgeInCallService.shouldReassertTelecomMute(
+                routingMode = "pc_only_silent",
+                userOverrodeMicMute = true,
+                telecomIsMuted = false,
+                action = BridgeInCallService.SilenceAction.IN_CALL
+            )
+        )
+        assertFalse(
+            BridgeInCallService.shouldReassertTelecomMute(
+                routingMode = "pc_only_silent",
+                userOverrodeMicMute = false,
+                telecomIsMuted = true,
+                action = BridgeInCallService.SilenceAction.IN_CALL
+            )
+        )
+        assertFalse(
+            BridgeInCallService.shouldReassertTelecomMute(
+                routingMode = "pc_only_silent",
+                userOverrodeMicMute = false,
+                telecomIsMuted = false,
+                action = BridgeInCallService.SilenceAction.RINGER_ONLY
+            )
+        )
+        assertFalse(
+            BridgeInCallService.shouldReassertTelecomMute(
+                routingMode = "phone_and_pc",
+                userOverrodeMicMute = false,
+                telecomIsMuted = false,
+                action = BridgeInCallService.SilenceAction.IN_CALL
+            )
+        )
     }
 }

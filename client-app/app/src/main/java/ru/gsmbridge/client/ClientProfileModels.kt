@@ -2,6 +2,7 @@ package ru.gsmbridge.client
 
 import org.json.JSONArray
 import org.json.JSONObject
+import ru.gsmbridge.shared.ClientAudioProfile
 import ru.gsmbridge.shared.SharedHelpers
 import ru.gsmbridge.shared.TransportProfile
 import ru.gsmbridge.shared.TurnProfile
@@ -213,6 +214,7 @@ data class ClientProfileSnapshot(
     val serverChargeLimitEnabled: Boolean = true,
     val serverOemKillerDisabled: Boolean = false,
     val serverDeviceModel: String = "",
+    val clientAudioProfile: ClientAudioProfile = ClientAudioProfile(),
     val secrets: ProfileSecrets = ProfileSecrets()
 ) {
     fun summaryChannels(): List<String> {
@@ -522,6 +524,7 @@ object ClientProfileCodec {
             put("server_charge_limit_enabled", clean.serverChargeLimitEnabled)
             put("server_oem_killer_disabled", clean.serverOemKillerDisabled)
             put("server_device_model", clean.serverDeviceModel)
+            put("client_audio_profile", clean.clientAudioProfile.toJson())
             put("transport_profiles", transportsArr)
             put("turn_profiles", turnsArr)
         }
@@ -744,6 +747,16 @@ object ClientProfileCodec {
         val serverChargeLimitEnabled = readBool("server_charge_limit_enabled", defaults.serverChargeLimitEnabled)
         val serverOemKillerDisabled = readBool("server_oem_killer_disabled", defaults.serverOemKillerDisabled)
         val serverDeviceModel = readString("server_device_model", defaults.serverDeviceModel)
+        val clientAudioProfile = if (!o.has("client_audio_profile") || o.isNull("client_audio_profile")) {
+            defaults.clientAudioProfile
+        } else {
+            val rawCap = o.opt("client_audio_profile")
+            if (rawCap is JSONObject) ClientAudioProfile.fromJson(rawCap)
+            else {
+                sanitized++
+                defaults.clientAudioProfile
+            }
+        }
 
         val transportProfiles = mutableListOf<TransportProfile>()
         if (o.has("transport_profiles") && !o.isNull("transport_profiles")) {
@@ -810,6 +823,7 @@ object ClientProfileCodec {
             serverChargeLimitEnabled = serverChargeLimitEnabled,
             serverOemKillerDisabled = serverOemKillerDisabled,
             serverDeviceModel = serverDeviceModel,
+            clientAudioProfile = clientAudioProfile,
             secrets = ProfileSecrets()
         )
         return snapshot to sanitized

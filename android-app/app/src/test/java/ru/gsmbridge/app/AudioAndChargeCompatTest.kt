@@ -1,0 +1,512 @@
+package ru.gsmbridge.app
+
+import android.media.AudioAttributes
+import android.media.MediaRecorder
+import kotlinx.coroutines.runBlocking
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import ru.gsmbridge.shared.AudioCompatConstants
+import ru.gsmbridge.shared.AudioCompatEngine
+import ru.gsmbridge.shared.CallAudioReport
+import ru.gsmbridge.shared.ChargeCapabilities
+import ru.gsmbridge.shared.ChargeCompatConstants
+import ru.gsmbridge.shared.ChargeCompatEngine
+import ru.gsmbridge.shared.ChargeControlProfile
+import ru.gsmbridge.shared.ChargeNodeInfo
+import ru.gsmbridge.shared.ClientAudioProfile
+import ru.gsmbridge.shared.CurrentFlow
+import ru.gsmbridge.shared.DeviceAudioCapabilities
+import ru.gsmbridge.shared.ServerAudioProfile
+import ru.gsmbridge.shared.SharedHelpers
+
+class AudioAndChargeCompatTest {
+
+    @Test
+    fun detectSocFamily_identifiesMajorAndroidVendors() {
+        assertEquals(AudioCompatConstants.SOC_MTK, AudioCompatEngine.detectSocFamily("mt6785", "begonia"))
+        assertEquals(AudioCompatConstants.SOC_QCOM, AudioCompatEngine.detectSocFamily("qcom", "kalama", "Qualcomm"))
+        assertEquals(AudioCompatConstants.SOC_EXYNOS, AudioCompatEngine.detectSocFamily("exynos2100", "universal2100"))
+        assertEquals(AudioCompatConstants.SOC_TENSOR, AudioCompatEngine.detectSocFamily("zuma", "shiba", "Google"))
+        assertEquals(AudioCompatConstants.SOC_KIRIN, AudioCompatEngine.detectSocFamily("kirin990", "hi3690"))
+        assertEquals(AudioCompatConstants.SOC_OTHER, AudioCompatEngine.detectSocFamily("generic", "emu"))
+    }
+
+    @Test
+    fun parseAudioPolicyCapabilities_extractsIncallMusicRatesAndMonoOnly() {
+        val xml = """
+            <mixPort name="incall_music_uplink" role="source">
+                <profile name="" format="AUDIO_FORMAT_PCM_16_BIT"
+                         samplingRates="8000,16000"
+                         channelMasks="AUDIO_CHANNEL_OUT_MONO"/>
+            </mixPort>
+            <devicePort tagName="Telephony Tx" type="AUDIO_DEVICE_OUT_TELEPHONY_TX" role="sink">
+            </devicePort>
+        """.trimIndent()
+
+        val summary = AudioCompatEngine.parseAudioPolicyCapabilities(xml)
+        assertTrue(summary.hasIncallMusicProfile)
+        assertTrue(summary.hasTelephonyTxPort)
+        assertEquals(listOf(8000, 16000), summary.rates)
+        assertTrue(summary.supportsMono)
+        assertFalse(summary.supportsStereo)
+    }
+
+    @Test
+    fun parseFlingerAndAudioDumps_detectCallMutingAndGainInf() {
+        val audioDump = """
+            01-01 12:00:01:000 new player piid:101 uid/pid:10234/5678
+            01-01 12:00:02:000 call: muting player piid:101 u/pid:10234/5678
+        """.trimIndent()
+        assertTrue(AudioCompatEngine.parseAudioCallMuted(audioDump, uid = 10234, pid = 5678))
+        assertFalse(AudioCompatEngine.parseAudioCallMuted(audioDump, uid = 99999, pid = 1111))
+        // Prefix collision regression: uid=1023 or pid=567 must NOT match u/pid:10234/5678!
+        assertFalse(AudioCompatEngine.parseAudioCallMuted(audioDump, uid = 1023, pid = 567))
+
+        val flingerDump = """
+            Output thread 0xb400007a, name AudioOut_25, tid 4100, type 0 (MIXER)
+            AudioStreamOut flags: AUDIO_OUTPUT_FLAG_INCALL_MUSIC
+            Track 42 uid 10234 gainDb=-inf
+        """.trimIndent()
+        assertTrue(AudioCompatEngine.parseFlingerTxGainInf(flingerDump, uid = 10234))
+        assertFalse(AudioCompatEngine.parseFlingerTxGainInf(flingerDump, uid = 10999))
+    }
+
+    @Test
+    fun recommendInitialServerProfile_adaptsToMtkVsSamsungMonoVsVoiceCallFallback() {
+        val redmiCaps = DeviceAudioCapabilities(
+            socFamily = AudioCompatConstants.SOC_MTK,
+            romFamily = "MIUI/HyperOS",
+            hasTelephonyTxDevice = true,
+            telephonyTxRates = listOf(16000, 48000),
+            telephonyTxStereo = true,
+            telephonyTxMono = true,
+            voiceDownlinkOk = true
+        )
+        val redmiProf = AudioCompatEngine.recommendInitialServerProfile(redmiCaps)
+        assertEquals(AudioCompatConstants.RX_VOICE_DOWNLINK, redmiProf.rxSource)
+        assertEquals(48_000, redmiProf.txSampleRate)
+        assertTrue(redmiProf.txStereo)
+        assertTrue(redmiProf.afterAnswerFreshTrack)
+        assertEquals(AudioCompatConstants.SILENCE_MTK_HAL, redmiProf.silenceMode)
+
+        val samsungMonoCaps = DeviceAudioCapabilities(
+            socFamily = AudioCompatConstants.SOC_EXYNOS,
+            romFamily = "OneUI",
+            hasTelephonyTxDevice = true,
+            telephonyTxRates = listOf(8000, 16000),
+            telephonyTxStereo = false,
+            telephonyTxMono = true,
+            voiceDownlinkOk = false,
+            voiceCallOk = true
+        )
+        val samsungProf = AudioCompatEngine.recommendInitialServerProfile(samsungMonoCaps)
+        assertEquals(AudioCompatConstants.RX_VOICE_CALL, samsungProf.rxSource)
+        assertEquals(16_000, samsungProf.txSampleRate)
+        assertFalse(samsungProf.txStereo)
+        assertEquals(AudioCompatConstants.SILENCE_AOSP_ONLY, samsungProf.silenceMode)
+    }
+
+    @Test
+    fun buildCandidateQueue_prioritizesHardFailureFixesAndSkipsTriedProfiles() {
+        val srv = ServerAudioProfile(afterAnswerFreshTrack = false)
+        val cli = ClientAudioProfile()
+        val hardReport = CallAudioReport(
+            durationSec = 10,
+            txCallMuted = true,
+            rxInitError = "AudioRecord init failed",
+            serverProfileUsed = srv
+        ).withAnalyzedIssues()
+
+        assertTrue(hardReport.hasHardTechnicalFailure())
+        assertTrue(AudioCompatConstants.ISSUE_TX_CALL_MUTED in hardReport.detectedIssues)
+        assertTrue(AudioCompatConstants.ISSUE_RX_INIT_FAILED in hardReport.detectedIssues)
+
+        val autoQueue = AudioCompatEngine.buildCandidateQueue(
+            caps = null,
+            currentServer = srv,
+            currentClient = cli,
+            symptom = AudioCompatConstants.SYMPTOM_AUTO_HARD_FAIL,
+            report = hardReport
+        )
+        assertTrue(autoQueue.isNotEmpty())
+        assertTrue(autoQueue.any { it.reasonCode == AudioCompatConstants.REASON_RX_VOICE_CALL })
+        assertTrue(autoQueue.any { it.reasonCode == AudioCompatConstants.REASON_ENABLE_AFTER_ANSWER })
+
+        // Passing already-tried key excludes it from next suggestions.
+        val firstKey = autoQueue.first().pairKey(srv, cli)
+        val nextQueue = AudioCompatEngine.buildCandidateQueue(
+            caps = null,
+            currentServer = srv,
+            currentClient = cli,
+            symptom = AudioCompatConstants.SYMPTOM_AUTO_HARD_FAIL,
+            report = hardReport,
+            triedKeys = setOf(firstKey)
+        )
+        assertTrue(nextQueue.none { it.pairKey(srv, cli) == firstKey })
+    }
+
+    @Test
+    fun anonymizedAudioReportJson_isValidAndContainsNoPiiKeys() {
+        val json = AudioCompatEngine.buildAnonymizedReportJson(
+            caps = DeviceAudioCapabilities(deviceModel = "SM-S911B", socFamily = AudioCompatConstants.SOC_QCOM),
+            serverProfile = ServerAudioProfile(),
+            clientProfile = ClientAudioProfile(),
+            lastReport = CallAudioReport(callIdShort = "abcdef12", direction = "incoming", durationSec = 15),
+            clientModel = "Pixel 8",
+            clientManufacturer = "Google",
+            clientRom = "AOSP",
+            clientSoc = AudioCompatConstants.SOC_TENSOR,
+            clientSdk = 34,
+            clientVersion = "1.1.3",
+            serverVersion = "1.1.3"
+        )
+        val obj = JSONObject(json)
+        assertEquals("tone_audio_compat_v1", obj.getString("schema"))
+        assertFalse(json.contains("remote_number"))
+        assertFalse(json.contains("contact_name"))
+    }
+
+    @Test
+    fun webRtcBridgeHelpers_mapAudioProfilesAndDeferPolicyCorrectly() {
+        assertEquals(MediaRecorder.AudioSource.VOICE_DOWNLINK, WebRtcBridge.resolveAudioSource(AudioCompatConstants.RX_VOICE_DOWNLINK))
+        assertEquals(MediaRecorder.AudioSource.VOICE_CALL, WebRtcBridge.resolveAudioSource(AudioCompatConstants.RX_VOICE_CALL))
+        assertEquals(MediaRecorder.AudioSource.VOICE_COMMUNICATION, WebRtcBridge.resolveAudioSource(AudioCompatConstants.RX_VOICE_COMMUNICATION))
+
+        assertEquals(AudioAttributes.USAGE_MEDIA, WebRtcBridge.resolveTxUsage(AudioCompatConstants.TX_USAGE_MEDIA))
+        assertEquals(AudioAttributes.USAGE_VOICE_COMMUNICATION_SIGNALLING, WebRtcBridge.resolveTxUsage(AudioCompatConstants.TX_USAGE_SIGNALLING))
+        assertEquals(AudioAttributes.USAGE_VOICE_COMMUNICATION, WebRtcBridge.resolveTxUsage(AudioCompatConstants.TX_USAGE_VOICE_COMM))
+
+        assertTrue(WebRtcBridge.shouldDeferPlayout(preConnect = true, afterAnswerFreshTrack = true, callAlreadyActive = false))
+        assertFalse(WebRtcBridge.shouldDeferPlayout(preConnect = true, afterAnswerFreshTrack = false, callAlreadyActive = false))
+        assertFalse(WebRtcBridge.shouldDeferPlayout(preConnect = true, afterAnswerFreshTrack = true, callAlreadyActive = true))
+        assertFalse(WebRtcBridge.shouldDeferPlayout(preConnect = false, afterAnswerFreshTrack = true, callAlreadyActive = false))
+
+        val p1 = ServerAudioProfile(txStereo = true).profileKey()
+        val p2 = ServerAudioProfile(txStereo = false).profileKey()
+        assertTrue(WebRtcBridge.shouldRecycleFactory(hasFactory = true, activeProfileKey = p1, desiredProfileKey = p2))
+        assertFalse(WebRtcBridge.shouldRecycleFactory(hasFactory = true, activeProfileKey = p1, desiredProfileKey = p1))
+        assertFalse(WebRtcBridge.shouldRecycleFactory(hasFactory = false, activeProfileKey = p1, desiredProfileKey = p2))
+    }
+
+    @Test
+    fun bridgeInCallService_resolveUseMtkHalMuteHonorsSilenceMode() {
+        assertTrue(BridgeInCallService.resolveUseMtkHalMute(AudioCompatConstants.SILENCE_MTK_HAL, hwDlMuteEnabled = false, isMtkHal = false))
+        assertFalse(BridgeInCallService.resolveUseMtkHalMute(AudioCompatConstants.SILENCE_AOSP_ONLY, hwDlMuteEnabled = true, isMtkHal = true))
+        assertFalse(BridgeInCallService.resolveUseMtkHalMute(AudioCompatConstants.SILENCE_NONE, hwDlMuteEnabled = true, isMtkHal = true))
+        assertTrue(BridgeInCallService.resolveUseMtkHalMute(AudioCompatConstants.SILENCE_AUTO, hwDlMuteEnabled = false, isMtkHal = true))
+    }
+
+    @Test
+    fun sharedHelpers_isAllowedGithubUrlEnforcesHttpsAndAllowedHosts() {
+        assertTrue(SharedHelpers.isAllowedGithubUrl("https://github.com/mklkn/tone/releases/download/v1.1.3/tone-server.zip".toHttpUrl()))
+        assertTrue(SharedHelpers.isAllowedGithubUrl("https://objects.githubusercontent.com/some/asset".toHttpUrl()))
+        assertFalse(SharedHelpers.isAllowedGithubUrl("http://github.com/mklkn/tone/releases/latest".toHttpUrl()))
+        assertFalse(SharedHelpers.isAllowedGithubUrl("https://evil.example.com/mklkn/tone".toHttpUrl()))
+        assertFalse(SharedHelpers.isAllowedGithubUrl("https://user:pass@github.com/mklkn/tone".toHttpUrl()))
+        assertFalse(SharedHelpers.isAllowedGithubUrl("https://github.com:8443/mklkn/tone".toHttpUrl()))
+        assertFalse(SharedHelpers.isAllowedGithubUrl("https://github.com/mklkn/tone/a%5cb".toHttpUrl()))
+    }
+
+    @Test
+    fun chargeCompatEngine_preservesZeroMaScalesUaVsMaAndClassifiesBypass() {
+        // Zero current must stay 0 mA (never null!) so bypass never loses its mA readout.
+        assertEquals(0, ChargeCompatEngine.normalizeCurrentToMa(0))
+        assertNull(ChargeCompatEngine.normalizeCurrentToMa(Int.MIN_VALUE))
+
+        // µA kernel with inverted MediaTek polarity: -850000 µA while charging -> +850 mA; +320000 µA discharging -> -320 mA.
+        assertEquals(
+            850,
+            ChargeCompatEngine.normalizeCurrentToMa(
+                rawValue = -850_000,
+                detectedUnit = ChargeCompatConstants.UNIT_UA,
+                detectedPolarity = ChargeCompatConstants.POLARITY_INVERTED
+            )
+        )
+        assertEquals(
+            -320,
+            ChargeCompatEngine.normalizeCurrentToMa(
+                rawValue = 320_000,
+                detectedUnit = ChargeCompatConstants.UNIT_UA,
+                detectedPolarity = ChargeCompatConstants.POLARITY_INVERTED
+            )
+        )
+
+        // Samsung Exynos mA-unit kernel: 420 stays 420 mA (must NOT truncate to 0 via / 1000!).
+        val inferredExynos = ChargeCompatEngine.inferCurrentUnit(420, ChargeCompatConstants.UNIT_UNKNOWN, activelyCharging = true, activelyDischarging = false)
+        assertEquals(ChargeCompatConstants.UNIT_MA, inferredExynos)
+        assertEquals(
+            420,
+            ChargeCompatEngine.normalizeCurrentToMa(
+                rawValue = 420,
+                detectedUnit = inferredExynos,
+                detectedPolarity = ChargeCompatConstants.POLARITY_NORMAL
+            )
+        )
+
+        // Near-zero bypass readings (-1 mA, 0 mA, +3 mA) must classify as IDLE_BYPASS even if status says CHARGING.
+        assertEquals(CurrentFlow.IDLE_BYPASS, ChargeCompatEngine.classifyCurrentFlow(-1, statusDischarging = false, statusCharging = true))
+        assertEquals(CurrentFlow.IDLE_BYPASS, ChargeCompatEngine.classifyCurrentFlow(3, statusDischarging = false, statusCharging = true))
+        assertEquals(CurrentFlow.IDLE_BYPASS, ChargeCompatEngine.classifyCurrentFlow(0, statusDischarging = false, statusCharging = true))
+        assertEquals(CurrentFlow.DISCHARGING, ChargeCompatEngine.classifyCurrentFlow(-280, statusDischarging = false, statusCharging = true))
+        assertEquals(CurrentFlow.CHARGING, ChargeCompatEngine.classifyCurrentFlow(650, statusDischarging = false, statusCharging = true))
+    }
+
+    @Test
+    fun chargeLimitController_selfHealsStalled79PercentAndDowngradesFakeDischargeToIdle() = runBlocking {
+        // Scenario 1: Phone stuck at 79% after update/restart in latched USB bypass (0 mA) while paused=false.
+        var restored = 0
+        var flow = CurrentFlow.IDLE_BYPASS
+        var ma: Int? = 0
+        val ctrl = ChargeLimitController(
+            isEnabled = { true },
+            setEnabledConfig = {},
+            initialPaused = false,
+            initialMode = "",
+            setCharging = { _, _, _, _ -> true to "en_power_path" },
+            isDischargingNow = { flow == CurrentFlow.DISCHARGING },
+            restoreAllCharging = {
+                restored++
+                true to "en_power_path current_cmd"
+            },
+            currentReadingProvider = { ma to flow },
+            delayFn = {}
+        )
+
+        // Tick 1 at 79% with 0 mA: builds stall counter (1), doesn't fire prematurely on transient tick.
+        ctrl.check(batteryPct = 79, plugged = true, activelyCharging = false)
+        assertEquals(0, restored)
+
+        // Tick 2 at 79% with 0 mA: self-heals by calling restoreAllCharging!
+        ctrl.check(batteryPct = 79, plugged = true, activelyCharging = false)
+        assertEquals(1, restored)
+        assertEquals(1, ctrl.stallRecoveriesCount)
+
+        // Scenario 2: Slow MTK fuel gauge takes 2 samples (4.5s) to drop to DISCHARGING -> en_power_path succeeds!
+        var sampleChecks = 0
+        val slowMtkCtrl = ChargeLimitController(
+            isEnabled = { true },
+            setEnabledConfig = {},
+            setCharging = { _, _, _, mode -> true to if (mode == ChargeControlMode.DISCHARGE) "en_power_path" else "current_cmd" },
+            isDischargingNow = {
+                sampleChecks++
+                sampleChecks >= 2 // 1st check at 2.5s still settling, 2nd check at 4.5s confirms discharge!
+            },
+            delayFn = {}
+        )
+        slowMtkCtrl.check(batteryPct = 80, plugged = true, activelyCharging = true)
+        assertEquals(true, slowMtkCtrl.paused)
+        assertEquals("discharge", slowMtkCtrl.mode)
+        assertEquals("en_power_path", slowMtkCtrl.lastTarget)
+
+        // Scenario 3: Paused in "discharge" mode, but current hovers at 0..3 mA (IDLE_BYPASS) for 3 ticks -> honestly switches mode to "idle".
+        var bypassMa: Int? = 2
+        var bypassFlow = CurrentFlow.IDLE_BYPASS
+        val honestCtrl = ChargeLimitController(
+            isEnabled = { true },
+            setEnabledConfig = {},
+            initialPaused = true,
+            initialMode = "discharge",
+            initialLastTarget = "current_cmd",
+            setCharging = { _, _, _, _ -> true to "current_cmd" },
+            isDischargingNow = { false },
+            currentReadingProvider = { bypassMa to bypassFlow },
+            delayFn = {}
+        )
+        honestCtrl.check(batteryPct = 79, plugged = true, activelyCharging = false)
+        honestCtrl.check(batteryPct = 79, plugged = true, activelyCharging = false)
+        assertEquals("discharge", honestCtrl.mode)
+        honestCtrl.check(batteryPct = 79, plugged = true, activelyCharging = false)
+        assertEquals("idle", honestCtrl.mode)
+    }
+
+    @Test
+    fun chargeCompatEngine_buildsCandidatesForAllSymptoms() {
+        val caps = ChargeCapabilities(
+            socFamily = AudioCompatConstants.SOC_QCOM,
+            rootAvailable = true,
+            availableNodes = listOf(
+                ChargeNodeInfo("/sys/class/power_supply/battery/input_suspend", ChargeCompatConstants.KIND_DISCHARGE, writable = true),
+                ChargeNodeInfo("/sys/class/power_supply/battery/charging_enabled", ChargeCompatConstants.KIND_BYPASS, writable = true)
+            )
+        )
+        val cur = ChargeCompatEngine.recommendInitialProfile(caps)
+        assertEquals("/sys/class/power_supply/battery/input_suspend", cur.preferredNodeId)
+
+        val stuckQ = ChargeCompatEngine.buildCandidateQueue(caps, cur, ChargeCompatConstants.SYMPTOM_STUCK_NO_CHARGE)
+        assertEquals("restore_now", stuckQ.first().action)
+
+        val maQ = ChargeCompatEngine.buildCandidateQueue(caps, cur, ChargeCompatConstants.SYMPTOM_WRONG_CURRENT)
+        assertTrue(maQ.any { it.reasonCode == ChargeCompatConstants.REASON_UNIT_MA })
+        assertTrue(maQ.any { it.reasonCode == ChargeCompatConstants.REASON_POLARITY_INVERTED })
+    }
+
+    @Test
+    fun auditRegressions_silenceNoneMediaVolZeroAndChargeResumeClearModeAndTarget() = runBlocking {
+        // 1. SILENCE_NONE and phone_and_pc must NOT flag SERVER_MIC_UNMUTED / SERVER_VOICE_UNMUTED.
+        val silenceNoneReport = CallAudioReport(
+            durationSec = 10,
+            serverMicMuted = false,
+            serverTelecomMuted = false,
+            serverVoiceMuted = false,
+            halMuteApplied = false,
+            serverProfileUsed = ServerAudioProfile(silenceMode = AudioCompatConstants.SILENCE_NONE)
+        ).withAnalyzedIssues()
+        assertFalse(AudioCompatConstants.ISSUE_SERVER_MIC_UNMUTED in silenceNoneReport.detectedIssues)
+        assertFalse(AudioCompatConstants.ISSUE_SERVER_VOICE_UNMUTED in silenceNoneReport.detectedIssues)
+
+        val bothPhonesReport = CallAudioReport(
+            durationSec = 10,
+            routingMode = "phone_and_pc",
+            serverMicMuted = false,
+            serverTelecomMuted = false,
+            serverVoiceMuted = false,
+            halMuteApplied = false,
+            serverProfileUsed = ServerAudioProfile(silenceMode = AudioCompatConstants.SILENCE_AOSP_ONLY)
+        ).withAnalyzedIssues()
+        assertFalse(AudioCompatConstants.ISSUE_SERVER_MIC_UNMUTED in bothPhonesReport.detectedIssues)
+        assertFalse(AudioCompatConstants.ISSUE_SERVER_VOICE_UNMUTED in bothPhonesReport.detectedIssues)
+
+        // 2. txMediaVolumeZero triggers hard failure and API 33+ proposes CALL_ASSISTANT + raw MIC / noAGC methods.
+        val zeroMediaReport = CallAudioReport(
+            durationSec = 8,
+            txMediaVolumeZero = true,
+            serverProfileUsed = ServerAudioProfile()
+        ).withAnalyzedIssues()
+        assertTrue(zeroMediaReport.hasHardTechnicalFailure())
+        assertTrue(AudioCompatConstants.ISSUE_TX_MEDIA_VOLUME_ZERO in zeroMediaReport.detectedIssues)
+
+        val api34Caps = DeviceAudioCapabilities(sdkInt = 34, socFamily = AudioCompatConstants.SOC_TENSOR)
+        val noTxQueue = AudioCompatEngine.buildCandidateQueue(
+            caps = api34Caps,
+            currentServer = ServerAudioProfile(),
+            currentClient = ClientAudioProfile(),
+            symptom = AudioCompatConstants.SYMPTOM_NO_TX,
+            report = zeroMediaReport
+        )
+        assertTrue(noTxQueue.any { it.reasonCode == AudioCompatConstants.REASON_TX_USAGE_CALL_ASSISTANT })
+        assertTrue(noTxQueue.any { it.reasonCode == AudioCompatConstants.REASON_CLIENT_MIC_RAW })
+
+        val distQueue = AudioCompatEngine.buildCandidateQueue(
+            caps = api34Caps,
+            currentServer = ServerAudioProfile(),
+            currentClient = ClientAudioProfile(),
+            symptom = AudioCompatConstants.SYMPTOM_DISTORTED
+        )
+        assertTrue(distQueue.any { it.reasonCode == AudioCompatConstants.REASON_SERVER_DISABLE_AGC })
+
+        // 3. ChargeLimitController resume at <=60% must clear mode="" and lastTarget=null (never store multi-node string).
+        val resumeCtrl = ChargeLimitController(
+            isEnabled = { true },
+            setEnabledConfig = {},
+            initialPaused = true,
+            initialMode = "discharge",
+            initialLastTarget = "/proc/mtk_battery_cmd/en_power_path",
+            setCharging = { _, _, _, _ -> true to "unused" },
+            isDischargingNow = { false },
+            restoreAllCharging = { true to "/proc/mtk_battery_cmd/en_power_path /sys/class/power_supply/battery/siop_level" },
+            delayFn = {}
+        )
+        resumeCtrl.check(batteryPct = 60, plugged = true, activelyCharging = false)
+        assertEquals(false, resumeCtrl.paused)
+        assertEquals("", resumeCtrl.mode)
+        assertNull(resumeCtrl.lastTarget)
+
+        // 4. Expanded OEM charge nodes exist in RootHelper scripts (Pixel, Samsung siop_level, QCOM GKI, OPlus).
+        val disScript = RootHelper.buildChargeControlScript(enabled = false, mode = ChargeControlMode.DISCHARGE)
+        assertTrue(disScript.contains("/sys/class/qcom-battery/input_suspend"))
+        assertTrue(disScript.contains("/sys/kernel/debug/google_charger/input_suspend"))
+        val idleScript = RootHelper.buildChargeControlScript(enabled = false, mode = ChargeControlMode.IDLE)
+        assertTrue(idleScript.contains("/sys/devices/platform/google,charger/charge_disable"))
+        assertTrue(idleScript.contains("/sys/class/oplus_chg/battery/mmi_charging_enable"))
+        assertTrue(idleScript.contains("/sys/class/power_supply/battery/siop_level"))
+    }
+
+    @Test
+    fun customChargeRange_normalizesBoundsAndDrivesChargeLimitCycle() = runBlocking {
+        // Custom 55%..75% preserved exactly.
+        val p5575 = ChargeControlProfile(lowerLimitPct = 55, upperLimitPct = 75).normalized()
+        assertEquals(55, p5575.lowerLimitPct)
+        assertEquals(75, p5575.upperLimitPct)
+
+        // Out-of-bounds values clamp safely while guaranteeing >= 5% hysteresis gap.
+        val clampedLow = ChargeControlProfile(lowerLimitPct = 5, upperLimitPct = 10).normalized()
+        assertEquals(ChargeCompatConstants.MIN_LOWER_PCT, clampedLow.lowerLimitPct)
+        assertEquals(ChargeCompatConstants.MIN_LOWER_PCT + ChargeCompatConstants.MIN_GAP_PCT, clampedLow.upperLimitPct)
+
+        val clampedHigh = ChargeControlProfile(lowerLimitPct = 98, upperLimitPct = 100).normalized()
+        assertEquals(ChargeCompatConstants.MAX_UPPER_PCT, clampedHigh.upperLimitPct)
+        assertEquals(ChargeCompatConstants.MAX_UPPER_PCT - ChargeCompatConstants.MIN_GAP_PCT, clampedHigh.lowerLimitPct)
+
+        // Controller honors custom 55%..75% window (pauses at 75%, resumes at 55%).
+        var discharging = false
+        val ctrl = ChargeLimitController(
+            isEnabled = { true },
+            setEnabledConfig = {},
+            setCharging = { enabled, _, _, _ ->
+                discharging = !enabled
+                true to "/proc/mtk_battery_cmd/en_power_path"
+            },
+            isDischargingNow = { discharging },
+            restoreAllCharging = {
+                discharging = false
+                true to "/proc/mtk_battery_cmd/en_power_path"
+            },
+            profileProvider = { p5575 },
+            currentReadingProvider = { if (discharging) (-180 to CurrentFlow.DISCHARGING) else (650 to CurrentFlow.CHARGING) },
+            delayFn = {}
+        )
+        ctrl.check(batteryPct = 74, plugged = true, activelyCharging = true)
+        assertNull(ctrl.paused)
+
+        ctrl.check(batteryPct = 75, plugged = true, activelyCharging = true)
+        assertEquals(true, ctrl.paused)
+        assertEquals("discharge", ctrl.mode)
+
+        ctrl.check(batteryPct = 56, plugged = true, activelyCharging = false)
+        assertEquals(true, ctrl.paused)
+
+        ctrl.check(batteryPct = 55, plugged = true, activelyCharging = false)
+        assertEquals(false, ctrl.paused)
+        assertEquals("", ctrl.mode)
+        assertNull(ctrl.lastTarget)
+    }
+
+    @Test
+    fun reviewFixes_policyProbeUsesShellLoopSilenceSnapshotConsumedOnceAndLimitsFromTelemetry() {
+        // 1. AudioCompatProber policy probe uses a real POSIX for-loop so break works in Android mksh.
+        val script = AudioCompatProber.buildPolicyProbeScript(listOf("/vendor/etc/a.xml", "/system/etc/b.xml"))
+        assertTrue(script.contains("for p in '/vendor/etc/a.xml' '/system/etc/b.xml'; do"))
+        assertTrue(script.contains("break; fi; done;"))
+        assertTrue(script.contains("dumpsys -t 2 media.audio_policy"))
+
+        // 2. Pre-teardown silence snapshot survives until WebRtcBridge consumes it (even after restoreRinger).
+        val recorded = BridgeInCallService.SilenceSnapshot(
+            audioMode = 2,
+            micMuted = true,
+            telecomMuted = true,
+            voiceMuted = true,
+            halMuteApplied = true
+        )
+        BridgeInCallService.recordSilenceSnapshot("call-snap-1", recorded)
+        val consumed = BridgeInCallService.consumeCachedSilenceSnapshot("call-snap-1")
+        assertEquals(recorded, consumed)
+        assertNull(BridgeInCallService.consumeCachedSilenceSnapshot("call-snap-1"))
+
+        // 3. ChargeControlProfile.limitsFromTelemetry validates range, enforces gap, and falls back safely.
+        val fallback = ChargeControlProfile(lowerLimitPct = 60, upperLimitPct = 80)
+        assertEquals(55 to 75, fallback.limitsFromTelemetry(JSONObject().put("charge_lower_limit", 55).put("charge_upper_limit", 75)))
+        assertEquals(60 to 80, fallback.limitsFromTelemetry(null))
+        // Invalid lower (within MIN_GAP_PCT of upper) falls back safely to profile lower, clamped to upper - MIN_GAP_PCT.
+        assertEquals(60 to 75, fallback.limitsFromTelemetry(JSONObject().put("charge_lower_limit", 74).put("charge_upper_limit", 75)))
+        val tightFallback = ChargeControlProfile(lowerLimitPct = 72, upperLimitPct = 80)
+        assertEquals(70 to 75, tightFallback.limitsFromTelemetry(JSONObject().put("charge_lower_limit", 74).put("charge_upper_limit", 75)))
+        // Out-of-range upper falls back to profile upper (80).
+        assertEquals(50 to 80, fallback.limitsFromTelemetry(JSONObject().put("charge_lower_limit", 50).put("charge_upper_limit", 99)))
+    }
+}

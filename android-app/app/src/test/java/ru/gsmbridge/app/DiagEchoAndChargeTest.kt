@@ -196,27 +196,32 @@ class DiagEchoAndChargeTest {
     }
 
     @Test
-    fun rootHelper_isCurrentDischargingHandlesMediaTekAndStandardHal() {
-        val NOT_CHARGING = android.os.BatteryManager.BATTERY_STATUS_NOT_CHARGING
-        val CHARGING = android.os.BatteryManager.BATTERY_STATUS_CHARGING
-        val DISCHARGING = android.os.BatteryManager.BATTERY_STATUS_DISCHARGING
-        val FULL = android.os.BatteryManager.BATTERY_STATUS_FULL
+    fun chargeCompatEngine_dischargingClassificationHandlesMediaTekAndStandardHal() {
+        fun isDischarging(statusDischarging: Boolean, statusCharging: Boolean, rawUa: Int, inverted: Boolean): Boolean {
+            val ma = ru.gsmbridge.shared.ChargeCompatEngine.normalizeCurrentToMa(
+                rawValue = rawUa,
+                detectedUnit = ru.gsmbridge.shared.ChargeCompatConstants.UNIT_UA,
+                defaultInverted = inverted
+            )
+            return ru.gsmbridge.shared.ChargeCompatEngine.classifyCurrentFlow(
+                normalizedMa = ma,
+                statusDischarging = statusDischarging,
+                statusCharging = statusCharging
+            ) == ru.gsmbridge.shared.CurrentFlow.DISCHARGING
+        }
 
-        // MediaTek inverted HAL (chargingCurrentSign = -1): positive current = discharging (+183/+317 mA),
-        // EVEN when MediaTek keeps reporting status=CHARGING with en_power_path=0!
-        assertTrue(RootHelper.isCurrentDischarging(NOT_CHARGING, +183_000, chargingCurrentSign = -1))
-        assertTrue(RootHelper.isCurrentDischarging(CHARGING, +317_300, chargingCurrentSign = -1))
-        assertFalse(RootHelper.isCurrentDischarging(NOT_CHARGING, -183_000, chargingCurrentSign = -1))
-        assertFalse(RootHelper.isCurrentDischarging(CHARGING, -1_500_000, chargingCurrentSign = -1))
-        assertFalse(RootHelper.isCurrentDischarging(CHARGING, 0, chargingCurrentSign = -1))
-        assertFalse(RootHelper.isCurrentDischarging(FULL, 0, chargingCurrentSign = -1))
-        assertTrue(RootHelper.isCurrentDischarging(DISCHARGING, 0, chargingCurrentSign = -1))
+        // MediaTek inverted HAL: positive current = discharging (+183/+317 mA) even while status=CHARGING.
+        assertTrue(isDischarging(statusDischarging = false, statusCharging = false, rawUa = +183_000, inverted = true))
+        assertTrue(isDischarging(statusDischarging = false, statusCharging = true, rawUa = +317_300, inverted = true))
+        assertFalse(isDischarging(statusDischarging = false, statusCharging = false, rawUa = -183_000, inverted = true))
+        assertFalse(isDischarging(statusDischarging = false, statusCharging = true, rawUa = -1_500_000, inverted = true))
+        assertFalse(isDischarging(statusDischarging = false, statusCharging = true, rawUa = 0, inverted = true))
 
-        // Standard Qualcomm/Pixel HAL (chargingCurrentSign = +1): negative current = discharging
-        assertTrue(RootHelper.isCurrentDischarging(NOT_CHARGING, -183_000, chargingCurrentSign = 1))
-        assertTrue(RootHelper.isCurrentDischarging(CHARGING, -250_000, chargingCurrentSign = 1))
-        assertFalse(RootHelper.isCurrentDischarging(NOT_CHARGING, +183_000, chargingCurrentSign = 1))
-        assertFalse(RootHelper.isCurrentDischarging(CHARGING, +1_200_000, chargingCurrentSign = 1))
+        // Standard Qualcomm/Pixel HAL: negative current = discharging.
+        assertTrue(isDischarging(statusDischarging = false, statusCharging = false, rawUa = -183_000, inverted = false))
+        assertTrue(isDischarging(statusDischarging = false, statusCharging = true, rawUa = -250_000, inverted = false))
+        assertFalse(isDischarging(statusDischarging = false, statusCharging = false, rawUa = +183_000, inverted = false))
+        assertFalse(isDischarging(statusDischarging = false, statusCharging = true, rawUa = +1_200_000, inverted = false))
     }
 
     @Test

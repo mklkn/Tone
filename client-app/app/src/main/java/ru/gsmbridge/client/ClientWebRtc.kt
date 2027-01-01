@@ -11,6 +11,7 @@ import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.media.MediaRecorder
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -30,9 +31,21 @@ import org.webrtc.RtpTransceiver
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
 import org.webrtc.audio.JavaAudioDeviceModule
+import ru.gsmbridge.shared.AudioCompatConstants
+import ru.gsmbridge.shared.ClientAudioProfile
 import ru.gsmbridge.shared.SharedHelpers
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+
+data class ClientCallRtpSummary(
+    val inboundPackets: Long = -1L,
+    val outboundPackets: Long = -1L,
+    val inboundAudioLevel: Double = -1.0,
+    val outboundAudioLevel: Double = -1.0,
+    val iceConnected: Boolean = false,
+    val audioFocusLost: Boolean = false,
+    val btScoFailed: Boolean = false
+)
 
 enum class AudioRoute(val label: String) {
     HEADSET("Headset"),
@@ -57,7 +70,9 @@ class ClientWebRtc(
     private val onIceDisconnectedLong: (callId: String) -> Unit = {},
     private val activeChannelTitleProvider: () -> String = { "" },
     private val resolveTurnDisplayTitle: (relayUrl: String?) -> String? = { null },
-    private val onRelayBytesDelta: (relayUrl: String?, deltaBytes: Long) -> Unit = { _, _ -> }
+    private val onRelayBytesDelta: (relayUrl: String?, deltaBytes: Long) -> Unit = { _, _ -> },
+    private val profileProvider: () -> ClientAudioProfile = { ClientAudioProfile() },
+    private val onMetrics: (ClientLogic.CallMetricsSnapshot?) -> Unit = {}
 ) {
     private val rtcExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "client-webrtc").apply { isDaemon = true }
@@ -91,6 +106,38 @@ class ClientWebRtc(
     @Volatile var isBluetoothActive: Boolean = false
         private set
     @Volatile private var factoryInitDone = false
+    @Volatile private var activeFactoryProfileKey: String? = null
+    @Volatile private var lastInboundPackets: Long = -1L
+    @Volatile private var lastOutboundPackets: Long = -1L
+    @Volatile private var maxInboundAudioLevel: Double = -1.0
+    @Volatile private var maxOutboundAudioLevel: Double = -1.0
+    @Volatile private var callIceConnected: Boolean = false
+    @Volatile private var callAudioFocusLost: Boolean = false
+    @Volatile private var callBtScoFailed: Boolean = false
+    @Volatile private var usedLegacyBtScoOnApi31: Boolean = false
+
+    fun snapshotRtpSummary(): ClientCallRtpSummary = ClientCallRtpSummary(
+        inboundPackets = lastInboundPackets,
+        outboundPackets = lastOutboundPackets,
+        inboundAudioLevel = maxInboundAudioLevel,
+        outboundAudioLevel = maxOutboundAudioLevel,
+        iceConnected = callIceConnected,
+        audioFocusLost = callAudioFocusLost,
+        btScoFailed = callBtScoFailed
+    )
+
+    fun applyAudioProfile(profile: ClientAudioProfile) {
+        runOnRtc {
+            if (pc == null && factory != null && activeFactoryProfileKey != profile.profileKey()) {
+                val oldAdm = adm; adm = null
+                val oldFactory = factory; factory = null
+                activeFactoryProfileKey = null
+                runCatching { oldAdm?.release() }
+                runCatching { oldFactory?.dispose() }
+                onLog("Client WebRTC audio profile updated (${profile.shortSummary()})")
+            }
+        }
+    }
 
     private fun runOnRtc(block: () -> Unit) {
         if (released || rtcExecutor.isShutdown) return
@@ -115,12 +162,27 @@ class ClientWebRtc(
             )
             factoryInitDone = true
         }
+        val profile = profileProvider()
+        if (factory != null && activeFactoryProfileKey != null && activeFactoryProfileKey != profile.profileKey()) {
+            val oldAdm = adm; adm = null
+            val oldFactory = factory; factory = null
+            activeFactoryProfileKey = null
+            runCatching { oldAdm?.release() }
+            runCatching { oldFactory?.dispose() }
+        }
         if (factory != null) return
+        val micSource = if (profile.micSource == AudioCompatConstants.CLIENT_MIC_RAW) {
+            MediaRecorder.AudioSource.MIC
+        } else {
+            MediaRecorder.AudioSource.VOICE_COMMUNICATION
+        }
         val m = JavaAudioDeviceModule.builder(context)
-            .setUseHardwareAcousticEchoCanceler(true)
-            .setUseHardwareNoiseSuppressor(true)
+            .setAudioSource(micSource)
+            .setUseHardwareAcousticEchoCanceler(profile.hwAec)
+            .setUseHardwareNoiseSuppressor(profile.hwNs)
             .createAudioDeviceModule()
         adm = m
+        activeFactoryProfileKey = profile.profileKey()
         factory = PeerConnectionFactory.builder()
             .setAudioDeviceModule(m)
             .createPeerConnectionFactory()
@@ -149,6 +211,14 @@ class ClientWebRtc(
             activeCallId = callId
             iceReadyNotifiedForCallId = null
             iceFailedNotifiedForCallId = null
+            lastInboundPackets = 0L
+            lastOutboundPackets = 0L
+            maxInboundAudioLevel = -1.0
+            maxOutboundAudioLevel = -1.0
+            callIceConnected = false
+            callAudioFocusLost = false
+            callBtScoFailed = false
+            usedLegacyBtScoOnApi31 = false
             // Initialize WebRTC factory BEFORE grabbing AudioFocus / MODE_IN_COMMUNICATION / proximity WakeLock
             // so a factory failure cannot leak system audio or the 60-min proximity lock.
             ensureFactory()
@@ -168,6 +238,7 @@ class ClientWebRtc(
                         onLog("ICE: $s")
                         onStats("ICE: $s | ${currentRoute.localizedLabel(context)}")
                         if (s == PeerConnection.IceConnectionState.CONNECTED || s == PeerConnection.IceConnectionState.COMPLETED) {
+                            callIceConnected = true
                             cancelIceDisconnectGrace()
                             iceFailedNotifiedForCallId = null
                             if (iceReadyNotifiedForCallId != callId) {
@@ -449,19 +520,45 @@ class ClientWebRtc(
             if (target != null) {
                 val ok = runCatching { am.setCommunicationDevice(target) }.getOrDefault(false)
                 if (!ok) {
-                    if (route == AudioRoute.HEADSET) {
-                        actualRoute = AudioRoute.EARPIECE
-                        btActive = false
-                        devName = null
-                        val ear = commDevices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
-                        val earOk = ear != null && runCatching { am.setCommunicationDevice(ear) }.getOrDefault(false)
-                        if (!earOk) runCatching { am.clearCommunicationDevice() }
-                    } else {
-                        val currentDev = runCatching { am.communicationDevice }.getOrNull()
-                        actualRoute = routeFromDevice(currentDev)
-                        btActive = currentDev != null && isBluetoothType(currentDev.type)
-                        devName = if (actualRoute == AudioRoute.HEADSET) currentDev?.let { cleanDeviceName(it) } else null
+                    var legacyRecovered = false
+                    if (route == AudioRoute.HEADSET && isBluetoothType(target.type)) {
+                        callBtScoFailed = true
+                        if (profileProvider().legacyBtScoFallback && target.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) {
+                            @Suppress("DEPRECATION")
+                            legacyRecovered = runCatching {
+                                am.isSpeakerphoneOn = false
+                                am.startBluetoothSco()
+                                am.isBluetoothScoOn = true
+                                usedLegacyBtScoOnApi31 = true
+                                true
+                            }.getOrDefault(false)
+                            if (legacyRecovered) {
+                                onLog("Audio route BT fallback: legacy SCO enabled")
+                            }
+                        }
                     }
+                    if (!legacyRecovered) {
+                        if (route == AudioRoute.HEADSET) {
+                            actualRoute = AudioRoute.EARPIECE
+                            btActive = false
+                            devName = null
+                            val ear = commDevices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
+                            val earOk = ear != null && runCatching { am.setCommunicationDevice(ear) }.getOrDefault(false)
+                            if (!earOk) runCatching { am.clearCommunicationDevice() }
+                        } else {
+                            val currentDev = runCatching { am.communicationDevice }.getOrNull()
+                            actualRoute = routeFromDevice(currentDev)
+                            btActive = currentDev != null && isBluetoothType(currentDev.type)
+                            devName = if (actualRoute == AudioRoute.HEADSET) currentDev?.let { cleanDeviceName(it) } else null
+                        }
+                    }
+                } else if (usedLegacyBtScoOnApi31 && route != AudioRoute.HEADSET) {
+                    @Suppress("DEPRECATION")
+                    runCatching {
+                        am.isBluetoothScoOn = false
+                        am.stopBluetoothSco()
+                    }
+                    usedLegacyBtScoOnApi31 = false
                 }
                 onLog("Audio route: ${actualRoute.label}${devName?.let { " ($it)" } ?: ""} (${target.type}, ok=$ok)")
             } else {
@@ -534,6 +631,25 @@ class ClientWebRtc(
 
     private fun requestAudioFocus(am: AudioManager) {
         runCatching {
+            val listener = AudioManager.OnAudioFocusChangeListener { focusChange ->
+                when (focusChange) {
+                    AudioManager.AUDIOFOCUS_LOSS,
+                    AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                        callAudioFocusLost = true
+                        onLog("AudioFocus lost ($focusChange)")
+                    }
+                    AudioManager.AUDIOFOCUS_GAIN -> {
+                        runOnRtc {
+                            if (pc != null) {
+                                runCatching { am.mode = AudioManager.MODE_IN_COMMUNICATION }
+                                val restored = applyAudioRouteOnRtc(currentRoute)
+                                onRouteChanged(restored)
+                                onLog("AudioFocus regained -> restored ${restored.label}")
+                            }
+                        }
+                    }
+                }
+            }
             val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
                 .setAudioAttributes(
                     AudioAttributes.Builder()
@@ -541,6 +657,7 @@ class ClientWebRtc(
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                         .build()
                 )
+                .setOnAudioFocusChangeListener(listener, mainHandler)
                 .setWillPauseWhenDucked(true)
                 .build()
             focusRequest = req
@@ -788,6 +905,10 @@ class ClientWebRtc(
                                 val recv = (stat.members["packetsReceived"] as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
                                 val lost = (stat.members["packetsLost"] as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
                                 val bytes = (stat.members["bytesReceived"] as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
+                                lastInboundPackets = recv
+                                (stat.members["audioLevel"] as? Number)?.toDouble()?.let { lvl ->
+                                    if (lvl > maxInboundAudioLevel) maxInboundAudioLevel = lvl
+                                }
                                 if (prevRecv >= 0L && prevSampleMs > 0L) {
                                     val dRecv = (recv - prevRecv).coerceAtLeast(0L)
                                     val dLost = (lost - prevLost).coerceAtLeast(0L)
@@ -804,12 +925,30 @@ class ClientWebRtc(
                                 prevLost = lost
                                 prevBytes = bytes
                                 prevSampleMs = nowMs
+                            } else if (stat.type == "outbound-rtp" && stat.members["kind"] == "audio") {
+                                val sentPkts = (stat.members["packetsSent"] as? Number)?.toLong()?.coerceAtLeast(0L) ?: 0L
+                                lastOutboundPackets = sentPkts
+                            } else if (stat.type == "media-source" && stat.members["kind"] == "audio") {
+                                (stat.members["audioLevel"] as? Number)?.toDouble()?.let { lvl ->
+                                    if (lvl > maxOutboundAudioLevel) maxOutboundAudioLevel = lvl
+                                }
                             }
                         }
                         if (pc !== conn || statsRunnable !== this) return@getStats
+                        val chTitle = activeChannelTitleProvider()
+                        onMetrics(
+                            ClientLogic.CallMetricsSnapshot(
+                                channelTitle = chTitle,
+                                pathLabel = pathLabel,
+                                rttMs = rttMs,
+                                lossPct = lossPct,
+                                kbps = kbps,
+                                routeLabel = currentRoute.label
+                            )
+                        )
                         onStats(
                             ClientLogic.formatCallMetrics(
-                                channelTitle = activeChannelTitleProvider(),
+                                channelTitle = chTitle,
                                 pathLabel = pathLabel,
                                 rttMs = rttMs,
                                 lossPct = lossPct,
@@ -869,6 +1008,14 @@ class ClientWebRtc(
             focusRequest = null
             if (Build.VERSION.SDK_INT >= 31) {
                 runCatching { am.clearCommunicationDevice() }
+                if (usedLegacyBtScoOnApi31) {
+                    @Suppress("DEPRECATION")
+                    runCatching {
+                        am.isBluetoothScoOn = false
+                        am.stopBluetoothSco()
+                    }
+                    usedLegacyBtScoOnApi31 = false
+                }
             } else {
                 @Suppress("DEPRECATION")
                 runCatching {

@@ -4,6 +4,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import ru.gsmbridge.shared.ChargeCompatConstants
+import ru.gsmbridge.shared.ChargeCompatEngine
+import ru.gsmbridge.shared.ChargeControlProfile
+import ru.gsmbridge.shared.CurrentFlow
 import java.util.concurrent.ConcurrentHashMap
 
 data class ChargeToggleResult(
@@ -37,6 +41,8 @@ class ChargeLimitController(
     ) -> Pair<Boolean, String>,
     private val isDischargingNow: () -> Boolean,
     private val restoreAllCharging: (() -> Pair<Boolean, String>)? = null,
+    private val profileProvider: () -> ChargeControlProfile = { ChargeControlProfile() },
+    private val currentReadingProvider: (() -> Pair<Int?, CurrentFlow>)? = null,
     private val delayFn: suspend (Long) -> Unit = { delay(it) },
     private val onLog: (String) -> Unit = {}
 ) {
@@ -48,6 +54,11 @@ class ChargeLimitController(
     @Volatile private var lastErrorDetail: String = ""
     @Volatile private var lastRestoreOk: Boolean = true
     @Volatile private var lastRestoreDetail: String = ""
+    @Volatile private var consecutiveStallTicks: Int = 0
+    @Volatile private var consecutiveBypassTicksInDischarge: Int = 0
+    @Volatile var stallRecoveriesCount: Int = 0
+        private set
+    val lastError: String get() = lastErrorDetail
 
     @Volatile var paused: Boolean? = initialPaused
         private set
@@ -81,6 +92,43 @@ class ChargeLimitController(
     fun resetSupport() {
         unsupported = false
         onUnsupportedChanged(false)
+    }
+
+    /** Clears blacklisted nodes and forces immediate re-evaluation after a profile change. */
+    suspend fun onProfileChanged(batteryPct: Int, plugged: Boolean, activelyCharging: Boolean) = mutex.withLock {
+        resetSupport()
+        ineffectiveDischargeTargets.clear()
+        ineffectiveChargeTargets.clear()
+        idleUpgradeAttempted = false
+        consecutiveStallTicks = 0
+        consecutiveBypassTicksInDischarge = 0
+        checkLocked(batteryPct, plugged, activelyCharging)
+    }
+
+    /** Unconditionally resets all known charge-control sysfs/proc nodes to resume charging immediately. */
+    suspend fun forceRestoreNow(): Pair<Boolean, String> = mutex.withLock {
+        val allFn = restoreAllCharging
+        val (ok, detail) = if (allFn != null) {
+            allFn.invoke()
+        } else {
+            val (ok1, d1) = setCharging(true, emptySet(), lastTarget, ChargeControlMode.DISCHARGE)
+            val (ok2, d2) = setCharging(true, emptySet(), lastTarget, ChargeControlMode.IDLE)
+            if (ok1 || ok2) true to listOf(d1, d2).filter { it.isNotBlank() }.joinToString(" ") else false to d1
+        }
+        if (ok) {
+            paused = false
+            mode = ""
+            lastTarget = null
+            consecutiveStallTicks = 0
+            consecutiveBypassTicksInDischarge = 0
+            idleUpgradeAttempted = false
+            save()
+            onLog("Charge limit manual restore OK ($detail)")
+        } else {
+            lastErrorDetail = detail
+            onLog("Charge limit manual restore failed: $detail")
+        }
+        ok to detail
     }
 
     private fun markUnsupported() {
@@ -199,7 +247,16 @@ class ChargeLimitController(
         if (!disOk) return null
         pendingDischargeTarget = disTarget
         try {
-            delayFn(4_000L)
+            // Sample across up to 6.5s (2.5s + 2s + 2s) so fast kernels verify in 2.5s
+            // while slower MediaTek fuel gauges have time to settle from +mA -> -mA.
+            val waitSteps = longArrayOf(2_500L, 2_000L, 2_000L)
+            for (stepMs in waitSteps) {
+                delayFn(stepMs)
+                if (isDischargingNow()) {
+                    pendingDischargeTarget = null
+                    return disTarget
+                }
+            }
         } catch (ce: CancellationException) {
             val toRevert = pendingDischargeTarget
             pendingDischargeTarget = null
@@ -209,9 +266,6 @@ class ChargeLimitController(
             throw ce
         }
         pendingDischargeTarget = null
-        if (isDischargingNow()) {
-            return disTarget
-        }
         runCatching { setCharging(true, emptySet(), disTarget, ChargeControlMode.DISCHARGE) }
         ineffectiveDischargeTargets.add(disTarget)
         return null
@@ -263,38 +317,116 @@ class ChargeLimitController(
         }
         if (unsupported || batteryPct <= 0) return
 
-        // After an upgrade/restart mid-discharge (61..79%), recover active discharge state if not yet persisted.
-        if (plugged && batteryPct in 61..79 && paused == null && !activelyCharging && isDischargingNow()) {
+        val profile = profileProvider().normalized()
+        val upperLimit = profile.upperLimitPct
+        val lowerLimit = profile.lowerLimitPct
+        val preferredFromProfile = profile.preferredNodeId.takeIf { it.isNotBlank() }
+        val readingPair = currentReadingProvider?.invoke()
+        val currentMa = readingPair?.first
+        val currentFlow = readingPair?.second ?: when {
+            isDischargingNow() -> CurrentFlow.DISCHARGING
+            activelyCharging -> CurrentFlow.CHARGING
+            else -> CurrentFlow.UNKNOWN
+        }
+
+        // After an upgrade/restart mid-discharge (lower+1..upper-1), recover active discharge state if truly discharging.
+        if (plugged && batteryPct in (lowerLimit + 1) until upperLimit && paused == null && !activelyCharging && currentFlow == CurrentFlow.DISCHARGING) {
             paused = true
             if (mode.isBlank()) mode = "discharge"
+            consecutiveStallTicks = 0
             save()
             onLog("Charge limit recovered mid-discharge: $batteryPct% ($mode)")
             return
         }
 
-        if (plugged && batteryPct >= 80 && (paused != true || activelyCharging)) {
-            if (paused == true && activelyCharging) {
+        // Self-heal a latched bypass/paused node holding the battery stuck mid-range (e.g. stuck at 79% after restart/update).
+        if (plugged && paused != true && batteryPct in (lowerLimit + 1) until upperLimit &&
+            currentFlow != CurrentFlow.CHARGING && (currentMa == null || currentMa <= ChargeCompatEngine.STALL_MAX_CHARGE_MA)
+        ) {
+            consecutiveStallTicks++
+            if (ChargeCompatEngine.shouldRecoverStalledMidRange(
+                    enabled = true,
+                    plugged = plugged,
+                    paused = paused,
+                    batteryPct = batteryPct,
+                    lowerPct = lowerLimit,
+                    upperPct = upperLimit,
+                    flow = currentFlow,
+                    normalizedMa = currentMa,
+                    consecutiveStallTicks = consecutiveStallTicks
+                )
+            ) {
+                consecutiveStallTicks = 0
+                val allFn = restoreAllCharging
+                val (ok, detail) = if (allFn != null) {
+                    allFn.invoke()
+                } else {
+                    setCharging(true, emptySet(), lastTarget ?: preferredFromProfile, restoreControlMode)
+                }
+                if (ok) {
+                    stallRecoveriesCount++
+                    paused = false
+                    mode = ""
+                    lastTarget = null
+                    save()
+                    onLog("Charge limit self-heal: cleared latched charger node at $batteryPct% ($detail)")
+                }
+                return
+            }
+        } else {
+            consecutiveStallTicks = 0
+        }
+
+        // Honest mode sync: if a discharge node actually holds USB bypass (~0 mA) instead of discharging, report "idle".
+        if (paused == true && mode == "discharge" && plugged && batteryPct > lowerLimit) {
+            if (currentFlow == CurrentFlow.IDLE_BYPASS) {
+                consecutiveBypassTicksInDischarge++
+                if (consecutiveBypassTicksInDischarge >= 3) {
+                    mode = "idle"
+                    consecutiveBypassTicksInDischarge = 0
+                    save()
+                    onLog("Charge limit: current near 0 mA (${currentMa ?: 0} mA) -> reporting USB bypass (idle)")
+                }
+            } else {
+                consecutiveBypassTicksInDischarge = 0
+            }
+        } else {
+            consecutiveBypassTicksInDischarge = 0
+        }
+
+        val effectiveActivelyCharging = if (readingPair != null) {
+            currentFlow == CurrentFlow.CHARGING
+        } else {
+            activelyCharging
+        }
+
+        if (plugged && batteryPct >= upperLimit && (paused != true || effectiveActivelyCharging)) {
+            if (paused == true && effectiveActivelyCharging) {
                 lastTarget?.let {
                     if (mode == "discharge") ineffectiveDischargeTargets.add(it)
                     else ineffectiveChargeTargets.add(it)
                 }
                 lastTarget = null
             }
-            // Prefer true VBUS input-suspend (discharge 80% -> 60% while plugged), verified via current_now/status.
-            val disTarget = tryVerifiedDischarge(if (mode == "discharge") lastTarget else null)
-            if (disTarget != null) {
-                paused = true
-                mode = "discharge"
-                restoreControlMode = ChargeControlMode.DISCHARGE
-                lastTarget = disTarget
-                save()
-                onLog("Charge limit (80->60% discharge): $batteryPct% ($disTarget)")
-                return
+            if (profile.strategy != ChargeCompatConstants.STRATEGY_BYPASS) {
+                // Prefer true VBUS input-suspend (discharge upper -> lower while plugged), verified via current_now/status.
+                val prefDis = preferredFromProfile ?: (if (mode == "discharge") lastTarget else null)
+                val disTarget = tryVerifiedDischarge(prefDis)
+                if (disTarget != null) {
+                    paused = true
+                    mode = "discharge"
+                    restoreControlMode = ChargeControlMode.DISCHARGE
+                    lastTarget = disTarget
+                    save()
+                    onLog("Charge limit ($upperLimit->$lowerLimit% discharge): $batteryPct% ($disTarget)")
+                    return
+                }
             }
+            val prefIdle = preferredFromProfile ?: (if (restoreControlMode == ChargeControlMode.IDLE) lastTarget else null)
             val (idleOk, idleTarget) = setCharging(
                 false,
                 ineffectiveChargeTargets,
-                if (restoreControlMode == ChargeControlMode.IDLE) lastTarget else null,
+                prefIdle,
                 ChargeControlMode.IDLE
             )
             if (idleOk) {
@@ -304,16 +436,18 @@ class ChargeLimitController(
                 lastTarget = idleTarget
                 idleUpgradeAttempted = false
                 save()
-                onLog("Charge limit (${if (mode == "discharge") "80->60% discharge via idle node" else "bypass/idle"}): $batteryPct% ($idleTarget)")
+                onLog("Charge limit (${if (mode == "discharge") "$upperLimit->$lowerLimit% discharge via idle node" else "bypass/idle"}): $batteryPct% ($idleTarget)")
             } else {
                 lastErrorDetail = idleTarget
                 markUnsupported()
                 onLog("Charge limit not supported on this kernel: $idleTarget")
             }
-        } else if (paused == true && mode == "idle" && batteryPct > 60 && !activelyCharging) {
-            if (plugged && batteryPct in 65..80 && ineffectiveDischargeTargets.isEmpty() && !idleUpgradeAttempted) {
+        } else if (paused == true && mode == "idle" && batteryPct > lowerLimit && !effectiveActivelyCharging) {
+            if (profile.strategy != ChargeCompatConstants.STRATEGY_BYPASS &&
+                plugged && batteryPct in (lowerLimit + 5)..upperLimit && ineffectiveDischargeTargets.isEmpty() && !idleUpgradeAttempted
+            ) {
                 idleUpgradeAttempted = true
-                val disTarget = tryVerifiedDischarge(null)
+                val disTarget = tryVerifiedDischarge(preferredFromProfile)
                 if (disTarget != null) {
                     mode = "discharge"
                     restoreControlMode = ChargeControlMode.DISCHARGE
@@ -324,17 +458,17 @@ class ChargeLimitController(
                 }
             }
             // Some kernels (e.g. MediaTek) drain the battery even on an IDLE sysfs node — report honest discharge mode
-            // while preserving ChargeControlMode.IDLE so resume at <=60% writes back to the exact same node.
-            if (isDischargingNow() || batteryPct <= 78) {
+            // while preserving ChargeControlMode.IDLE so resume at <=lowerLimit writes back to the exact same node.
+            if (currentFlow == CurrentFlow.DISCHARGING || (readingPair == null && batteryPct <= upperLimit - 2)) {
                 mode = "discharge"
                 save()
                 onLog("Charge limit: idle node actively discharging ($batteryPct%) -> reporting discharge")
             }
         } else if (
-            batteryPct <= 60 && (
+            batteryPct <= lowerLimit && (
                 paused == true ||
-                    (plugged && paused == null && !activelyCharging) ||
-                    (plugged && batteryPct <= 58 && isDischargingNow())
+                    (plugged && paused == null && !effectiveActivelyCharging) ||
+                    (plugged && batteryPct <= lowerLimit - 2 && currentFlow == CurrentFlow.DISCHARGING)
             )
         ) {
             val allFn = restoreAllCharging
@@ -348,8 +482,9 @@ class ChargeLimitController(
             }
             if (ok) {
                 paused = false
+                mode = ""
                 idleUpgradeAttempted = false
-                lastTarget = target
+                lastTarget = null
                 save()
                 onLog("Charge limit: $batteryPct% -> resumed charging ($target)")
             } else {

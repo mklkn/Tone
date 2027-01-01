@@ -3,6 +3,7 @@ package ru.gsmbridge.app
 import android.annotation.SuppressLint
 import android.content.Context
 import android.os.Build
+import android.telecom.PhoneAccount
 import android.telecom.PhoneAccountHandle
 import android.telecom.TelecomManager
 import android.telephony.SignalStrength
@@ -54,7 +55,13 @@ class DualSimManager(private val context: Context) {
         val subId = targetSub.subscriptionId
         val triples = subs.map { Triple(it.simSlotIndex, it.subscriptionId, it.iccId ?: "") }
         val allHandles = runCatching { telecom.callCapablePhoneAccounts }.getOrDefault(emptyList())
-        val simHandles = allHandles.filter { it.componentName?.packageName == "com.android.phone" }.ifEmpty { allHandles }
+        val simHandles = allHandles.filter { h ->
+            runCatching {
+                telecom.getPhoneAccount(h)?.hasCapabilities(PhoneAccount.CAPABILITY_SIM_SUBSCRIPTION) == true
+            }.getOrDefault(false)
+        }.ifEmpty {
+            allHandles.filter { it.componentName?.packageName == "com.android.phone" }.ifEmpty { allHandles }
+        }
         if (Build.VERSION.SDK_INT >= 30) {
             (context.getSystemService(Context.TELEPHONY_SERVICE) as? TelephonyManager)?.let { tm ->
                 simHandles.firstOrNull { h -> runCatching { tm.getSubscriptionId(h) }.getOrNull() == subId }?.let { return it }
@@ -172,6 +179,7 @@ class DualSimManager(private val context: Context) {
         TelephonyManager.NETWORK_TYPE_GPRS,
         TelephonyManager.NETWORK_TYPE_CDMA,
         TelephonyManager.NETWORK_TYPE_1xRTT,
+        @Suppress("DEPRECATION")
         TelephonyManager.NETWORK_TYPE_IDEN -> "2G"
         TelephonyManager.NETWORK_TYPE_IWLAN -> "VoWiFi"
         else -> "UNKNOWN($type)"

@@ -179,6 +179,7 @@ class SetupActivity : AppCompatActivity() {
             add(Manifest.permission.SEND_SMS)
             add(Manifest.permission.READ_SMS)
             add(Manifest.permission.RECORD_AUDIO)
+            if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
         }.toTypedArray()
 
         fun areNotificationsAllowed(context: Context): Boolean =

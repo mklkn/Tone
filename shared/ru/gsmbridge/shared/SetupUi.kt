@@ -104,7 +104,7 @@ object SetupUi {
         }
     }
 
-    /** Shows a Tone-styled context menu with large, bright, tactile rounded buttons. */
+    /** Shows a Tone-styled context menu with large, bright, tactile rounded buttons and optional leading icons. */
     fun showActionMenu(
         context: Context,
         title: String,
@@ -115,6 +115,8 @@ object SetupUi {
         dangerBgColor: Int,
         dangerTextColor: Int,
         destructiveIndices: Set<Int> = emptySet(),
+        iconResIds: List<Int>? = null,
+        iconTintColors: List<Int?>? = null,
         onSelect: (Int) -> Unit
     ): AlertDialog {
         val d = context.resources.displayMetrics.density
@@ -131,6 +133,8 @@ object SetupUi {
 
         items.forEachIndexed { idx, label ->
             val isDestructive = idx in destructiveIndices
+            val iconRes = iconResIds?.getOrNull(idx) ?: 0
+            val customTint = iconTintColors?.getOrNull(idx)
             val btn = MaterialButton(context).apply {
                 text = label
                 textSize = 16.5f
@@ -149,6 +153,15 @@ object SetupUi {
                 setTextColor(if (isDestructive) dangerTextColor else onSurfaceColor)
                 strokeColor = ColorStateList.valueOf(if (isDestructive) Color.TRANSPARENT else outlineColor)
                 strokeWidth = if (isDestructive) 0 else (1 * d).toInt().coerceAtLeast(1)
+                if (iconRes != 0) {
+                    setIconResource(iconRes)
+                    iconGravity = MaterialButton.ICON_GRAVITY_TEXT_START
+                    iconSize = (20 * d).toInt()
+                    iconPadding = (12 * d).toInt()
+                    iconTint = ColorStateList.valueOf(
+                        customTint ?: if (isDestructive) dangerTextColor else onSurfaceColor
+                    )
+                }
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT

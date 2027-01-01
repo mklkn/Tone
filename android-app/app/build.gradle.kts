@@ -1,4 +1,12 @@
+import com.android.build.api.instrumentation.AsmClassVisitorFactory
+import com.android.build.api.instrumentation.ClassContext
+import com.android.build.api.instrumentation.ClassData
+import com.android.build.api.instrumentation.InstrumentationParameters
+import com.android.build.api.instrumentation.InstrumentationScope
 import org.gradle.api.GradleException
+import org.objectweb.asm.ClassVisitor
+import org.objectweb.asm.MethodVisitor
+import org.objectweb.asm.Opcodes
 import java.io.File
 import java.util.Properties
 
@@ -66,8 +74,8 @@ android {
         applicationId = "ru.gsmbridge.app"
         minSdk = 29
         targetSdk = 29
-        versionCode = 27
-        versionName = "1.1.2"
+        versionCode = 28
+        versionName = "1.1.3"
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
@@ -133,6 +141,65 @@ tasks.matching {
     it.name.startsWith("process") && it.name.endsWith("JavaRes")
 }.configureEach {
     dependsOn(syncMagiskServiceResource)
+}
+
+// WebRTC 1.3.10 allocates Android's AudioTrack during initPlayout even when
+// setAudioPlayout(false) is active. Replace that pre-call track on WebRTC's
+// worker thread right before play() once the GSM call is ACTIVE.
+abstract class PlayoutStartTransform : AsmClassVisitorFactory<InstrumentationParameters.None> {
+    override fun isInstrumentable(classData: ClassData): Boolean =
+        classData.className == "org.webrtc.audio.WebRtcAudioTrack"
+
+    override fun createClassVisitor(classContext: ClassContext, nextClassVisitor: ClassVisitor): ClassVisitor =
+        object : ClassVisitor(Opcodes.ASM9, nextClassVisitor) {
+            private var starts = 0
+
+            override fun visitMethod(
+                access: Int,
+                name: String,
+                descriptor: String,
+                signature: String?,
+                exceptions: Array<out String>?
+            ): MethodVisitor {
+                val delegate = super.visitMethod(access, name, descriptor, signature, exceptions)
+                if (name != "startPlayout" || descriptor != "()Z") return delegate
+                starts++
+                return object : MethodVisitor(Opcodes.ASM9, delegate) {
+                    override fun visitCode() {
+                        super.visitCode()
+                        // this.audioTrack = AfterAnswerTrack.beforePlay(this, this.audioTrack)
+                        val owner = "org/webrtc/audio/WebRtcAudioTrack"
+                        val track = "Landroid/media/AudioTrack;"
+                        repeat(3) { super.visitVarInsn(Opcodes.ALOAD, 0) }
+                        super.visitFieldInsn(Opcodes.GETFIELD, owner, "audioTrack", track)
+                        super.visitMethodInsn(
+                            Opcodes.INVOKESTATIC,
+                            "ru/gsmbridge/app/AfterAnswerTrack",
+                            "beforePlay",
+                            "(Ljava/lang/Object;${track})$track",
+                            false
+                        )
+                        super.visitFieldInsn(Opcodes.PUTFIELD, owner, "audioTrack", track)
+                    }
+
+                    override fun visitMaxs(maxStack: Int, maxLocals: Int) {
+                        super.visitMaxs(maxOf(3, maxStack), maxLocals)
+                    }
+                }
+            }
+
+            override fun visitEnd() {
+                check(starts == 1) { "Unexpected WebRTC startPlayout implementation (found $starts)" }
+                super.visitEnd()
+            }
+        }
+}
+
+androidComponents.onVariants { variant ->
+    variant.instrumentation.transformClassesWith(
+        PlayoutStartTransform::class.java,
+        InstrumentationScope.ALL
+    ) {}
 }
 
 dependencies {

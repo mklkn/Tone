@@ -56,24 +56,50 @@ internal object OtaDataChannelSender {
         try {
             val canUseDataChannel = mode != "mqtt" || !ClientService.isToneRelayCallBlocked(svc.prefs)
             if (canUseDataChannel) {
-                svc.prepareForRelayOta()
-                val dcResult = runCatching {
-                    sendOverDataChannelFirst(
-                        context = context,
-                        svc = svc,
-                        apkFile = apkFile,
-                        apkSha256 = sha256,
-                        deltaTmp = deltaTmp,
-                        gzipTmp = gzipTmp,
-                        onTransferInfo = onTransferInfo,
-                        onProgress = onProgress
-                    )
+                try {
+                    svc.prepareForRelayOta()
+                    var dcResult = runCatching {
+                        sendOverDataChannelFirst(
+                            context = context,
+                            svc = svc,
+                            apkFile = apkFile,
+                            apkSha256 = sha256,
+                            deltaTmp = deltaTmp,
+                            gzipTmp = gzipTmp,
+                            batchIndex = 0,
+                            onTransferInfo = onTransferInfo,
+                            onProgress = onProgress
+                        )
+                    }
+                    if (dcResult.isFailure) {
+                        val firstErr = dcResult.exceptionOrNull()?.message.orEmpty()
+                        if (firstErr == "dc_open_timeout" || firstErr == "ice_failed" || firstErr == "offer_send_failed") {
+                            val retryBatch = if (svc.hasOtaSecondaryTurnBatch()) 1 else 0
+                            ClientService.onLog?.invoke("OTA DataChannel retrying ($firstErr, turn_batch=$retryBatch)...")
+                            svc.prepareForRelayOta(forceRotate = true)
+                            dcResult = runCatching {
+                                sendOverDataChannelFirst(
+                                    context = context,
+                                    svc = svc,
+                                    apkFile = apkFile,
+                                    apkSha256 = sha256,
+                                    deltaTmp = deltaTmp,
+                                    gzipTmp = gzipTmp,
+                                    batchIndex = retryBatch,
+                                    onTransferInfo = onTransferInfo,
+                                    onProgress = onProgress
+                                )
+                            }
+                        }
+                    }
+                    if (dcResult.isSuccess) return dcResult.getOrThrow()
+                    val err = dcResult.exceptionOrNull()
+                    val fallbackAllowed = allowSlowE2eFallback || mode == "vps"
+                    if (!fallbackAllowed) throw (err ?: IllegalStateException("ota_dc_failed"))
+                    ClientService.onLog?.invoke("OTA DataChannel fallback to E2E chunks (${err?.message ?: "failed"})")
+                } finally {
+                    svc.finishRelayOta()
                 }
-                if (dcResult.isSuccess) return dcResult.getOrThrow()
-                val err = dcResult.exceptionOrNull()
-                val fallbackAllowed = allowSlowE2eFallback || mode == "vps"
-                if (!fallbackAllowed) throw (err ?: IllegalStateException("ota_dc_failed"))
-                ClientService.onLog?.invoke("OTA DataChannel fallback to E2E chunks (${err?.message ?: "failed"})")
             } else if (!allowSlowE2eFallback) {
                 error("turn_required_for_fast_ota")
             }
@@ -132,6 +158,7 @@ internal object OtaDataChannelSender {
         apkSha256: String,
         deltaTmp: File,
         gzipTmp: File,
+        batchIndex: Int = 0,
         onTransferInfo: (mode: String, wireBytes: Long, fullBytes: Long) -> Unit,
         onProgress: (percent: Int) -> Unit
     ): AppUpdater.PushSummary {
@@ -209,7 +236,8 @@ internal object OtaDataChannelSender {
 
         svc.registerOtaSignalListener(sessionId, signalHandler)
         try {
-            val iceServers = svc.currentEffectiveIceServers()
+            val iceServers = svc.currentEffectiveIceServers(batchIndex)
+            val offerExtras = svc.otaOfferIceExtras(batchIndex)
             val mode = svc.prefs.connectionMode
             safeExec {
                 runCatching {
@@ -223,7 +251,7 @@ internal object OtaDataChannelSender {
                 factoryRef.set(factory)
                 val cfg = PeerConnection.RTCConfiguration(iceServers).apply {
                     sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
-                    continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_ONCE
+                    continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
                     enableIceGatheringOnAnyAddressPorts = true
                 }
                 val pc = factory.createPeerConnection(cfg, object : PeerConnection.Observer {
@@ -299,10 +327,30 @@ internal object OtaDataChannelSender {
                         safeExec {
                             pc.setLocalDescription(object : SdpObserver {
                                 override fun onSetSuccess() {
-                                    svc.send("ota.rtc_offer", JSONObject().apply {
+                                    val offerPayload = JSONObject().apply {
                                         put("session_id", sessionId)
                                         put("sdp", desc.description)
-                                    })
+                                        val keys = offerExtras.keys()
+                                        while (keys.hasNext()) {
+                                            val k = keys.next()
+                                            put(k, offerExtras.get(k))
+                                        }
+                                    }
+                                    var sent = false
+                                    for (attempt in 1..3) {
+                                        if (svc.send("ota.rtc_offer", offerPayload)) {
+                                            sent = true
+                                            break
+                                        }
+                                        if (attempt < 3) runCatching { Thread.sleep(350L) }
+                                    }
+                                    ClientService.onLog?.invoke(
+                                        "OTA WebRTC offer sent (ok=$sent, mode=$mode, ice=${iceServers.size}, batch=$batchIndex)"
+                                    )
+                                    if (!sent) {
+                                        openErr.compareAndSet(null, "offer_send_failed")
+                                        openLatch.countDown()
+                                    }
                                 }
                                 override fun onSetFailure(e: String?) {
                                     openErr.compareAndSet(null, e ?: "local_desc_fail")

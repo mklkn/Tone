@@ -644,6 +644,41 @@ object ClientLogic {
         return ru.gsmbridge.shared.TransportProfile.normalizeOrder(updated)
     }
 
+    enum class CallQualityTier { CONNECTING, GOOD, FAIR, POOR }
+
+    data class CallMetricsSnapshot(
+        val channelTitle: String,
+        val pathLabel: String?,
+        val rttMs: Int?,
+        val lossPct: Double?,
+        val kbps: Int?,
+        val routeLabel: String = ""
+    ) {
+        fun qualityTier(): CallQualityTier = when {
+            rttMs == null && lossPct == null -> CallQualityTier.CONNECTING
+            (rttMs != null && rttMs > 350) || (lossPct != null && lossPct > 5.0) -> CallQualityTier.POOR
+            (rttMs != null && rttMs >= 150) || (lossPct != null && lossPct >= 2.0) -> CallQualityTier.FAIR
+            else -> CallQualityTier.GOOD
+        }
+
+        fun routeSummary(): String {
+            val cleanChannel = channelTitle.replace(whitespaceRegex, " ").trim()
+            val cleanPath = pathLabel?.replace(whitespaceRegex, " ")?.trim().orEmpty()
+            val parts = mutableListOf<String>()
+            if (cleanChannel.isNotEmpty()) parts.add(cleanChannel)
+            if (cleanPath.isNotEmpty() && !cleanPath.equals(cleanChannel, ignoreCase = true)) parts.add(cleanPath)
+            return parts.joinToString(" · ")
+        }
+
+        fun compactPillSummary(connectingFallback: String): String {
+            val parts = mutableListOf<String>()
+            val route = routeSummary()
+            if (route.isNotEmpty()) parts.add(route)
+            if (rttMs != null && rttMs >= 0) parts.add("$rttMs ms")
+            return if (parts.isNotEmpty()) parts.joinToString(" · ") else connectingFallback
+        }
+    }
+
     /** Formats live WebRTC call quality metrics for the active call screen. */
     fun formatCallMetrics(
         channelTitle: String,
@@ -790,6 +825,41 @@ object ClientLogic {
         consecutiveFailures <= 0 -> 500L
         consecutiveFailures == 1 -> 1_500L
         else -> 4_000L
+    }
+
+    /**
+     * Returns true when [channelType] requires TURN for voice calls AND is confirmed to have no TURN configured.
+     * P2P (Tailscale) does not require TURN -> always false.
+     * CF/VPS remain false while dynamic TURN availability is still unknown (null).
+     */
+    fun isChannelWithoutTurn(
+        channelType: String,
+        hasEnabledTurn: Boolean,
+        dynamicTurnKnown: Boolean? = null
+    ): Boolean = when (channelType) {
+        "p2p" -> false
+        "mqtt" -> !hasEnabledTurn
+        "cf" -> !hasEnabledTurn && dynamicTurnKnown == false
+        "vps" -> dynamicTurnKnown == false
+        else -> false
+    }
+
+    /**
+     * Channel switch alerts (push + toast) are shown ONLY when switching onto a channel without TURN,
+     * once per channel stay to avoid duplicate alerts on transient reconnects.
+     */
+    fun shouldShowNoTurnSwitchAlert(
+        switched: Boolean,
+        newChannelType: String,
+        newChannelId: String,
+        hasEnabledTurn: Boolean,
+        dynamicTurnKnown: Boolean?,
+        alreadyNotifiedChannelId: String?
+    ): Boolean {
+        if (!switched) return false
+        if (!isChannelWithoutTurn(newChannelType, hasEnabledTurn, dynamicTurnKnown)) return false
+        val key = newChannelId.ifBlank { newChannelType }
+        return alreadyNotifiedChannelId != key
     }
 
     /**

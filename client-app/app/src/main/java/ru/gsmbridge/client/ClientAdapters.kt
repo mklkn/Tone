@@ -37,18 +37,53 @@ internal class RowViews(
     val actionBtn: ImageButton
 ) {
     fun applySelectionVisual(ctx: Context, selectionMode: Boolean, isSelected: Boolean) {
+        val d = ctx.resources.displayMetrics.density
+        val normalIconPx = (22 * d).toInt()
+        val checkIconPx = (28 * d).toInt()
         if (selectionMode) {
             actionBtn.visibility = View.GONE
         }
         if (selectionMode && isSelected) {
+            val wasSelected = root.background === selectedBg
             root.background = selectedBg
             avatarBox.backgroundTintList = ContextCompat.getColorStateList(ctx, R.color.primary)
             avatar.visibility = View.GONE
             avatarIcon.visibility = View.VISIBLE
-            avatarIcon.setImageResource(R.drawable.ic_check_circle)
+            avatarIcon.setImageResource(R.drawable.ic_check)
             avatarIcon.setColorFilter(ContextCompat.getColor(ctx, R.color.on_primary))
+            if (avatarIcon.layoutParams.width != checkIconPx) {
+                avatarIcon.layoutParams.width = checkIconPx
+                avatarIcon.layoutParams.height = checkIconPx
+                avatarIcon.requestLayout()
+            }
+            if (!wasSelected && !ru.gsmbridge.shared.MotionTokens.isReducedMotion(ctx)) {
+                avatarIcon.animate().cancel()
+                avatarIcon.scaleX = 0.72f
+                avatarIcon.scaleY = 0.72f
+                avatarIcon.alpha = 0.6f
+                avatarIcon.animate()
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .alpha(1f)
+                    .setDuration(150L)
+                    .setInterpolator(ru.gsmbridge.shared.MotionTokens.EASE_OUT)
+                    .start()
+            } else {
+                avatarIcon.scaleX = 1f
+                avatarIcon.scaleY = 1f
+                avatarIcon.alpha = 1f
+            }
         } else {
             root.background = null
+            if (avatarIcon.layoutParams.width != normalIconPx) {
+                avatarIcon.layoutParams.width = normalIconPx
+                avatarIcon.layoutParams.height = normalIconPx
+                avatarIcon.requestLayout()
+            }
+            avatarIcon.animate().cancel()
+            avatarIcon.scaleX = 1f
+            avatarIcon.scaleY = 1f
+            avatarIcon.alpha = 1f
         }
         // InsetDrawable overrides View padding when assigned as background; restore exact row padding always.
         root.setPadding(padH, padV, padH, padV)

@@ -59,6 +59,7 @@
     <string name="card_setup_power">Setup &amp; 24/7 power</string>
     <string name="btn_open_setup">Setup &amp; permissions wizard</string>
     <string name="sw_charge_limit" formatted="false">Charge to 80%</string>
+    <string name="sw_charge_limit_fmt">Charge to %1$d%%</string>
     <string name="btn_sync_now">Sync calls / SMS / contacts</string>
 
     <!-- Settings: Theme & Language -->
@@ -74,11 +75,14 @@
     <!-- Settings: Diagnostics (collapsed by default) -->
     <string name="card_diagnostics">Diagnostics &amp; log</string>
     <string name="diag_info_fmt">Platform: %1$s · %2$s\nPriv-app: RX(CAP)=%3$s · TX(ROUTE)=%4$s</string>
-    <string name="diag_audio_label">Audio test (run during a call)</string>
-    <string name="btn_test_rx">Test RX (3s)</string>
-    <string name="btn_test_tx">Test TX (2/3)</string>
+    <string name="diag_audio_label">Audio compatibility</string>
+    <string name="btn_probe_audio_compat">Probe hardware</string>
+    <string name="btn_reset_audio_compat">Auto profile</string>
+    <string name="audio_compat_not_probed">Hardware policy not probed yet</string>
+    <string name="toast_audio_compat_probing">Probing device audio policy…</string>
+    <string name="toast_audio_compat_probed">Audio capabilities updated</string>
+    <string name="toast_audio_compat_reset">Audio profile reset to auto</string>
     <string name="sw_hw_dl_mute">Hardware speaker &amp; mic mute (MediaTek HAL DL/UL_Mute)</string>
-    <string name="btn_test_silent">Silence test (DL_Mute)</string>
     <string name="card_log">Logs</string>
     <string name="btn_copy_short">Copy</string>
     <string name="btn_clear_short">Clear</string>
@@ -152,8 +156,8 @@
     <string name="server_backup_fmt">Backup: %1$s ✓</string>
     <string name="server_backup_wait">pinging…</string>
     <string name="server_backup_err">unreachable</string>
-    <string name="charge_status_discharge" formatted="false">mode: discharge to 60%</string>
-    <string name="charge_status_charging" formatted="false">mode: charging to 80%</string>
+    <string name="charge_status_discharge">mode: discharge to %1$d%%</string>
+    <string name="charge_status_charging">mode: charging to %1$d%%</string>
     <string name="charge_status_idle">mode: USB bypass</string>
 
     <!-- Foreground service notifications -->

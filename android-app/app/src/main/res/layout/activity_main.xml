@@ -769,7 +769,7 @@
                     <com.google.android.material.button.MaterialButtonToggleGroup
                         android:id="@+id/tgTheme"
                         android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
+                        android:layout_height="44dp"
                         android:layout_marginTop="8dp"
                         app:selectionRequired="true"
                         app:singleSelection="true">
@@ -778,13 +778,20 @@
                             android:id="@+id/btnThemeDark"
                             style="@style/Widget.Material3.Button.OutlinedButton"
                             android:layout_width="0dp"
-                            android:layout_height="48dp"
+                            android:layout_height="match_parent"
                             android:layout_weight="1"
                             android:contentDescription="@string/cd_theme_dark"
+                            android:gravity="center"
+                            android:insetTop="0dp"
+                            android:insetBottom="0dp"
+                            android:minHeight="0dp"
+                            android:paddingTop="0dp"
+                            android:paddingBottom="0dp"
                             app:backgroundTint="@color/theme_toggle_bg"
                             app:icon="@drawable/ic_dark_mode"
                             app:iconGravity="textStart"
                             app:iconPadding="0dp"
+                            app:iconSize="20dp"
                             app:iconTint="@color/theme_toggle_fg"
                             app:strokeColor="@color/outline" />
 
@@ -792,9 +799,16 @@
                             android:id="@+id/btnThemeAuto"
                             style="@style/Widget.Material3.Button.OutlinedButton"
                             android:layout_width="0dp"
-                            android:layout_height="48dp"
+                            android:layout_height="match_parent"
                             android:layout_weight="1"
                             android:contentDescription="@string/cd_theme_auto"
+                            android:gravity="center"
+                            android:includeFontPadding="false"
+                            android:insetTop="0dp"
+                            android:insetBottom="0dp"
+                            android:minHeight="0dp"
+                            android:paddingTop="0dp"
+                            android:paddingBottom="0dp"
                             android:text="A"
                             android:textColor="@color/theme_toggle_fg"
                             android:textSize="16sp"
@@ -806,13 +820,20 @@
                             android:id="@+id/btnThemeLight"
                             style="@style/Widget.Material3.Button.OutlinedButton"
                             android:layout_width="0dp"
-                            android:layout_height="48dp"
+                            android:layout_height="match_parent"
                             android:layout_weight="1"
                             android:contentDescription="@string/cd_theme_light"
+                            android:gravity="center"
+                            android:insetTop="0dp"
+                            android:insetBottom="0dp"
+                            android:minHeight="0dp"
+                            android:paddingTop="0dp"
+                            android:paddingBottom="0dp"
                             app:backgroundTint="@color/theme_toggle_bg"
                             app:icon="@drawable/ic_light_mode"
                             app:iconGravity="textStart"
                             app:iconPadding="0dp"
+                            app:iconSize="20dp"
                             app:iconTint="@color/theme_toggle_fg"
                             app:strokeColor="@color/outline" />
                     </com.google.android.material.button.MaterialButtonToggleGroup>
@@ -896,6 +917,15 @@
                             android:textSize="13sp"
                             android:textStyle="bold" />
 
+                        <TextView
+                            android:id="@+id/tvAudioCompatSummary"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:fontFamily="monospace"
+                            android:textColor="@color/on_surface_muted"
+                            android:textSize="12sp" />
+
                         <LinearLayout
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
@@ -903,24 +933,24 @@
                             android:orientation="horizontal">
 
                             <com.google.android.material.button.MaterialButton
-                                android:id="@+id/btnTestRx"
+                                android:id="@+id/btnProbeAudioCompat"
                                 style="@style/Widget.Material3.Button.TonalButton"
                                 android:layout_width="0dp"
                                 android:layout_height="46dp"
                                 android:layout_weight="1"
-                                android:text="@string/btn_test_rx"
-                                android:textColor="@color/on_surface"
-                                app:backgroundTint="@color/surface_high"
+                                android:text="@string/btn_probe_audio_compat"
+                                android:textColor="@color/on_primary_container"
+                                app:backgroundTint="@color/primary_container"
                                 app:cornerRadius="23dp" />
 
                             <com.google.android.material.button.MaterialButton
-                                android:id="@+id/btnTestTx"
+                                android:id="@+id/btnResetAudioCompat"
                                 style="@style/Widget.Material3.Button.TonalButton"
                                 android:layout_width="0dp"
                                 android:layout_height="46dp"
                                 android:layout_marginStart="8dp"
                                 android:layout_weight="1"
-                                android:text="@string/btn_test_tx"
+                                android:text="@string/btn_reset_audio_compat"
                                 android:textColor="@color/on_surface"
                                 app:backgroundTint="@color/surface_high"
                                 app:cornerRadius="23dp" />
@@ -935,17 +965,6 @@
                             android:text="@string/sw_hw_dl_mute"
                             android:textColor="@color/on_surface"
                             android:textSize="13sp" />
-
-                        <com.google.android.material.button.MaterialButton
-                            android:id="@+id/btnTestSilentRx"
-                            style="@style/Widget.Material3.Button.TonalButton"
-                            android:layout_width="match_parent"
-                            android:layout_height="46dp"
-                            android:layout_marginTop="6dp"
-                            android:text="@string/btn_test_silent"
-                            android:textColor="@color/on_primary_container"
-                            app:backgroundTint="@color/primary_container"
-                            app:cornerRadius="23dp" />
 
                         <LinearLayout
                             android:layout_width="match_parent"

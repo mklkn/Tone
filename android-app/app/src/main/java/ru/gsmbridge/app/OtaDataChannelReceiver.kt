@@ -67,6 +67,7 @@ internal class OtaDataChannelReceiver(
     @Volatile private var activeSessionId: String? = null
     private var remoteDescSet = false
     private val pendingIce = mutableListOf<IceCandidate>()
+    private val preOfferIce = LinkedHashMap<String, MutableList<IceCandidate>>()
     private var watchdog: ScheduledFuture<*>? = null
     private var chunkWatchdog: ScheduledFuture<*>? = null
 
@@ -115,11 +116,14 @@ internal class OtaDataChannelReceiver(
             activeSessionId = sessionId
             remoteDescSet = false
             pendingIce.clear()
+            preOfferIce.remove(sessionId)?.let { buffered ->
+                pendingIce.addAll(buffered.take(64))
+            }
             armWatchdog(sessionId, 120_000L)
 
             val rtcConfig = PeerConnection.RTCConfiguration(iceServers).apply {
                 sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
-                continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_ONCE
+                continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
                 enableIceGatheringOnAnyAddressPorts = true
             }
             val conn = ensureFactory().createPeerConnection(rtcConfig, object : PeerConnection.Observer {
@@ -220,10 +224,21 @@ internal class OtaDataChannelReceiver(
     }
 
     fun addIceCandidate(sessionId: String, candidate: String, sdpMid: String?, mLineIndex: Int) {
-        if (candidate.isBlank()) return
+        if (sessionId.isBlank() || candidate.isBlank()) return
         executor.execute {
-            if (activeSessionId != sessionId) return@execute
             val ice = IceCandidate(sdpMid, mLineIndex, candidate)
+            if (activeSessionId != sessionId) {
+                // Buffer early ota.rtc_ice candidates that arrive slightly before ota.rtc_offer.
+                val bucket = preOfferIce.getOrPut(sessionId) {
+                    while (preOfferIce.size >= 2) {
+                        val firstKey = preOfferIce.keys.firstOrNull() ?: break
+                        preOfferIce.remove(firstKey)
+                    }
+                    mutableListOf()
+                }
+                if (bucket.size < 64) bucket.add(ice)
+                return@execute
+            }
             if (remoteDescSet) pc?.addIceCandidate(ice)
             else if (pendingIce.size < 64) pendingIce.add(ice)
         }

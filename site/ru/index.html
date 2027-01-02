@@ -14,6 +14,8 @@
   <link rel="alternate" hreflang="ru" href="https://mklkn.github.io/tone-remote-sim/ru/" />
   <link rel="alternate" hreflang="x-default" href="https://mklkn.github.io/tone-remote-sim/" />
   <link rel="icon" type="image/svg+xml" href="../assets/icons/tone_client_logo.svg" />
+  <link rel="icon" type="image/png" sizes="32x32" href="../assets/icons/favicon-32.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="../assets/icons/apple-touch-icon.png" />
 
   <!-- Open Graph / Social -->
   <meta property="og:type" content="website" />
@@ -133,6 +135,14 @@
               "@type": "Answer",
               "text": "Redmi Note 8 Pro (MediaTek, Android 10) проверен в боевых условиях. Для Samsung, Pixel, OnePlus и Android 11–15 встроены адаптивные мастера совместимости звука и зарядки с автоподбором методов и откатом в 1 клик."
             }
+          },
+          {
+            "@type": "Question",
+            "name": "Есть ли Tone Client для iPhone (iOS) или ПК?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Сейчас Tone Client работает только на Android 10–15 (root не нужен). Версий для iOS и ПК пока нет: на iOS стабильный приём входящих WebRTC-звонков в фоне требует централизованный сервер Apple VoIP PushKit, что противоречит 100% self-hosted архитектуре без серверов разработчика."
+            }
           }
         ]
       }
@@ -155,6 +165,7 @@
         <a href="#showcase">Интерфейс</a>
         <a href="#compare">Сравнение</a>
         <a href="#quickstart">Быстрый старт</a>
+        <a href="#privacy">Приватность</a>
         <a href="#faq">FAQ</a>
       </nav>
       <div class="header-actions">
@@ -169,8 +180,30 @@
           </svg>
         </button>
         <a class="btn btn-secondary btn-sm" href="https://github.com/mklkn/tone-remote-sim" target="_blank" rel="noopener">GitHub</a>
+        <button id="menuToggle" class="icon-btn menu-btn" type="button" aria-label="Открыть меню разделов" aria-expanded="false" aria-controls="mobileNav">
+          <svg data-icon-menu width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="4" y1="7" x2="20" y2="7"></line>
+            <line x1="4" y1="12" x2="20" y2="12"></line>
+            <line x1="4" y1="17" x2="20" y2="17"></line>
+          </svg>
+          <svg data-icon-close style="display:none" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
       </div>
     </div>
+    <nav id="mobileNav" class="mobile-nav" aria-label="Навигация по разделам" inert>
+      <div class="mobile-nav-grid">
+        <a href="#scenarios">Сценарии</a>
+        <a href="#how-it-works">Каналы</a>
+        <a href="#showcase">Интерфейс</a>
+        <a href="#compare">Сравнение</a>
+        <a href="#quickstart">Быстрый старт</a>
+        <a href="#privacy">Приватность</a>
+        <a href="#faq">FAQ</a>
+      </div>
+    </nav>
   </header>
 
   <main id="main">
@@ -733,6 +766,16 @@
             </summary>
             <div class="faq-body">
               <p>Xiaomi Redmi Note 8 Pro (MediaTek, Android 10) — основное проверенное на практике устройство. Для Samsung, Pixel, OnePlus и Android 11–15 встроены адаптивные мастера совместимости звука и зарядки, которые сканируют прошивку и подбирают методы RX/TX/глушения и заряда с откатом в 1 касание.</p>
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>
+              <span>Есть ли Tone Client для iPhone (iOS) или ПК?</span>
+              <svg class="faq-chevron" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+            </summary>
+            <div class="faq-body">
+              <p>Сейчас Tone Client доступен только для Android 10–15 (root не нужен). Версий для iOS и ПК пока нет: на iOS стабильный приём входящих WebRTC-звонков в фоне требует централизованный сервер Apple VoIP PushKit, что противоречит 100% self-hosted архитектуре без серверов разработчика.</p>
             </div>
           </details>
         </div>

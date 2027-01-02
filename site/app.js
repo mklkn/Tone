@@ -269,4 +269,50 @@
       }
     });
   }
+
+  // 6. Accessible mobile navigation popover (< 1040px)
+  const menuBtn = document.getElementById("menuToggle");
+  const mobileNav = document.getElementById("mobileNav");
+
+  if (menuBtn && mobileNav) {
+    const iconMenu = menuBtn.querySelector("[data-icon-menu]");
+    const iconClose = menuBtn.querySelector("[data-icon-close]");
+    const desktopMq = window.matchMedia("(min-width: 1040px)");
+
+    function setMenuOpen(open, restoreFocus) {
+      mobileNav.classList.toggle("is-open", open);
+      mobileNav.inert = !open;
+      menuBtn.setAttribute("aria-expanded", String(open));
+      if (iconMenu) iconMenu.style.display = open ? "none" : "block";
+      if (iconClose) iconClose.style.display = open ? "block" : "none";
+      if (!open && restoreFocus) menuBtn.focus();
+    }
+
+    setMenuOpen(false, false);
+
+    menuBtn.addEventListener("click", () => {
+      const next = menuBtn.getAttribute("aria-expanded") !== "true";
+      setMenuOpen(next, false);
+    });
+
+    mobileNav.querySelectorAll("a").forEach((link) => {
+      link.addEventListener("click", () => setMenuOpen(false, false));
+    });
+
+    document.addEventListener("click", (e) => {
+      if (menuBtn.getAttribute("aria-expanded") !== "true") return;
+      const header = menuBtn.closest(".site-header");
+      if (header && !header.contains(e.target)) setMenuOpen(false, false);
+    });
+
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && menuBtn.getAttribute("aria-expanded") === "true") {
+        setMenuOpen(false, true);
+      }
+    });
+
+    desktopMq.addEventListener("change", (e) => {
+      if (e.matches) setMenuOpen(false, false);
+    });
+  }
 })();

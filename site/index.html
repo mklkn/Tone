@@ -15,6 +15,8 @@
   <link rel="alternate" hreflang="ru" href="https://mklkn.github.io/tone-remote-sim/ru/" />
   <link rel="alternate" hreflang="x-default" href="https://mklkn.github.io/tone-remote-sim/" />
   <link rel="icon" type="image/svg+xml" href="assets/icons/tone_client_logo.svg" />
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/icons/favicon-32.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="assets/icons/apple-touch-icon.png" />
 
   <!-- Open Graph / Social -->
   <meta property="og:type" content="website" />
@@ -148,6 +150,14 @@
               "@type": "Answer",
               "text": "Tone Server is field-verified on Xiaomi Redmi Note 8 Pro (MediaTek, Android 10) and includes adaptive Audio and Charge Compatibility Wizards that probe audio_policy, TELEPHONY_TX, and kernel charge nodes on any Android 10–15 device with 1-tap method switching and rollback."
             }
+          },
+          {
+            "@type": "Question",
+            "name": "Is there a Tone Client for iPhone (iOS) or desktop?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Tone Client currently supports Android 10–15 only (no root required). iOS and desktop clients are not available yet because iOS requires a centralized Apple VoIP PushKit backend for reliable background WebRTC calls, which conflicts with Tone's 100% self-hosted, zero-server design."
+            }
           }
         ]
       }
@@ -170,6 +180,7 @@
         <a href="#showcase">App</a>
         <a href="#compare">Compare</a>
         <a href="#quickstart">Quick Start</a>
+        <a href="#privacy">Privacy</a>
         <a href="#faq">FAQ</a>
       </nav>
       <div class="header-actions">
@@ -184,8 +195,30 @@
           </svg>
         </button>
         <a class="btn btn-secondary btn-sm" href="https://github.com/mklkn/tone-remote-sim" target="_blank" rel="noopener">GitHub</a>
+        <button id="menuToggle" class="icon-btn menu-btn" type="button" aria-label="Open navigation menu" aria-expanded="false" aria-controls="mobileNav">
+          <svg data-icon-menu width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="4" y1="7" x2="20" y2="7"></line>
+            <line x1="4" y1="12" x2="20" y2="12"></line>
+            <line x1="4" y1="17" x2="20" y2="17"></line>
+          </svg>
+          <svg data-icon-close style="display:none" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="18" y1="6" x2="6" y2="18"></line>
+            <line x1="6" y1="6" x2="18" y2="18"></line>
+          </svg>
+        </button>
       </div>
     </div>
+    <nav id="mobileNav" class="mobile-nav" aria-label="Mobile navigation" inert>
+      <div class="mobile-nav-grid">
+        <a href="#scenarios">Scenarios</a>
+        <a href="#how-it-works">Channels</a>
+        <a href="#showcase">App</a>
+        <a href="#compare">Compare</a>
+        <a href="#quickstart">Quick Start</a>
+        <a href="#privacy">Privacy</a>
+        <a href="#faq">FAQ</a>
+      </div>
+    </nav>
   </header>
 
   <main id="main">
@@ -748,6 +781,16 @@ FULL SETUP ROADMAP TO WALK ME THROUGH AFTER MY ANSWERS (one step at a time):
             </summary>
             <div class="faq-body">
               <p>Xiaomi Redmi Note 8 Pro (MediaTek, Android 10) is the primary field-tested server device. For Samsung, Pixel, OnePlus, and Android 11–15 devices, Tone includes adaptive Audio and Charge Compatibility Wizards that probe your ROM and switch RX/TX/silence/charge methods in one tap with instant rollback.</p>
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>
+              <span>Is there a Tone Client for iPhone (iOS) or desktop?</span>
+              <svg class="faq-chevron" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+            </summary>
+            <div class="faq-body">
+              <p>Tone Client currently supports Android 10–15 only (no root required). iOS and desktop clients are not available yet: reliable background incoming WebRTC calls on iOS require a centralized Apple VoIP PushKit backend, which conflicts with Tone’s 100% self-hosted, zero-server design.</p>
             </div>
           </details>
         </div>

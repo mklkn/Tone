@@ -6,7 +6,7 @@ on:
     paths:
       - "site/**"
       - "assets/screenshots/**"
-      - "assets/icons/tone_client_logo.svg"
+      - "assets/icons/**"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
 
@@ -35,7 +35,10 @@ jobs:
           mkdir -p _site/assets/icons _site/assets/screenshots
           cp -r site/. _site/
           touch _site/.nojekyll
-          cp assets/icons/tone_client_logo.svg _site/assets/icons/
+          cp assets/icons/tone_client_logo.svg \
+             assets/icons/favicon-32.png \
+             assets/icons/apple-touch-icon.png \
+             _site/assets/icons/
           cp assets/screenshots/tone_hero_banner.jpg \
              assets/screenshots/tone_how_it_works.jpg \
              assets/screenshots/tone_social_preview.jpg \

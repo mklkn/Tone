@@ -71,7 +71,7 @@ class ServerShellRunnerTest {
         val sleepCmd = if (isWindows) {
             "echo __TONE_PID__7777& ping -n 10 127.0.0.1 >NUL"
         } else {
-            "echo __TONE_PID__7777; sleep 10"
+            "echo __TONE_PID__7777; exec sleep 10"
         }
 
         assertTrue(
@@ -114,7 +114,7 @@ class ServerShellRunnerTest {
         val longCmd = if (isWindows) {
             "echo __TONE_PID__8888& echo READY& ping -n 10 127.0.0.1 >NUL& echo AFTER"
         } else {
-            "echo __TONE_PID__8888; echo READY; sleep 10; echo AFTER"
+            "echo __TONE_PID__8888; echo READY; exec sleep 10"
         }
 
         assertTrue(

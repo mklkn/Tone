@@ -320,7 +320,8 @@ def main() -> None:
             test_hub.clients["fast"] = fast_entry
             for idx in range(3):
                 await test_hub.broadcast_clients_raw(f"v1:MSG_{idx}==")
-            await asyncio.sleep(0)
+            if test_hub._bg_tasks:
+                await asyncio.gather(*list(test_hub._bg_tasks))
             assert "slow" not in test_hub.clients
             assert "fast" in test_hub.clients
             assert fast_entry.queue.qsize() == 3

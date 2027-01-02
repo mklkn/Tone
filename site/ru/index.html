@@ -1,0 +1,637 @@
+<!DOCTYPE html>
+<html lang="ru" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Tone — Удалённая SIM для Android: звонки по WebRTC, SMS, 2FA-коды и USSD без роуминга</title>
+  <meta name="description" content="Превратите запасной Android с Magisk в тихий 24/7 сервер удалённой SIM-карты: двусторонние GSM-звонки по WebRTC, банковские SMS и 2FA-коды в 1 касание и USSD из любой точки мира с E2E AES-256-GCM." />
+  <meta name="keywords" content="удалённая SIM Android, GSM шлюз Android, переадресация SMS 2FA OTP без роуминга, звонки через домашнюю симку, аналог GoIP Asterisk, Magisk remote SIM" />
+  <meta name="robots" content="index, follow, max-image-preview:large" />
+  <meta name="theme-color" content="#0c131d" />
+
+  <link rel="canonical" href="https://mklkn.github.io/tone-remote-sim/ru/" />
+  <link rel="alternate" hreflang="en" href="https://mklkn.github.io/tone-remote-sim/" />
+  <link rel="alternate" hreflang="ru" href="https://mklkn.github.io/tone-remote-sim/ru/" />
+  <link rel="alternate" hreflang="x-default" href="https://mklkn.github.io/tone-remote-sim/" />
+  <link rel="icon" type="image/svg+xml" href="../assets/icons/tone_client_logo.svg" />
+
+  <!-- Open Graph / Social -->
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="Tone — Удалённая SIM" />
+  <meta property="og:locale" content="ru_RU" />
+  <meta property="og:locale:alternate" content="en_US" />
+  <meta property="og:url" content="https://mklkn.github.io/tone-remote-sim/ru/" />
+  <meta property="og:title" content="Tone — Домашняя SIM-карта в вашем основном Android из любой точки мира" />
+  <meta property="og:description" content="Self-hosted удалённая SIM для Android: GSM-звонки по WebRTC, банковские 2FA-коды в 1 касание, USSD, E2E AES-256-GCM, 4 канала с автоприоритетом и защита батареи 60–80%." />
+  <meta property="og:image" content="https://mklkn.github.io/tone-remote-sim/assets/screenshots/tone_social_preview.jpg" />
+  <meta property="og:image:width" content="1280" />
+  <meta property="og:image:height" content="640" />
+  <meta property="og:image:alt" content="Tone Remote SIM — Tone Server дома и Tone Client на основном смартфоне через зашифрованный WebRTC" />
+
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="Tone — Удалённая SIM для Android (Звонки, SMS, OTP и USSD)" />
+  <meta name="twitter:description" content="Запасной Android дома как тихий 24/7 сервер для вашей SIM. Без роуминга, без Asterisk и GoIP, сквозное шифрование AES-256-GCM." />
+  <meta name="twitter:image" content="https://mklkn.github.io/tone-remote-sim/assets/screenshots/tone_social_preview.jpg" />
+
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="../styles.css" />
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "SoftwareApplication",
+        "name": "Tone — Удалённая SIM",
+        "alternateName": ["Tone Remote SIM", "Tone GSM Bridge"],
+        "applicationCategory": "CommunicationApplication",
+        "operatingSystem": "Android 10, Android 11, Android 12, Android 13, Android 14, Android 15",
+        "softwareVersion": "1.1.4",
+        "inLanguage": "ru",
+        "url": "https://mklkn.github.io/tone-remote-sim/ru/",
+        "downloadUrl": "https://github.com/mklkn/tone-remote-sim/releases/latest",
+        "codeRepository": "https://github.com/mklkn/tone-remote-sim",
+        "license": "https://github.com/mklkn/tone-remote-sim/blob/main/LICENSE",
+        "description": "Self-hosted мост удалённой SIM-карты Android ↔ Android: двусторонние GSM-звонки по WebRTC Opus, банковские 2FA/OTP SMS, USSD, контакты и защита батареи 60–80% со сквозным шифрованием AES-256-GCM.",
+        "image": "https://mklkn.github.io/tone-remote-sim/assets/screenshots/tone_social_preview.jpg",
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD"
+        },
+        "author": {
+          "@type": "Person",
+          "name": "mklkn",
+          "url": "https://github.com/mklkn"
+        }
+      },
+      {
+        "@type": "HowTo",
+        "name": "Как запустить удалённую SIM на Android через Tone за 3 шага",
+        "step": [
+          {
+            "@type": "HowToStep",
+            "position": 1,
+            "name": "Установите Tone Server на запасной телефон с Magisk",
+            "text": "Скачайте tone-server-privapp-v1.1.4.zip из GitHub Releases, прошейте через Magisk → Модули, перезагрузите и пройдите мастер настройки."
+          },
+          {
+            "@type": "HowToStep",
+            "position": 2,
+            "name": "Установите Tone Client на основной смартфон без root",
+            "text": "Установите tone-client.apk на ваш основной телефон (root не требуется) и выдайте разрешения на микрофон, уведомления и звонки."
+          },
+          {
+            "@type": "HowToStep",
+            "position": 3,
+            "name": "Привяжите телефоны по одноразовому QR-коду",
+            "text": "Отсканируйте 5-минутный QR-код на Tone Server — связь поднимется за 10 секунд; для звонков по 4G/5G разверните Cloudflare + TURN в 1 касание или подключите Tailscale P2P."
+          }
+        ]
+      },
+      {
+        "@type": "FAQPage",
+        "mainEntity": [
+          {
+            "@type": "Question",
+            "name": "Нужен ли root на основном телефоне?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Нет. На основном смартфоне Tone Client работает как обычное приложение Android 10–15 без root. Magisk нужен только на запасном домашнем телефоне с SIM-картами ради системных прав маршрутизации звука звонков."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Как Tone защищает батарею домашнего телефона от вздутия 24/7?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "В Tone Server встроен настраиваемый ограничитель заряда (по умолчанию 60–80%), который управляет узлами ядра sysfs/proc или Magisk ACC, сам калибрует полярность тока и присылает алерты о перегреве или разряде."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Нужно ли платить за VPS или облачный сервер?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Нет. Tailscale P2P бесплатен для личного использования, а Cloudflare Worker и до 1 000 ГБ/мес бесплатного Realtime TURN разворачиваются в 1 касание прямо из Tone Client. При желании можно поднять и свой Docker VPS-релей."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Какая лицензия у Tone?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Весь исходный код открыт по лицензии MIT + Commons Clause v1.0 (source-available): приложение полностью бесплатно для личного использования со своими SIM-картами, но запрещена коммерческая перепродажа и платный хостинг на базе кода."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Подойдёт ли другой Android-телефон кроме Redmi Note 8 Pro?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Redmi Note 8 Pro (MediaTek, Android 10) проверен в боевых условиях. Для Samsung, Pixel, OnePlus и Android 11–15 встроены адаптивные мастера совместимости звука и зарядки с автоподбором методов и откатом в 1 клик."
+            }
+          }
+        ]
+      }
+    ]
+  }
+  </script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Перейти к содержимому</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="./" aria-label="Tone — Удалённая SIM">
+        <img src="../assets/icons/tone_client_logo.svg" width="28" height="28" alt="" />
+        <span>Tone</span>
+      </a>
+      <nav class="nav-links" aria-label="Основная навигация">
+        <a href="#scenarios">Сценарии</a>
+        <a href="#how-it-works">Каналы</a>
+        <a href="#showcase">Интерфейс</a>
+        <a href="#compare">Сравнение</a>
+        <a href="#quickstart">Быстрый старт</a>
+        <a href="#faq">FAQ</a>
+      </nav>
+      <div class="header-actions">
+        <a class="lang-link" href="../" hreflang="en" lang="en" aria-label="Switch to English">EN</a>
+        <button id="themeToggle" class="icon-btn" type="button" aria-label="Переключить тему оформления" aria-pressed="false">
+          <svg data-icon-sun width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+          </svg>
+          <svg data-icon-moon style="display:none" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+          </svg>
+        </button>
+        <a class="btn btn-secondary btn-sm" href="https://github.com/mklkn/tone-remote-sim" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <!-- Hero -->
+    <section class="hero">
+      <div class="container">
+        <div class="hero-head">
+          <div class="eyebrow">
+            <span class="eyebrow-dot" aria-hidden="true"></span>
+            <span>v1.1.4 · Открытый код (Source-Available) · Бесплатно для себя</span>
+          </div>
+          <h1>Домашняя SIM-карта в вашем основном Android из любой точки мира</h1>
+          <p class="hero-lead">
+            Превратите запасной Android с Magisk дома в тихий 24/7 сервер удалённой SIM. Принимайте и совершайте GSM-звонки по WebRTC, копируйте банковские 2FA-коды в 1 касание и отправляйте USSD на основном телефоне — без роуминга и облачных посредников.
+          </p>
+          <div class="hero-ctas">
+            <a class="btn btn-primary" href="https://github.com/mklkn/tone-remote-sim/releases/latest" target="_blank" rel="noopener">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                <polyline points="7 10 12 15 17 10"></polyline>
+                <line x1="12" y1="15" x2="12" y2="3"></line>
+              </svg>
+              Скачать v1.1.4
+            </a>
+            <a class="btn btn-secondary" href="https://github.com/mklkn/tone-remote-sim/blob/main/README_RU.md" target="_blank" rel="noopener">
+              Исходный код на GitHub
+            </a>
+          </div>
+          <div class="hero-meta mono">
+            <span>Android 10–15</span>
+            <span>·</span>
+            <span>Клиент без root</span>
+            <span>·</span>
+            <span>Сервер: Magisk priv-app</span>
+            <span>·</span>
+            <span>E2E AES-256-GCM</span>
+          </div>
+        </div>
+
+        <div class="hero-media">
+          <img
+            src="../assets/screenshots/tone_hero_banner.jpg"
+            width="1280"
+            height="720"
+            fetchpriority="high"
+            decoding="async"
+            alt="Tone Remote SIM — Tone Server дома и Tone Client на основном Android по зашифрованному WebRTC"
+          />
+        </div>
+      </div>
+    </section>
+
+    <!-- Scenarios (P.3) -->
+    <section id="scenarios" class="section" data-reveal>
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker">ЖИВЫЕ СЦЕНАРИИ</span>
+          <h2>Для путешествий, жизни за границей и self-hosted задач</h2>
+          <p class="section-sub">Домашний номер остаётся на связи в любой стране — без счетов за роуминг и без передачи банковских SMS чужим облачным сервисам.</p>
+        </div>
+        <div class="grid-3">
+          <article class="card">
+            <div class="card-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+                <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+              </svg>
+            </div>
+            <h3>Банковские SMS и 2FA за границей</h3>
+            <p>Принимайте SMS и буквенные коды подтверждения с нескольких SIM там, где есть Wi-Fi или местный 4G/5G. Кнопка «Копировать код» работает прямо из пуша.</p>
+          </article>
+          <article class="card">
+            <div class="card-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92z"></path>
+              </svg>
+            </div>
+            <h3>Обычные GSM-звонки по домашнему тарифу</h3>
+            <p>Звоните и отвечайте через домашнего оператора по WebRTC Opus с поддержкой Bluetooth/проводных гарнитур, DTMF, удержания и живых метрик связи.</p>
+          </article>
+          <article class="card">
+            <div class="card-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="6" y="2" width="12" height="20" rx="2"></rect>
+                <line x1="12" y1="18" x2="12.01" y2="18"></line>
+              </svg>
+            </div>
+            <h3>Старый Android вместо GoIP и Asterisk</h3>
+            <p>Никаких шлюзов за $150+ и настройки SIP. Домашний смартфон остаётся полностью бесшумным во время звонков и держит заряд в диапазоне 60–80%.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- How It Works + 4-Channel Switcher (P.1) -->
+    <section id="how-it-works" class="section" data-reveal>
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker">АРХИТЕКТУРА И ТРАНСПОРТ</span>
+          <h2>4 защищённых канала с автопереключением</h2>
+          <p class="section-sub">Включайте прямой P2P и резервные E2E-релеи одновременно — Автоприоритет следит за Tailscale VPN и задержкой и сам переключает маршрут в 4G/5G.</p>
+        </div>
+
+        <div class="diagram-frame">
+          <img
+            src="../assets/screenshots/tone_how_it_works.jpg"
+            width="1280"
+            height="720"
+            loading="lazy"
+            decoding="async"
+            alt="Схема работы Tone: домашний Tone Server ↔ туннель E2E AES-256-GCM (Tailscale P2P, Cloudflare + TURN, свой VPS, Tone Relay MQTT) ↔ основной Tone Client без root"
+          />
+        </div>
+
+        <div class="channel-picker">
+          <div id="channelTabs" class="pill-tabs-wrap" role="tablist" aria-label="Каналы подключения">
+            <div id="channelIndicator" class="pill-indicator" aria-hidden="true"></div>
+            <button class="pill-tab" role="tab" aria-selected="true" data-channel="tailscale" type="button">Tailscale P2P</button>
+            <button class="pill-tab" role="tab" aria-selected="false" data-channel="cloudflare" type="button">Cloudflare + TURN</button>
+            <button class="pill-tab" role="tab" aria-selected="false" data-channel="vps" type="button">Свой VPS</button>
+            <button class="pill-tab" role="tab" aria-selected="false" data-channel="mqtt" type="button">Tone Relay (MQTT)</button>
+          </div>
+
+          <div id="channelPanel" class="channel-panel" role="tabpanel" aria-live="polite">
+            <div>
+              <h3><span data-ch-title>Tailscale P2P</span> <span class="tag" data-ch-badge>Основной · Прямой канал</span></h3>
+              <p class="section-sub" data-ch-desc>Прямой приватный WireGuard-туннель (100.64.0.0/10) между двумя телефонами без посредников. Мгновенно ловит обрыв VPN (≤ 2 с) и даёт быстрый HTTP OTA на порт 8766.</p>
+            </div>
+            <div class="channel-metrics">
+              <div class="metric-box">
+                <span class="metric-label">Задержка голоса</span>
+                <span class="metric-value mono" data-ch-m1>~30–50 мс (P2P)</span>
+              </div>
+              <div class="metric-box">
+                <span class="metric-label">Настройка</span>
+                <span class="metric-value" data-ch-m2>Tailscale на оба телефона</span>
+              </div>
+              <div class="metric-box">
+                <span class="metric-label">Шифрование</span>
+                <span class="metric-value mono" data-ch-m3>WireGuard E2E</span>
+              </div>
+              <div class="metric-box">
+                <span class="metric-label">Лучше всего для</span>
+                <span class="metric-value" data-ch-m4>Постоянных звонков и OTA</span>
+              </div>
+            </div>
+          </div>
+
+          <script id="channelData" type="application/json">
+          {
+            "tailscale": {
+              "title": "Tailscale P2P",
+              "badge": "Основной · Прямой канал",
+              "warn": false,
+              "desc": "Прямой приватный WireGuard-туннель (100.64.0.0/10) между двумя телефонами без промежуточных серверов. Ловит обрыв VPN за ≤ 2 с и даёт быстрый HTTP OTA на порт 8766.",
+              "latency": "~30–50 мс (P2P)",
+              "setup": "Tailscale на оба телефона",
+              "encryption": "WireGuard E2E",
+              "bestFor": "Постоянных звонков и OTA"
+            },
+            "cloudflare": {
+              "title": "Cloudflare Workers + TURN",
+              "badge": "Деплой в 1 касание",
+              "warn": false,
+              "desc": "Автоматически разворачивает личный Cloudflare Worker, Durable Object и до 1 000 ГБ/мес бесплатного Realtime TURN прямо из Tone Client за ~4 секунды — без ПК и консоли.",
+              "latency": "Надёжно в 4G/5G NAT",
+              "setup": "~4 сек (1 касание)",
+              "encryption": "E2E AES-256-GCM",
+              "bestFor": "Звонков в 4G/5G без VPN"
+            },
+            "vps": {
+              "title": "Свой VPS-релей",
+              "badge": "Полный контроль",
+              "warn": false,
+              "desc": "Минимальный FastAPI + WSS релей в Docker или systemd на вашем сервере: без веб-интерфейса и БД, с одноразовым QR и опциональной выдачей динамических ключей coturn.",
+              "latency": "Зависит от региона VPS",
+              "setup": "Docker Compose / systemd",
+              "encryption": "E2E AES-256-GCM",
+              "bestFor": "Своего homelab / VPS"
+            },
+            "mqtt": {
+              "title": "Tone Relay (MQTT + E2E)",
+              "badge": "Старт за 10с по QR",
+              "warn": true,
+              "desc": "Включён по умолчанию на чистом сервере без единого аккаунта (публичные WSS EMQX/HiveMQ, 128-битный топик). SMS и управление работают сразу; для голоса подключается TURN.",
+              "latency": "SMS мгновенно · Голос через TURN",
+              "setup": "10 сек · 1 QR-код",
+              "encryption": "E2E AES-256-GCM",
+              "bestFor": "Быстрого старта и резерва"
+            }
+          }
+          </script>
+        </div>
+      </div>
+    </section>
+
+    <!-- App Showcase -->
+    <section id="showcase" class="section" data-reveal>
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker">ЖИВОЙ ИНТЕРФЕЙС</span>
+          <h2>Выглядит и ощущается как родная звонилка Android</h2>
+          <p class="section-sub">Тёмная и светлая темы Material 3, выбор SIM 1–4 / eSIM, живая карточка качества звонка и копирование 2FA-кодов в одно касание.</p>
+        </div>
+
+        <div class="showcase-grid">
+          <div class="phone-stage">
+            <div class="phone-frame">
+              <div class="phone-screen">
+                <img
+                  id="showcaseImg"
+                  src="../assets/screenshots/tone_client_call.jpg"
+                  width="980"
+                  height="1990"
+                  loading="lazy"
+                  decoding="async"
+                  alt="Tone Client — экран активного звонка с метриками Tailscale P2P 38 мс"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div id="screenTabs" class="screen-tabs" role="tablist" aria-label="Экраны приложения">
+            <button class="screen-tab" role="tab" aria-selected="true" type="button"
+              data-src="../assets/screenshots/tone_client_call.jpg"
+              data-alt="Tone Client — экран активного звонка с задержкой 38 мс, 0.0% потерь и кнопками звука">
+              <span class="screen-tab-title">Активный звонок и живые метрики</span>
+              <span class="screen-tab-desc">Раскрываемая карточка задержки, потерь, битрейта и канала (P2P / TURN), плюс Mute, Трубка/Динамик/Bluetooth, Hold и DTMF.</span>
+            </button>
+            <button class="screen-tab" role="tab" aria-selected="false" type="button"
+              data-src="../assets/screenshots/tone_client_dialer.jpg"
+              data-alt="Tone Client — номеронабиратель с выбором SIM 1 и SIM 2 и историей вызовов">
+              <span class="screen-tab-title">Номеронабиратель Dual-SIM и история</span>
+              <span class="screen-tab-desc">Выбор нужной SIM для каждого исходящего звонка, USSD-запросы, фильтры по SIM и пропущенным, а также синхронизация контактов.</span>
+            </button>
+            <button class="screen-tab" role="tab" aria-selected="false" type="button"
+              data-src="../assets/screenshots/tone_client_sms.jpg"
+              data-alt="Tone Client — входящие SMS с банковским кодом подтверждения и вкладками SIM">
+              <span class="screen-tab-title">SMS и копирование 2FA-кодов в 1 клик</span>
+              <span class="screen-tab-desc">Длинные составные SMS, буквенные отправители банков, оффлайн-очередь на сервере и кнопка «Копировать код» в уведомлении и чате.</span>
+            </button>
+            <button class="screen-tab" role="tab" aria-selected="false" type="button"
+              data-src="../assets/screenshots/tone_client_settings.jpg"
+              data-alt="Tone Client — настройки автоприоритета каналов Tailscale, Cloudflare, Tone Relay и VPS">
+              <span class="screen-tab-title">Автоприоритет каналов и управление сервером</span>
+              <span class="screen-tab-desc">Перетаскивание приоритета каналов, общий Топ-2 TURN, лимит заряда 60–80% и адаптивные мастера совместимости звука и батареи.</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Comparison Table -->
+    <section id="compare" class="section" data-reveal>
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker">ПОЧЕМУ TONE?</span>
+          <h2>Сравнение с GoIP, Asterisk, роумингом и облачными SMS-форвардерами</h2>
+          <p class="section-sub">Без покупки отдельных GSM-шлюзов, без возни с SIP/NAT и без передачи кодов сторонним облакам.</p>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Параметр</th>
+                <th class="col-tone">Tone (Удалённая SIM)</th>
+                <th>GoIP / USB-модем + Asterisk</th>
+                <th>Роуминг оператора</th>
+                <th>Облачные SMS-боты</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Покупка железа</td>
+                <td class="col-tone">0 ₽ (любой запасной Android с root)</td>
+                <td>$80–$250+ за шлюз + сервер</td>
+                <td>0 ₽</td>
+                <td>0 ₽</td>
+              </tr>
+              <tr>
+                <td>Двусторонние GSM-звонки</td>
+                <td class="col-tone">Да (WebRTC Opus + Bluetooth)</td>
+                <td>Да (сложная настройка SIP)</td>
+                <td>Да (дорого за минуту)</td>
+                <td>Нет (только SMS)</td>
+              </tr>
+              <tr>
+                <td>Приватность 2FA / OTP</td>
+                <td class="col-tone">E2E AES-256-GCM (слепой релей)</td>
+                <td>Self-hosted (ручной TLS)</td>
+                <td>Сеть оператора</td>
+                <td>Открытый текст в чужом облаке</td>
+              </tr>
+              <tr>
+                <td>Время запуска</td>
+                <td class="col-tone">~10 с по QR + 4 с Cloudflare</td>
+                <td>Часы настройки Asterisk</td>
+                <td>Сразу (дорого)</td>
+                <td>Несколько минут</td>
+              </tr>
+              <tr>
+                <td>Защита батареи 24/7</td>
+                <td class="col-tone">Встроенный лимит 60–80%</td>
+                <td>Не требуется (от сети)</td>
+                <td>Не требуется</td>
+                <td>Обычно отсутствует</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Engineering Highlights -->
+    <section id="engineering" class="section" data-reveal>
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker">ИНЖЕНЕРНАЯ БАЗА</span>
+          <h2>Спроектировано для автономной работы 24/7</h2>
+          <p class="section-sub">Учтены реальные особенности Android Audio HAL, мобильного NAT и деградации аккумуляторов.</p>
+        </div>
+
+        <div class="grid-2">
+          <article class="eng-card">
+            <h3>Сквозное шифрование AES-256-GCM</h3>
+            <p>Трафик через Cloudflare, VPS и MQTT шифруется с привязкой направления (<span class="mono">AAD c2s/s2c</span>), проверкой времени ±5 мин и защитой от повторов. Постоянный ключ никогда не попадает в QR.</p>
+          </article>
+          <article class="eng-card">
+            <h3>Мастера совместимости звука и зарядки</h3>
+            <p>Сканируют <span class="mono">audio_policy</span> (<span class="mono">TELEPHONY_TX</span>) и узлы ядра <span class="mono">sysfs/proc</span>, сами калибруют <span class="mono">µA/mA</span> и знак <span class="mono">+/-</span> и переключают методы по симптому с откатом в 1 касание.</p>
+          </article>
+          <article class="eng-card">
+            <h3>Бинарные дельты FastCDC для OTA</h3>
+            <p>Обновляйте Tone Server удалённо по Tailscale HTTP или шифрованному WebRTC DataChannel с FastCDC-дельтами и gzip, проверкой SHA-256, имени пакета и подписи v1+v2.</p>
+          </article>
+          <article class="eng-card">
+            <h3>Offline Parallel Race и Топ-2 TURN</h3>
+            <p>При пропадании связи сервер сам запускает гонку резервных каналов и использует до 2 TURN-профилей (включая 1 000 ГБ/мес бесплатного Cloudflare Realtime TURN) для стабильных звонков в 4G/5G.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Quick Start -->
+    <section id="quickstart" class="section" data-reveal>
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker">БЫСТРЫЙ СТАРТ</span>
+          <h2>Запуск за 3 шага</h2>
+          <p class="section-sub">Понадобятся запасной Android 10–15 с Magisk для SIM-карт и ваш обычный смартфон без root.</p>
+        </div>
+
+        <div class="steps-grid">
+          <article class="step-card">
+            <span class="step-num">1</span>
+            <h3>Установите Tone Server (Magisk)</h3>
+            <p>Скачайте <span class="mono">tone-server-privapp-v1.1.4.zip</span> из GitHub Releases, прошейте через Magisk → Модули, перезагрузите и проверьте зелёный статус «Аудио звонков: готово».</p>
+          </article>
+          <article class="step-card">
+            <span class="step-num">2</span>
+            <h3>Установите Tone Client (без root)</h3>
+            <p>Установите <span class="mono">tone-client.apk</span> на основной телефон и пройдите короткий мастер разрешений (микрофон, уведомления, Bluetooth, батарея без ограничений).</p>
+          </article>
+          <article class="step-card">
+            <span class="step-num">3</span>
+            <h3>Отсканируйте QR и выберите канал</h3>
+            <p>Отсканируйте 5-минутный QR с Tone Server (связь за 10 секунд), затем добавьте Cloudflare + TURN (~4 с в 1 касание) или Tailscale P2P для звонков.</p>
+          </article>
+        </div>
+
+        <div class="compat-callout">
+          <p><strong>Запустили на другом Android-сервере?</strong> Посмотрите проверенные модели или отправьте обезличенный JSON-отчёт за 2 минуты.</p>
+          <div class="header-actions">
+            <a class="btn btn-secondary btn-sm" href="https://github.com/mklkn/tone-remote-sim/blob/main/COMPATIBILITY.md" target="_blank" rel="noopener">Таблица совместимости</a>
+            <a class="btn btn-primary btn-sm" href="https://github.com/mklkn/tone-remote-sim/issues/new?template=hardware-compatibility.yml" target="_blank" rel="noopener">Отправить отчёт</a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- FAQ -->
+    <section id="faq" class="section" data-reveal>
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker">ЧАСТЫЕ ВОПРОСЫ</span>
+          <h2>Ответы перед установкой</h2>
+        </div>
+
+        <div class="faq-list">
+          <details class="faq-item">
+            <summary>
+              <span>Нужен ли root на основном телефоне?</span>
+              <svg class="faq-chevron" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+            </summary>
+            <div class="faq-body">
+              <p>Нет. На основном смартфоне Tone Client работает как обычное приложение Android 10–15 без root. Magisk нужен только на запасном домашнем телефоне, чтобы Android выдал системные права <span class="mono">CAPTURE_AUDIO_OUTPUT</span> и <span class="mono">MODIFY_AUDIO_ROUTING</span> для голосовой линии GSM.</p>
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>
+              <span>Как Tone защищает батарею домашнего телефона от вздутия 24/7?</span>
+              <svg class="faq-chevron" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+            </summary>
+            <div class="faq-body">
+              <p>В Tone Server встроен настраиваемый ограничитель заряда (по умолчанию 60–80%) через узлы ядра <span class="mono">sysfs/proc</span> или Magisk ACC. Он сам калибрует единицы и знак тока, восстанавливает залипшие узлы и присылает уведомления при разряде (≤ 15%) или перегреве (≥ 42 °C).</p>
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>
+              <span>Нужно ли платить за VPS или облачный сервис?</span>
+              <svg class="faq-chevron" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+            </summary>
+            <div class="faq-body">
+              <p>Нет. Tailscale P2P бесплатен для личного использования, а личный Cloudflare Worker и до 1 000 ГБ/мес бесплатного Cloudflare Realtime TURN разворачиваются в 1 касание прямо из Tone Client. При желании можно развернуть и свой Docker VPS-релей.</p>
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>
+              <span>Какая лицензия у Tone?</span>
+              <svg class="faq-chevron" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+            </summary>
+            <div class="faq-body">
+              <p>Весь исходный код открыт для аудита по лицензии <strong>MIT + Commons Clause v1.0</strong> (<em>source-available</em>). Проект полностью бесплатен для личного использования со своими SIM-картами и устройствами, но запрещены коммерческая перепродажа и платные сервисы на его базе.</p>
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>
+              <span>Подойдёт ли другой Android-телефон кроме Redmi Note 8 Pro?</span>
+              <svg class="faq-chevron" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+            </summary>
+            <div class="faq-body">
+              <p>Xiaomi Redmi Note 8 Pro (MediaTek, Android 10) — основное проверенное на практике устройство. Для Samsung, Pixel, OnePlus и Android 11–15 встроены адаптивные мастера совместимости звука и зарядки, которые сканируют прошивку и подбирают методы RX/TX/глушения и заряда с откатом в 1 касание.</p>
+            </div>
+          </details>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>
+        <strong>Tone — Удалённая SIM</strong> · Source-Available (MIT + Commons Clause v1.0) · Только для личного использования.
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/mklkn/tone-remote-sim" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/mklkn/tone-remote-sim/releases/latest" target="_blank" rel="noopener">Релизы</a>
+        <a href="https://github.com/mklkn/tone-remote-sim/blob/main/COMPATIBILITY.md" target="_blank" rel="noopener">Совместимость</a>
+        <a href="https://github.com/mklkn/tone-remote-sim/blob/main/PRIVACY.md" target="_blank" rel="noopener">Приватность</a>
+        <a href="https://github.com/mklkn/tone-remote-sim/blob/main/DONATE.md" target="_blank" rel="noopener">Поддержать</a>
+        <a href="../llms.txt">llms.txt</a>
+        <a href="../" hreflang="en" lang="en">English</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="../app.js" defer></script>
+</body>
+</html>

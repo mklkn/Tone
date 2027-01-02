@@ -1,0 +1,58 @@
+name: Deploy GitHub Pages
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - "site/**"
+      - "assets/screenshots/**"
+      - "assets/icons/tone_client_logo.svg"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages"
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Assemble static site with shared assets
+        run: |
+          rm -rf _site
+          mkdir -p _site/assets/icons _site/assets/screenshots
+          cp -r site/. _site/
+          touch _site/.nojekyll
+          cp assets/icons/tone_client_logo.svg _site/assets/icons/
+          cp assets/screenshots/tone_hero_banner.jpg \
+             assets/screenshots/tone_how_it_works.jpg \
+             assets/screenshots/tone_social_preview.jpg \
+             assets/screenshots/tone_client_dialer.jpg \
+             assets/screenshots/tone_client_call.jpg \
+             assets/screenshots/tone_client_sms.jpg \
+             assets/screenshots/tone_client_settings.jpg \
+             _site/assets/screenshots/
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: "_site"
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

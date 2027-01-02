@@ -367,7 +367,10 @@ class BridgeUpdateServer(
         private const val NOTIF_OTA = 1002
         private val installing = AtomicBoolean(false)
         private const val MAX_APK_BYTES = SharedHelpers.MAX_SERVER_APK_BYTES
-        private const val ALLOWED_GH_PATH_PREFIX = "/mklkn/tone/releases/download/"
+        private val ALLOWED_GH_PATH_PREFIXES = listOf(
+            "/mklkn/tone-remote-sim/releases/download/",
+            "/mklkn/tone/releases/download/"
+        )
         private val manifestLock = Any()
         @Volatile private var cachedManifestEntry: Triple<String, ApkDeltaCodec.Manifest, String>? = null
 
@@ -521,15 +524,18 @@ class BridgeUpdateServer(
             if (uri.rawUserInfo != null) return false
             val rawPath = uri.rawPath.orEmpty()
             val decodedPath = uri.path.orEmpty()
-            if (!rawPath.startsWith(ALLOWED_GH_PATH_PREFIX, ignoreCase = true)) return false
-            if (!decodedPath.startsWith(ALLOWED_GH_PATH_PREFIX, ignoreCase = true)) return false
+            val prefixOk = ALLOWED_GH_PATH_PREFIXES.any { prefix ->
+                rawPath.startsWith(prefix, ignoreCase = true) &&
+                    decodedPath.startsWith(prefix, ignoreCase = true)
+            }
+            if (!prefixOk) return false
             if (rawPath.contains("..") || decodedPath.contains("..")) return false
             if (rawPath.contains('\\') || decodedPath.contains('\\')) return false
             if (rawPath.contains("%2e", ignoreCase = true) || rawPath.contains("%5c", ignoreCase = true)) return false
             return true
         }
 
-        /** Downloads an official mklkn/tone release asset directly over HTTPS and installs it via pm install. */
+        /** Downloads an official mklkn/tone-remote-sim release asset directly over HTTPS and installs it via pm install. */
         fun installFromGithub(
             context: Context,
             url: String,

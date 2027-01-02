@@ -603,6 +603,17 @@ class ClientLogicTest {
     }
 
     @Test
+    fun normalizeServerGithubOtaUrl_preservesLegacyPrefixForOldServersAndCanonicalForV114Plus() {
+        assertEquals("mklkn/tone-remote-sim", AppUpdater.DEFAULT_GITHUB_REPO)
+        val canonical = "https://github.com/mklkn/tone-remote-sim/releases/download/v1.1.4/tone-server-privapp-v1.1.4.zip"
+        val legacy = "https://github.com/mklkn/tone/releases/download/v1.1.4/tone-server-privapp-v1.1.4.zip"
+        assertEquals(legacy, ClientLogic.normalizeServerGithubOtaUrl(canonical, "1.1.3"))
+        assertEquals(legacy, ClientLogic.normalizeServerGithubOtaUrl(canonical, null))
+        assertEquals(canonical, ClientLogic.normalizeServerGithubOtaUrl(canonical, "1.1.4"))
+        assertEquals(canonical, ClientLogic.normalizeServerGithubOtaUrl(legacy, "1.2.0"))
+    }
+
+    @Test
     fun simSlotHelpers_supportOneToFourSimsGapsAndRemoval() {
         assertEquals(0, ClientLogic.normalizeSimSlot(-1))
         assertEquals(2, ClientLogic.normalizeSimSlot(2))

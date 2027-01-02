@@ -480,6 +480,25 @@ object ClientLogic {
     fun isServerUpdateAvailable(hasServerAsset: Boolean, remoteTag: String, serverVersion: String?): Boolean =
         hasServerAsset && !serverVersion.isNullOrBlank() && isNewerVersion(remoteTag, serverVersion)
 
+    private val officialReleasePrefixRegex = Regex(
+        """^https://github\.com/mklkn/(?:tone-remote-sim|tone)/releases/download/""",
+        RegexOption.IGNORE_CASE
+    )
+
+    /**
+     * Picks the GitHub Releases asset prefix accepted by the connected server version:
+     * servers <= 1.1.3 only allowlist `/mklkn/tone/releases/download/` (which GitHub 302-redirects to
+     * `mklkn/tone-remote-sim`), while servers >= 1.1.4 accept the canonical `mklkn/tone-remote-sim` prefix.
+     */
+    fun normalizeServerGithubOtaUrl(url: String, serverVersion: String?): String {
+        val targetPrefix = if (serverVersion.isNullOrBlank() || isNewerVersion("1.1.4", serverVersion)) {
+            "https://github.com/mklkn/tone/releases/download/"
+        } else {
+            "https://github.com/mklkn/tone-remote-sim/releases/download/"
+        }
+        return url.replaceFirst(officialReleasePrefixRegex, targetPrefix)
+    }
+
     private val sha256DigestRegex = Regex("""^sha256:([0-9a-fA-F]{64})$""", RegexOption.IGNORE_CASE)
 
     /** Finds an APK (or Magisk ZIP for server) asset in GitHub Release assets JSON matching the given filename prefix. */

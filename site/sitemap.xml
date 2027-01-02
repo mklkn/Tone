@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
+        xmlns:xhtml="http://www.w3.org/1999/xhtml">
+  <url>
+    <loc>https://mklkn.github.io/tone-remote-sim/</loc>
+    <changefreq>weekly</changefreq>
+    <priority>1.0</priority>
+    <xhtml:link rel="alternate" hreflang="en" href="https://mklkn.github.io/tone-remote-sim/" />
+    <xhtml:link rel="alternate" hreflang="ru" href="https://mklkn.github.io/tone-remote-sim/ru/" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://mklkn.github.io/tone-remote-sim/" />
+  </url>
+  <url>
+    <loc>https://mklkn.github.io/tone-remote-sim/ru/</loc>
+    <changefreq>weekly</changefreq>
+    <priority>0.9</priority>
+    <xhtml:link rel="alternate" hreflang="en" href="https://mklkn.github.io/tone-remote-sim/" />
+    <xhtml:link rel="alternate" hreflang="ru" href="https://mklkn.github.io/tone-remote-sim/ru/" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://mklkn.github.io/tone-remote-sim/" />
+  </url>
+  <url>
+    <loc>https://mklkn.github.io/tone-remote-sim/llms.txt</loc>
+    <changefreq>monthly</changefreq>
+    <priority>0.5</priority>
+  </url>
+</urlset>

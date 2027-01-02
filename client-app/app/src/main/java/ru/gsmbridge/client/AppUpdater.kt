@@ -53,7 +53,7 @@ data class OtaUiState(
 
 /** Public GitHub Releases checker/downloader for Tone Client and Tone Server APKs. */
 object AppUpdater {
-    const val DEFAULT_GITHUB_REPO = "mklkn/tone"
+    const val DEFAULT_GITHUB_REPO = "mklkn/tone-remote-sim"
     const val AUTO_CHECK_INTERVAL_MS = 12 * 3600_000L
     const val STATUS_AUTO_HIDE_MS = 5 * 60_000L
     const val NOTIF_UPDATE = 2006

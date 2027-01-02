@@ -42,10 +42,10 @@ internal class ServerCompatController(
         ) {
             config.detectedBatteryUnit = reading.detectedUnit
         }
-        if (reading.detectedPolarity != ChargeCompatConstants.POLARITY_UNKNOWN &&
-            reading.detectedPolarity != config.detectedBatteryPolarity
+        if (reading.learnedPolarity != ChargeCompatConstants.POLARITY_UNKNOWN &&
+            reading.learnedPolarity != config.detectedBatteryPolarity
         ) {
-            config.detectedBatteryPolarity = reading.detectedPolarity
+            config.detectedBatteryPolarity = reading.learnedPolarity
         }
     }
 
@@ -103,8 +103,13 @@ internal class ServerCompatController(
 
     fun probeChargeCompatAsync(applyIfNotExplicit: Boolean = false, forceApplyRecommended: Boolean = false) {
         scope.launch {
-            val caps = runCatching { RootHelper.probeChargeCapabilities(context, config.chargeControlProfile) }
-                .getOrNull() ?: return@launch
+            val caps = runCatching {
+                RootHelper.probeChargeCapabilities(
+                    context,
+                    config.chargeControlProfile,
+                    chargeLimitPaused = chargeLimitProvider().isPauseOrProbing
+                )
+            }.getOrNull() ?: return@launch
             config.chargeCapabilities = caps
             if (forceApplyRecommended || (applyIfNotExplicit && !config.hasExplicitChargeProfile)) {
                 val rec = ChargeCompatEngine.recommendInitialProfile(caps)
@@ -223,6 +228,12 @@ internal class ServerCompatController(
                 if (profileObj != null) {
                     val nextProf = ChargeControlProfile.fromJson(profileObj).copy(autoAdapted = false)
                     config.chargeControlProfile = nextProf
+                    if (nextProf.currentPolarity == ChargeCompatConstants.POLARITY_INVERTED ||
+                        nextProf.currentPolarity == ChargeCompatConstants.POLARITY_NORMAL
+                    ) {
+                        config.detectedBatteryPolarity = nextProf.currentPolarity
+                        RootHelper.seedLearnedBatteryCalibration(config.detectedBatteryUnit, nextProf.currentPolarity)
+                    }
                     scope.launch {
                         val b = readBatterySnapshot()
                         chargeLimitProvider().onProfileChanged(b.pct, b.plugged, b.activelyCharging)
@@ -234,9 +245,17 @@ internal class ServerCompatController(
             }
             "charge.compat_reset" -> {
                 scope.launch {
-                    val caps = config.chargeCapabilities
-                        ?: runCatching { RootHelper.probeChargeCapabilities(context) }.getOrNull()
-                            ?.also { config.chargeCapabilities = it }
+                    config.detectedBatteryUnit = ChargeCompatConstants.UNIT_UNKNOWN
+                    config.detectedBatteryPolarity = ChargeCompatConstants.POLARITY_UNKNOWN
+                    RootHelper.resetLearnedBatteryCalibration()
+                    val caps = runCatching {
+                        RootHelper.probeChargeCapabilities(
+                            context,
+                            ChargeControlProfile(),
+                            chargeLimitPaused = chargeLimitProvider().isPauseOrProbing
+                        )
+                    }.getOrNull()?.also { config.chargeCapabilities = it }
+                        ?: config.chargeCapabilities
                     val rec = if (caps != null) ChargeCompatEngine.recommendInitialProfile(caps) else ChargeControlProfile()
                     config.chargeControlProfile = rec
                     val b = readBatterySnapshot()

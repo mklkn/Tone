@@ -1,240 +1,234 @@
 <div align="center">
 
-<img src="assets/screenshots/tone_hero_banner.jpg" width="1280" height="720" alt="Tone — Remote SIM (Android ↔ Android): Tone Server и Tone Client через WebRTC и AES-256-GCM" />
+<img src="assets/screenshots/tone_hero_banner.jpg" width="1280" height="720" alt="Tone — Remote SIM (Android ↔ Android): Tone Server and Tone Client bridged over WebRTC with AES-256-GCM" />
 
-<br />
+<h1>Tone — Remote SIM for Android (Calls, SMS, OTP &amp; USSD)</h1>
 
-**🇷🇺 Русский &nbsp;|&nbsp; EN [English](README_EN.md)**
+**EN English &nbsp;|&nbsp; 🇷🇺 [Русский](README_RU.md) &nbsp;|&nbsp; 🌐 [Website](https://mklkn.github.io/tone-remote-sim/)**
 
-![Version](https://img.shields.io/badge/release-v1.1.3-0D7E3C)
-![License](https://img.shields.io/badge/license-MIT%20%2B%20Commons%20Clause-blue)
+![Version](https://img.shields.io/badge/release-v1.1.4-0D7E3C)
+![License](https://img.shields.io/badge/license-Source--Available%20(MIT%20%2B%20Commons%20Clause)-182031)
 ![Server](https://img.shields.io/badge/Tone%20Server-Android%2010%2B%20(Magisk)-182031)
 ![Client](https://img.shields.io/badge/Tone%20Client-Android%2010%E2%80%9315-182031)
 
-[Интерфейс](#интерфейс) · [Возможности](#возможности) · [Какой канал выбрать](#какой-канал-выбрать) · [Совместимость](#совместимость-и-проверенное-железо) · [Быстрый старт](#быстрый-старт-с-нуля) · [Безопасность](#безопасность) · [Сборка](#сборка-из-исходников-и-подпись-релиза)
+[Why Tone?](#why-tone) · [Interface](#interface) · [Features](#features) · [Which Channel?](#which-channel-should-i-choose) · [Compatibility](COMPATIBILITY.md) · [Quick Start](#quick-start-from-scratch) · [Security](#security-model) · [Build](#building-from-source--release-signing)
 
 </div>
 
 ---
 
 > [!IMPORTANT]
-> **Только для личного использования со своими SIM-картами и устройствами.** Подробнее: [Дисклеймер](DISCLAIMER.md) · [Конфиденциальность](PRIVACY.md) · [Участие в разработке](CONTRIBUTING.md) · [Сторонние компоненты](THIRD_PARTY_NOTICES.md).
+> **Source-available — free for personal use with your own SIM cards and devices only** ([MIT + Commons Clause v1.0](LICENSE)). See [Disclaimer](DISCLAIMER.md) · [Privacy Policy](PRIVACY.md) · [Contributing](CONTRIBUTING.md) · [Third-Party Notices](THIRD_PARTY_NOTICES.md).
 
-**Tone** превращает второй Android-телефон с root (Magisk) в личный сервер для удалённого доступа к своей SIM-карте (**Tone Server**, Удалённая SIM), а ваш основной смартфон без root (**Tone Client**) — в полноценную трубку для звонков, SMS, USSD, контактов и истории вызовов из любой точки мира.
+**Tone** turns a spare rooted Android phone (**Tone Server**, Magisk priv-app) into your personal self-hosted Remote SIM server for your own SIM cards, and your everyday unrooted Android phone (**Tone Client**) into a full-featured handset for GSM calls, banking 2FA/OTP SMS, USSD, contacts, and call history from anywhere in the world — with zero roaming charges and zero cloud middlemen.
 
-> Приложения используют `applicationId` `ru.gsmbridge.app` / `ru.gsmbridge.client` и Magisk `id=gsmbridge_privapp` для совместимости при обновлении поверх ранних версий.
+> Application IDs `ru.gsmbridge.app` / `ru.gsmbridge.client` and Magisk module `id=gsmbridge_privapp` are intentionally preserved so existing installs upgrade in place without losing settings or permissions.
 
-### Как это работает
+### Why Tone?
+
+- **No Asterisk, SIP servers, GoIP boxes, or USB GSM dongles** — just two Android phones (a spare rooted device at home + your unrooted daily phone).
+- **10-second setup & 1-tap Cloudflare deploy** — scan 1 one-time QR code for instant E2E SMS & controls, or deploy a personal Cloudflare Worker + 1,000 GB/mo free Realtime TURN right from Tone Client (~4s).
+- **Silent 24/7 home server & battery protection** — hardware/AOSP mute keeps the home phone silent during calls, while customizable charge limits (default `60–80%`) protect plugged-in batteries from swelling.
+- **End-to-end encrypted & multi-channel failover** — `AES-256-GCM` E2E encryption across 4 transports (**Tailscale P2P**, **Cloudflare Workers + TURN**, **Self-Hosted VPS**, **Tone Relay MQTT**) with automatic priority switching.
+
+### How It Works
 
 <p align="center">
-  <img src="assets/screenshots/tone_how_it_works.jpg" width="1280" height="720" alt="Схема работы Tone: Tone Server дома с SIM-картами (Magisk priv-app) ↔ зашифрованный туннель E2E AES-256-GCM с автоприоритетом (Tailscale P2P, Cloudflare + TURN, свой VPS, Tone Relay MQTT) ↔ Tone Client на основном Android без root" />
+  <img src="assets/screenshots/tone_how_it_works.jpg" width="1280" height="720" alt="How Tone works: spare home Android running Tone Server (Magisk priv-app) ↔ E2E AES-256-GCM encrypted tunnel with auto-failover (Tailscale P2P, Cloudflare + TURN, Self-Hosted VPS, Tone Relay MQTT) ↔ main unrooted Android running Tone Client" />
 </p>
 
-> **Маршрут:** Сотовая сеть (SIM 1–4 / eSIM) ↔ **Tone Server** (запасной Android 10+, Magisk priv-app, тихий режим 24/7, заряд 60–80%) ↔ **E2E AES-256-GCM** (Tailscale P2P · Cloudflare + TURN · свой VPS · Tone Relay MQTT с автоприоритетом) ↔ **Tone Client** (основной Android 10–15 без root).
+> **Path:** Cellular network (SIM 1–4 / eSIM) ↔ **Tone Server** (spare home Android 10+, Magisk priv-app, silent 24/7, 60–80% charge) ↔ **E2E AES-256-GCM** (Tailscale P2P · Cloudflare + TURN · Self-Hosted VPS · Tone Relay MQTT with auto-priority) ↔ **Tone Client** (main Android 10–15, no root).
 
-### Интерфейс
+### Interface
 
 <div align="center">
-<img src="assets/screenshots/tone_client_dialer.jpg" width="195" height="396" alt="Tone Client — Номеронабиратель и Dual-SIM" />
+<img src="assets/screenshots/tone_client_dialer.jpg" width="195" height="396" alt="Tone Client — Dialer & Dual-SIM" />
 &nbsp;
-<img src="assets/screenshots/tone_client_call.jpg" width="195" height="396" alt="Tone Client — Активный звонок и метрики связи" />
+<img src="assets/screenshots/tone_client_call.jpg" width="195" height="396" alt="Tone Client — Active Call & Live Metrics" />
 &nbsp;
-<img src="assets/screenshots/tone_client_sms.jpg" width="195" height="396" alt="Tone Client — SMS и 2FA-коды" />
+<img src="assets/screenshots/tone_client_sms.jpg" width="195" height="396" alt="Tone Client — SMS & OTP" />
 &nbsp;
-<img src="assets/screenshots/tone_client_settings.jpg" width="195" height="396" alt="Tone Client — Каналы и автоприоритет" />
+<img src="assets/screenshots/tone_client_settings.jpg" width="195" height="396" alt="Tone Client — Connection & Auto-Priority" />
 </div>
 
 ---
 
-### Возможности
+### Features
 
-- **Двусторонние GSM-звонки по WebRTC (Opus FEC/DTX):** выбор SIM (1–4 SIM / eSIM), полноэкранный экран звонка с живыми метриками качества (задержка, потери, битрейт, маршрут), `Mute`, `Hold`, `DTMF`, автопереключение на **Bluetooth / проводную / USB-гарнитуру** и ручной выбор «Трубка / Динамик / Гарнитура».
-- **Полная тишина на серверном телефоне:** режим «Только этот телефон» глушит звонок, динамик и физический микрофон сервера (на MediaTek — через аппаратные параметры `Set_SpeechCall_DL_Mute`/`UL_Mute`, на других SoC — через стандартный AOSP audio mute).
-- **Единая карточка «Подключение», «Автоприоритет каналов» и Offline Parallel Race:** управление **Tailscale**, **Cloudflare**, **VPS** и **Tone Relay** в одном месте; обнаружение обрыва локального Tailscale VPN (`TRANSPORT_VPN`, ≤ 2 с) без выключения тумблера, 7-секундный перебор с cooldown (`150 с`), серверная параллельная гонка при офлайне (`Offline Parallel Race` через 6 с, сворачивание через 3 мин) и авторизованная проверка Cloudflare `GET /status`.
-- **Общие TURN-профили с автоприоритетом (Топ-2):** встроенный **Cloudflare Realtime TURN** (до 1 000 ГБ/мес бесплатно с графиком остатка) и пользовательские TURN-профили (лимиты ГБ/мес и день сброса) делятся между Cloudflare и Tone Relay и запускаются попарно для надёжных звонков через 4G/5G.
-- **SMS, 2FA-коды, USSD, контакты и история:** приём и отправка SMS по каждой SIM (включая длинные multipart и буквенных отправителей), кнопка **«Копировать код»** для 2FA/OTP в пуше и чате, оффлайн-очередь, быстрый мультивыбор по долгому нажатию, фильтры SIM/пропущенных и синхронизация контактов.
-- **Быстрая привязка по одноразовому QR (5 минут):** постоянный ключ никогда не попадает в QR.
-- **Адаптивные мастера совместимости звука и зарядки (любые пары Android):**
-  - **Подбор и диагностика звука:** сканирует `audio_policy` и `TELEPHONY_TX`, анализирует реальные звонки, подбирает методы RX/TX/глушения под конкретную пару телефонов с откатом в 1 касание и включает эхо-тест сети/TURN;
-  - **Лимит заряда (по умолчанию 60–80%, настраиваемый «От % — До %»):** защищает батарею сервера 24/7 от вздутия; находит узлы ядра (`sysfs`/`proc` для MediaTek, Qualcomm GKI, Pixel Tensor, Samsung OneUI, OnePlus/OPPO, Huawei, Sony/Asus), калибрует ток (`µA`/`mA`) и сам восстанавливает зависшую зарядку;
-  - **Проверить связь:** живая сводка канала, пингов резервов, TURN, прав SIM/SMS/Magisk и тестовое входящее SMS.
-- **Автономность сервера 24/7:** мастер первой настройки, отключение системных оптимизаторов OEM в 1 клик (MIUI PowerKeeper, Huawei PowerGenie, ColorOS/OPlus, Vivo ABE, Samsung Adaptive Battery), тревоги о разряде (≤ 15%), перегреве (≥ 42 °C) и офлайне (> 5 мин), удалённый терминал с защитой биометрией/PIN и просмотр логов.
-- **Многоканальные OTA-обновления и профили (`.tone.json`):** автообновление с **GitHub Releases** (`.apk` и Magisk `.zip`) + ручная OTA-отправка на сервер по любому каналу (HTTP Tailscale `8766`, WebRTC DataChannel с бинарной дельтой **FastCDC + gzip** или E2E-чанки) с проверкой `SHA-256` и подписи (`v1+v2`), а также несколько изолированных профилей с шифрованным экспортом.
-- **Интерфейс:** тёмная, светлая и системная («Авто») темы, выбор языка (RU/EN) и плавающая адаптивная панель навигации.
+- **Two-way WebRTC GSM calls (Opus FEC/DTX):** Multi-SIM selection (1–4 SIMs / eSIM), full-screen call UI with live expandable network metrics (latency, packet loss, bitrate, route), `Mute`, `Hold`, `DTMF`, automatic **Bluetooth / wired / USB headset** routing, and manual Earpiece / Speaker / Headset toggle.
+- **Silent server phone:** "This phone only" mode mutes the ringer, speaker, and physical microphone on the server device (hardware `Set_SpeechCall_DL_Mute`/`UL_Mute` on MediaTek; standard AOSP audio mute on other chipsets).
+- **Unified Connection, Auto-Priority & Offline Parallel Race failover:** manage **Tailscale**, **Cloudflare**, **VPS**, and **Tone Relay** in one place; instant local Tailscale VPN loss detection (`TRANSPORT_VPN`, ≤ 2s) skipping dead P2P without toggling it off, 7s priority sweep with `150s` cooldown, server-side **Offline Parallel Race** (triggers after 6s offline / 0s on server Tailscale drop, collapses after 3 min), and authenticated Cloudflare `GET /status` probes.
+- **Shared TURN profiles with Auto-Priority (Top-2):** built-in **Cloudflare Realtime TURN** (up to 1,000 GB/mo free with usage bar) and custom TURN profiles (monthly GB limits & reset day) are shared across Cloudflare and Tone Relay and run with Top-2 parallel failover for reliable 4G/5G calls.
+- **Multi-SIM SMS, 2FA/OTP, USSD, contacts & call history:** incoming/outgoing SMS (multipart & alphanumeric senders), one-tap **Copy code** button in notifications and chat, server offline queue, direct long-press multi-select, SIM/missed filters, and contact sync.
+- **5-minute one-time QR pairing:** permanent keys are never embedded inside QR codes.
+- **Adaptive Audio & Charge Compatibility Wizards (any Android pair):**
+  - **Audio compatibility & tuning:** probes `audio_policy` and `TELEPHONY_TX`, analyzes real calls, switches server/client RX/TX/silence methods by symptom with 1-tap rollback, and includes a network/TURN echo test;
+  - **Customizable Charge Limit (default 60–80%, custom From/To %):** protects 24/7 plugged-in server batteries from swelling; discovers OEM kernel nodes (MediaTek, Qualcomm GKI, Pixel Tensor, Samsung OneUI, OnePlus/OPPO, Huawei, Sony/Asus), self-calibrates `µA`/`mA` units and `+/-` polarity, and self-heals stalled nodes;
+  - **Check connection:** live status of active transport, backup latencies, TURN, server SIM/SMS/Magisk permissions, and test incoming SMS.
+- **24/7 unattended server management:** first-run setup wizard, one-tap OEM background killer disable (MIUI PowerKeeper, Huawei PowerGenie, ColorOS/OPlus, Vivo ABE, Samsung Adaptive Battery), low-battery (≤ 15%), overheat (≥ 42 °C), and offline (> 5 min) alerts, biometric/PIN-protected Server Terminal, and client/server log viewer.
+- **Multi-channel OTA & isolated profiles (`.tone.json`):** built-in **GitHub Releases** auto-updater (`.apk` and Magisk `.zip`) plus manual server OTA over any active channel (Tailscale HTTP `8766`, WebRTC DataChannel with **FastCDC binary delta + gzip**, or E2E chunks) verified by `SHA-256` and signing cert (`v1+v2`), plus multiple isolated profiles with encrypted export/import.
+- **UI & navigation:** Dark, Light, and System Auto themes, RU/EN language switcher, and floating adaptive-pill navigation bar.
 
 ---
 
-### Какой канал выбрать?
+### Which Channel Should I Choose?
 
-| Ваш сценарий | Рекомендуемый канал | Почему |
+| Your Scenario | Recommended Channel | Why |
 |---|---|---|
-| **Попробовать за 10 секунд без аккаунтов** | **Tone Relay (MQTT + E2E)** | Включён по умолчанию на чистом сервере — 1 QR-код, и SMS + управление сразу работают |
-| **Звонки по 4G/5G без VPN и своего VPS** | **Cloudflare Workers + TURN** | Автодеплой в 1 касание из Tone Client (~4 с), 1 000 ГБ/мес TURN бесплатно, сквозное шифрование |
-| **Максимальная стабильность и быстрый OTA** | **Tailscale P2P** | Прямой приватный WireGuard-туннель без посредников + локальный HTTP OTA на порт `8766` |
+| **Try in 10 seconds with zero accounts** | **Tone Relay (MQTT + E2E)** | Default on a fresh server — scan 1 QR code for instant SMS & server controls |
+| **4G/5G voice calls without VPN or a VPS** | **Cloudflare Workers + TURN** | 1-tap auto-deploy from Tone Client (~4s), 1,000 GB/mo free TURN, E2E encrypted |
+| **Maximum reliability & fast local OTA** | **Tailscale P2P** | Direct private WireGuard tunnel with no relay hop + fast HTTP OTA on port `8766` |
 
 > [!TIP]
-> Каналы можно включить **вместе**: например, **Tailscale** как основной + **Cloudflare + TURN** и **Tone Relay** в резерве — **Автоприоритет** сам переключит связь при смене сети или обрыве VPN.
+> You can enable **multiple channels together** (e.g., **Tailscale** primary + **Cloudflare + TURN** and **Tone Relay** as backups) — **Auto-Priority** switches seamlessly on network changes or VPN drops.
 
 <details>
-<summary>Подробное сравнение всех 4 режимов подключения</summary>
+<summary>Detailed comparison of all 4 transport modes</summary>
 
-| Режим | Нужен ПК / свой сервер? | Шифрование / NAT | Особенности |
+| Mode | PC / VPS needed? | Encryption / NAT | Notes |
 |---|---|---|---|
-| **Tailscale P2P** *(рекомендуется)* | Нет (аккаунт Tailscale) | Прямой приватный WireGuard (`100.64.0.0/10`) | Самый стабильный прямой канал; быстрый HTTP OTA на порт `8766` |
-| **Cloudflare Workers + TURN** | **Нет** (автодеплой в 1 клик из Tone Client) | E2E `AES-256-GCM` + Cloudflare Realtime TURN (1 000 ГБ/мес) | Автосоздание Worker, `PHONE_TOKEN` и TURN по API-токену; см. [cf-relay/README.md](cf-relay/README.md) |
-| **Tone Relay (MQTT + E2E)** | **Нет** (публичные WSS EMQX / HiveMQ) | E2E `AES-256-GCM` + 128-битный топик | Без аккаунтов; SMS и управление сразу, для голоса нужен TURN-профиль |
-| **Headless VPS Relay** | Да (свой VPS с Docker/systemd) | E2E `AES-256-GCM` + динамический TURN (опц. coturn) | Без веб-UI и БД; одноразовый QR (`/ws/bridge/pair`); см. [vps-relay/README.md](vps-relay/README.md) |
+| **Tailscale P2P** *(recommended)* | No (Tailscale account) | Direct private WireGuard (`100.64.0.0/10`) | Most reliable direct link; fast local HTTP OTA on port `8766` |
+| **Cloudflare Workers + TURN** | **No** (1-tap in-app deploy from Tone Client) | E2E `AES-256-GCM` + Cloudflare Realtime TURN (1,000 GB/mo) | Auto-creates Worker, `PHONE_TOKEN` & TURN via API token; see [cf-relay/README.md](cf-relay/README.md) |
+| **Tone Relay (MQTT + E2E)** | **No** (public WSS EMQX / HiveMQ) | E2E `AES-256-GCM` + 128-bit hashed topic | Zero accounts; SMS & controls immediately, voice calls require a TURN profile |
+| **Headless VPS Relay** | Yes (Docker / systemd) | E2E `AES-256-GCM` + dynamic TURN (opt. coturn) | No web UI or DB; one-time QR (`/ws/bridge/pair`); see [vps-relay/README.md](vps-relay/README.md) |
 
 </details>
 
 ---
 
-### Совместимость и проверенное железо
+### Compatibility & Tested Hardware
 
-- **Tone Server:** **Android 10–15**, `arm64-v8a`, **Root / Magisk** *(нужен для `priv-app` прав `CAPTURE_AUDIO_OUTPUT` и `MODIFY_AUDIO_ROUTING`)*.
-- **Tone Client:** **Android 10–15**, `arm64-v8a`, **root не нужен**.
+- **Tone Server:** **Android 10–15**, `arm64-v8a`, **Root / Magisk** *(required for privileged `CAPTURE_AUDIO_OUTPUT` and `MODIFY_AUDIO_ROUTING` permissions)*.
+- **Tone Client:** **Android 10–15**, `arm64-v8a`, **no root required**.
 
-| Устройство | Чипсет | Android / Оболочка | Magisk | Результат |
+See the full community hardware list in **[COMPATIBILITY.md](COMPATIBILITY.md)** or **[submit your device report](https://github.com/mklkn/tone-remote-sim/issues/new?template=hardware-compatibility.yml)** using the built-in anonymized JSON export!
+
+| Device | SoC | Android / ROM | Magisk | Status |
 |---|---|---|---|---|
-| **Xiaomi Redmi Note 8 Pro (`begonia`)** | MediaTek Helio G90T (`mt6785`) | Android 10, MIUI Global `V12.0.2.0.QGGMIXM` | v27.0 | ✅ Dual SIM, WebRTC RX/TX, `DL_Mute`/`UL_Mute` (полная тишина), лимит заряда 60–80%, SMS/USSD/OTA |
-| **Клиентские смартфоны** | Разные | Android 12–15 | Не нужен | ✅ Звонки, BT/проводные гарнитуры, SMS/OTP, QR, автодеплой CF, многоканальный OTA |
+| **Xiaomi Redmi Note 8 Pro (`begonia`)** | MediaTek Helio G90T (`mt6785`) | Android 10, MIUI Global `V12.0.2.0.QGGMIXM` | v27.0 | ✅ Dual SIM, WebRTC RX/TX, `DL_Mute`/`UL_Mute` (fully silent), 60–80% charge limit, SMS/USSD/OTA |
+| **Client devices (Pixel 7 Pro, etc.)** | Various | Android 12–15 | Not needed | ✅ Calls, BT/wired headsets, SMS/OTP, QR, CF auto-deploy, multi-channel OTA |
 
 <details>
-<summary>Особенности работы сервера на Android 11–15 и не-MediaTek устройствах</summary>
+<summary>Android 11–15 & non-MediaTek server details</summary>
 
-- `Tone Server` собирается с `minSdk = 29`, `targetSdk = 29`, `compileSdk = 34`, чтобы избежать ограничений Android 14/15 на запуск `foregroundServiceType="phoneCall|microphone"` из фона и сохранить прежнее поведение на Android 10 / MIUI 12.
-- Современные API (`POST_NOTIFICATIONS`, `READ_PHONE_NUMBERS`, `SmsManager.createForSubscriptionId`, `ConnectivityManager`, `5G`) подключаются автоматически по версии ОС.
-- **Автоопределение SoC и оболочки:** `MIUI/HyperOS`, `OneUI`, `EMUI/MagicOS`, `ColorOS/OxygenOS`, `OriginOS/Funtouch`, `AOSP`; аппаратная заглушка MediaTek включается по умолчанию только на MediaTek.
-- **Мастера совместимости звука и зарядки:** откройте **Tone Client → Настройки → Диагностика → Подбор и диагностика звука** или **Совместимость зарядки** — приложение само просканирует `audio_policy` и узлы ядра, предложит альтернативные методы по симптому с откатом в 1 клик и соберёт обезличенный JSON-отчёт.
-- *Ограничение:* работа сервера на живом железе с Android 11–15 и не-MediaTek SoC пока не тестировалась на практике; на части OEM-прошивок вендор ограничивает `VOICE_DOWNLINK` или `TYPE_TELEPHONY`.
+- `Tone Server` uses `minSdk = 29`, `targetSdk = 29`, `compileSdk = 34` to avoid Android 14/15 background-start restrictions on `phoneCall|microphone` foreground services while keeping exact behavior on Android 10 / MIUI 12.
+- Modern APIs (`POST_NOTIFICATIONS`, `READ_PHONE_NUMBERS`, `SmsManager.createForSubscriptionId`, `ConnectivityManager`, `5G`) are handled conditionally by API level.
+- **Automatic ROM & chipset detection:** `MIUI/HyperOS`, `OneUI`, `EMUI/MagicOS`, `ColorOS/OxygenOS`, `OriginOS/Funtouch`, `AOSP`; MediaTek HAL `DL_Mute`/`UL_Mute` defaults to on only on MediaTek.
+- **Adaptive Compatibility Wizards:** open **Tone Client → Settings → Diagnostics → Audio compatibility & tuning** or **Charge limit compatibility** to probe `audio_policy` and kernel charge nodes, switch methods by symptom with 1-tap rollback, and export a PII-free JSON report.
+- *Disclaimer:* server operation on live Android 11–15 and non-MediaTek hardware needs community field testing; some OEM ROMs restrict `VOICE_DOWNLINK` capture or `TYPE_TELEPHONY` output.
 
 </details>
 
 ---
 
-### Быстрый старт (с нуля)
+### Quick Start (from scratch)
 
-#### Шаг 1 — Установите `Tone Server` на запасной телефон (с Magisk)
-1. Скачайте **`tone-server-privapp-vX.Y.Z.zip`** из **[Releases](https://github.com/mklkn/tone/releases/latest)** *(пошаговый пример для Redmi Note 8 Pro: [docs/EXAMPLE_REDMI_NOTE8PRO_RU.md](docs/EXAMPLE_REDMI_NOTE8PRO_RU.md))*.
-2. В **Magisk → Модули → Установить из хранилища** выберите `.zip` и перезагрузите телефон.
-3. Откройте **Tone Server**, пройдите все кнопки мастера настройки и на вкладке **`Сервер`** убедитесь, что строка **«✓ Аудио звонков: готово»** зелёная.
+#### Step 1 — Install `Tone Server` on the spare rooted phone (Magisk)
+1. Download **`tone-server-privapp-vX.Y.Z.zip`** from **[Releases](https://github.com/mklkn/tone-remote-sim/releases/latest)** *(Redmi Note 8 Pro flashing guide in Russian: [docs/EXAMPLE_REDMI_NOTE8PRO_RU.md](docs/EXAMPLE_REDMI_NOTE8PRO_RU.md))*.
+2. Open **Magisk → Modules → Install from storage**, select the `.zip`, and reboot.
+3. Open **Tone Server**, complete the setup wizard, and verify the green **“✓ Call audio: ready”** badge on the **`Server`** tab.
 
-#### Шаг 2 — Установите `Tone Client` на основной телефон (без root)
-1. Скачайте и установите **`tone-client.apk`** из **[Releases](https://github.com/mklkn/tone/releases/latest)**.
-2. Пройдите мастер разрешений (микрофон, уведомления, Bluetooth, поверх приложений, полноэкранные звонки, батарея без ограничений).
+#### Step 2 — Install `Tone Client` on your main phone (no root)
+1. Download and install **`tone-client.apk`** from **[Releases](https://github.com/mklkn/tone-remote-sim/releases/latest)**.
+2. Complete the setup wizard (microphone, notifications, Bluetooth, overlays, full-screen calls, unrestricted battery).
 
-#### Шаг 3 — Подключите телефоны
+#### Step 3 — Connect your phones
 
 > [!TIP]
-> На чистой установке **Tone Server** (если Tailscale ещё не запущен) по умолчанию выбран **Tone Relay**. Отсканируйте **1 QR-код** — за 10 секунд заработают SMS и удалённое управление, а **Cloudflare + TURN**, **Tailscale** и **VPS** добавятся потом прямо с **Tone Client** (сервер подхватит настройки сам!).
+> On a fresh **Tone Server** install (when Tailscale isn't running yet), **Tone Relay** is selected automatically. Scan **1 QR code** to get encrypted SMS & server control in ~10 seconds — then add **Cloudflare + TURN**, **Tailscale**, or **VPS** in 1 tap from **Tone Client** (Tone Server is provisioned remotely!).
 
-**3A. Старт за 10 секунд через Tone Relay *(SMS и управление сразу)***
-1. На **Tone Server** (`Сервер`) нажмите **«Запустить сервер»** → **«Показать QR-код (5 мин)»**.
-2. В **Tone Client → Настройки → Подключение** нажмите **«Сканировать QR-код с Tone Server»**.
-3. Для **голосовых звонков** добавьте **Cloudflare + TURN** (шаг 3B) или **Tailscale** (шаг 3C), либо подключите свой TURN в настройках Tone Relay.
+**3A. 10-second start via Tone Relay *(SMS & controls immediately)***
+1. On **Tone Server** (**`Server`** tab), tap **Start server** → **Show QR code (5 min)**.
+2. On **Tone Client → Settings → Connection**, tap **Scan QR code from Tone Server**.
+3. To enable **voice calls**, add **Cloudflare + TURN** (Step 3B) or **Tailscale** (Step 3C), or add a TURN profile under Tone Relay.
 
 > [!WARNING]
-> Публичные MQTT-брокеры (`broker.emqx.io`, `broker.hivemq.com`) — сторонние тестовые песочницы без SLA. Даже при сквозном `AES-256-GCM` брокер видит IP-адреса и временные метаданные. Для постоянной работы и голоса используйте Cloudflare Workers, Tailscale или собственный VPS.
+> Public MQTT brokers (`broker.emqx.io`, `broker.hivemq.com`) are third-party test sandboxes with no SLA. Even with `AES-256-GCM` E2E encryption, the broker still observes IP addresses and timing metadata. Use Cloudflare Workers, Tailscale, or a self-hosted VPS for regular use and voice calls.
 
-**3B. Cloudflare Workers + TURN *(1 касание из Tone Client — для звонков в 4G/5G)***
-1. Откройте **Tone Client → Настройки → Подключение → Cloudflare** → **«1. Получить API-токен Cloudflare»**.
-2. Войдите в бесплатный аккаунт Cloudflare (права `Workers Scripts: Edit`, `Account Settings: Read`, `Account Analytics: Read`, `Realtime Admin / Realtime: Edit` и имя `Tone` предзаполнятся сами) → **Continue to summary → Create Token → Copy**.
-3. Вставьте токен в **Tone Client** и нажмите **«2. Развернуть и добавить в резерв»** (~4 с) — клиент сам создаст Worker, `PHONE_TOKEN` и бесплатный TURN (1 000 ГБ/мес) и передаст настройки на сервер.
+**3B. Cloudflare Workers + TURN *(1-tap deploy from Tone Client — for 4G/5G calls)***
+1. Open **Tone Client → Settings → Connection → Cloudflare** → **1. Get Cloudflare API token**.
+2. Sign in to a free Cloudflare account (`Workers Scripts: Edit`, `Account Settings: Read`, `Account Analytics: Read`, `Realtime Admin / Realtime: Edit`, and token name `Tone` are pre-filled) → **Continue to summary → Create Token → Copy**.
+3. Paste the token into **Tone Client** and tap **2. Deploy & add to backup** (~4s) — Tone Client creates the Worker, `PHONE_TOKEN`, and free TURN (1,000 GB/mo), and pushes the verified config to Tone Server automatically.
 
 <details>
-<summary>Альтернативный деплой Cloudflare через CLI (wrangler)</summary>
+<summary>Alternative CLI deploy via wrangler</summary>
 
-Выполните `cd cf-relay && npx wrangler deploy` + `npx wrangler secret put PHONE_TOKEN` (и опционально `TURN_KEY_ID` / `TURN_KEY_API_TOKEN`). Подробнее — в [cf-relay/README.md](cf-relay/README.md).
+Run `cd cf-relay && npx wrangler deploy` + `npx wrangler secret put PHONE_TOKEN` (plus optional `TURN_KEY_ID` / `TURN_KEY_API_TOKEN`). See [cf-relay/README.md](cf-relay/README.md).
 
 </details>
 
-**3C. Tailscale P2P *(прямой канал + быстрый HTTP OTA на порт 8766)***
-1. Установите **Tailscale** на оба телефона, войдите в один аккаунт и включите VPN (`100.x.x.x`).
-2. Если клиент уже подключён (через Tone Relay или Cloudflare): откройте **Tone Client → Настройки → Подключение → Tailscale**, оставьте поля пустыми и нажмите **«Проверить и сохранить в резерв»** — сервер сам передаст свой `100.x.x.x:8765`.
-3. Либо с нуля через QR: выберите *Tailscale* на **Tone Server** → **«Запустить сервер»** → **«Показать QR-код (5 мин)»**.
+**3C. Tailscale P2P *(direct link + fast HTTP OTA on port 8766)***
+1. Install **Tailscale** on both phones, sign into the same account, and enable VPN (`100.x.x.x`).
+2. If already connected (via Tone Relay or Cloudflare): open **Tone Client → Settings → Connection → Tailscale**, leave fields empty, and tap **Verify & save to backup** — Tone Server auto-detects and pushes its `100.x.x.x:8765` address.
+3. Or pair directly via QR: select *Tailscale* on **Tone Server** → **Start server** → **Show QR code (5 min)**.
 
-**3D. Свой VPS**
-1. Разверните релей по инструкции [vps-relay/README.md](vps-relay/README.md) (Docker + HTTPS/WSS прокси Nginx/Caddy).
-2. Добавьте `https://ваш-домен` и `PHONE_TOKEN` в **Tone Client → Настройки → Подключение → VPS** (если уже подключены) либо на **Tone Server → Настройки → VPS** и подключитесь по QR.
+**3D. Self-hosted VPS**
+1. Follow the Docker + HTTPS/WSS reverse-proxy setup in [vps-relay/README.md](vps-relay/README.md).
+2. Add `https://your-domain` and `PHONE_TOKEN` under **Tone Client → Settings → Connection → VPS** (when already connected) or on **Tone Server → Settings → VPS** and scan the QR.
 
 <details>
-<summary>Обновления (GitHub Releases / OTA) и Профили (.tone.json)</summary>
+<summary>Updates (GitHub Releases / OTA) & Profiles (.tone.json)</summary>
 
-#### Обновления
-- Репозиторий **`mklkn/tone`** встроен в **Tone Client → Настройки → Обновления** (проверка каждые 12 ч, поддержка `.apk` и Magisk `.zip`).
-- И обновления с GitHub, и ручная OTA-отправка на `Tone Server` работают во всех 4 режимах: HTTP Tailscale (`8766`), WebRTC DataChannel (FastCDC дельта + gzip) или резервные E2E-чанки.
+#### Updates
+- **`mklkn/tone-remote-sim`** is built into **Tone Client → Settings → Updates** (background check every 12h, supports `.apk` and Magisk `.zip`).
+- Both GitHub Releases updates and manual server OTA uploads work across all 4 modes: Tailscale HTTP (`8766`), WebRTC DataChannel (FastCDC binary delta + gzip), or E2E chunk fallback.
 
-#### Профили, экспорт и импорт (`.tone.json`)
-- В **Tone Client → Настройки → Профили** можно вести несколько полностью изолированных профилей (отдельные каналы, TURN, настройки, тема, язык и собственная SQLite БД `gsm_client_p_<id>.db`).
-- Новый профиль автоматически берёт имя по модели подключённого сервера (`Redmi Note 8 Pro`, `#1/#2` при дублях).
-- Экспорт шифрует секреты паролем (`AES-256-GCM + PBKDF2-HMAC-SHA256`, 210 000 итераций) или полностью исключает их из файла; импорт атомарен и позволяет создать новый профиль или перезаписать активный.
+#### Profiles, Export & Import (`.tone.json`)
+- Open **Tone Client → Settings → Profiles** to manage multiple isolated profiles (separate channels, TURN, settings, theme, language, and dedicated SQLite DB `gsm_client_p_<id>.db`).
+- New profiles auto-adopt the connected server's model name (`Redmi Note 8 Pro`, `#1/#2` on duplicates).
+- Export encrypts secrets with your password (`AES-256-GCM + PBKDF2-HMAC-SHA256`, 210,000 iterations) or excludes them entirely; import is atomic and can create a new profile or overwrite the active one.
 
 </details>
 
 ---
 
-### Безопасность
+### Security Model
 
-- **Сквозное шифрование (`AES-256-GCM`)** в режимах Cloudflare, VPS и Tone Relay (gzip, привязка направления `AAD` `c2s`/`s2c`, окно ±5 мин, защита от повторов `ReplayGuard`). Релеи не хранят и не видят открытый текст SMS, OTP, контактов и SDP.
-- **Одноразовый QR-обмен (5 мин):** постоянный ключ никогда не попадает в QR и сгорает после первого обмена.
-- **Защита OTA:** на Tailscale (`8766`) — CIDR `100.64.0.0/10` + loopback, constant-time Bearer, пиннинг IP, запрет редиректов; на релеях — шифрованный WebRTC DTLS/SCTP или E2E-чанки. На сервере всегда проверяются `SHA-256`, `packageName` и подпись (`v1+v2`).
-- **Биометрия / PIN устройства:** защищают удалённый терминал, перезапуск Tailscale и перезагрузку Tone Server.
-- **Локальные данные:** `android:allowBackup="false"`, `android:dataExtractionRules` (блокировка облака и D2D), `MODE_PRIVATE` `SharedPreferences` (для надёжного автозапуска по `BOOT_COMPLETED` без разблокировки). API-токен Cloudflare хранится только в **Android Keystore (`AES-256-GCM`)**.
+- **AES-256-GCM E2E encryption** (Cloudflare, VPS & Tone Relay) with gzip compression, directional AAD (`c2s`/`s2c`), ±5-minute timestamp validation, and `ReplayGuard`. Relays are blind and stateless — they never see plaintext SMS, OTPs, contacts, or SDP.
+- **One-time 5-minute QR pairing:** permanent keys are never placed inside QR codes and are consumed on first claim.
+- **Hardened multi-channel OTA:** Tailscale HTTP (`8766`) enforces Tailscale/loopback CIDR, constant-time Bearer auth, resolved-IP pinning, and disabled redirects; relay OTA uses encrypted WebRTC DTLS/SCTP or E2E chunks. Every path verifies `SHA-256`, `packageName`, and `v1+v2` signing cert match.
+- **Biometric / PIN protection:** guards Server Terminal, Tailscale restart, and Tone Server reboot.
+- **Local storage:** `android:allowBackup="false"`, `android:dataExtractionRules` (blocks cloud & D2D transfer), and `MODE_PRIVATE` `SharedPreferences` (for reliable unattended `BOOT_COMPLETED` startup). Cloudflare API tokens are stored in **Android Keystore (`AES-256-GCM`)** on-device only.
 
 ---
 
-### Сборка из исходников и подпись релиза
+### Building from Source & Release Signing
 
 <details>
-<summary>Инструкция по сборке (JDK 17, Android SDK 34, Gradle 8.14+) и подписи</summary>
+<summary>Build instructions (JDK 17, Android SDK 34, Gradle 8.14+) & release signing</summary>
 
 ```powershell
 $env:ANDROID_HOME = "C:\Android"
-
-# Клиент: тесты и релиз
 Set-Location client-app; gradle testReleaseUnitTest assembleRelease --no-daemon
-
-# Сервер: тесты и релиз
 Set-Location ..\android-app; gradle testReleaseUnitTest assembleRelease --no-daemon
-
-# Упаковка Magisk ZIP и копирование APK в dist/
 Set-Location ..; python magisk-module/pack.py
-
-# Smoke-тесты релеев
 node cf-relay/test_worker.mjs
-python vps-relay/test_relay.py   # нужны fastapi и httpx
+python vps-relay/test_relay.py   # requires fastapi and httpx
 ```
 
-**Релизная подпись:** создайте `keystore.properties` в корне (в `.gitignore`) или задайте `TONE_KEYSTORE_PATH`, `TONE_KEYSTORE_PASSWORD`, `TONE_KEY_ALIAS`, `TONE_KEY_PASSWORD`:
-
-```properties
-storeFile=C:/path/to/tone-release.jks
-storePassword=your-store-password
-keyAlias=tone
-keyPassword=your-key-password
-```
-
-Без ключа `assembleRelease` намеренно завершается ошибкой `GradleException` (для локального теста передайте `-PallowDebugReleaseSigning=true`). **Храните резервную копию release-ключа** — без него Android не позволит обновлять приложения поверх.
+To sign release builds, create a gitignored `keystore.properties` in the repo root (or set `TONE_KEYSTORE_PATH`, `TONE_KEYSTORE_PASSWORD`, `TONE_KEY_ALIAS`, `TONE_KEY_PASSWORD`). Without a keystore, `assembleRelease` intentionally fails with `GradleException` unless `-PallowDebugReleaseSigning=true` is passed explicitly. **Back up your release keystore safely** — Android blocks in-place upgrades if the signing key changes.
 
 </details>
 
 <details>
-<summary>Структура репозитория</summary>
+<summary>Repository layout</summary>
 
-| Путь | Назначение |
+| Path | Purpose |
 |---|---|
 | `android-app/` | **Tone Server** (`ru.gsmbridge.app`) — Android 10–15 (Magisk priv-app) |
 | `client-app/` | **Tone Client** (`ru.gsmbridge.client`) — Android 10–15 |
-| `shared/` | Общие Kotlin-модули (14): `MqttE2e`, `SharedHelpers`, `TurnProbe`, `TurnProfile`, `TransportProfile`, `ChannelProbes`, `ApkDeltaCodec`, `PairQrShared`, `AudioCompat`, `ChargeCompat`, `FluidNavBar`, `MotionTokens`, `SetupUi`, `LicensesDialog` |
-| `magisk-module/` | Шаблон Magisk-модуля, `pack.py`, `service.sh` и `privapp-permissions-gsmbridge.xml` ([README](magisk-module/README.md)) |
+| `shared/` | Shared Kotlin modules (14): `MqttE2e`, `SharedHelpers`, `TurnProbe`, `TurnProfile`, `TransportProfile`, `ChannelProbes`, `ApkDeltaCodec`, `PairQrShared`, `AudioCompat`, `ChargeCompat`, `FluidNavBar`, `MotionTokens`, `SetupUi`, `LicensesDialog` |
+| `magisk-module/` | Magisk module template, `pack.py`, `service.sh` & `privapp-permissions-gsmbridge.xml` ([README](magisk-module/README.md)) |
 | `cf-relay/` | Cloudflare Worker + SQLite DO + Realtime TURN ([README](cf-relay/README.md)) |
-| `vps-relay/` | Headless FastAPI + WSS релей ([README](vps-relay/README.md)) |
-| `assets/` | Иконки (`assets/icons/`) и скриншоты (`assets/screenshots/`) |
-| `docs/` | [Пример установки на Redmi Note 8 Pro](docs/EXAMPLE_REDMI_NOTE8PRO_RU.md) |
-| `LICENSE` · `DISCLAIMER.md` · `PRIVACY.md` · `CONTRIBUTING.md` · `THIRD_PARTY_NOTICES.md` | Лицензия [MIT + Commons Clause v1.0](LICENSE) и правовые документы |
+| `vps-relay/` | Headless FastAPI + WSS relay ([README](vps-relay/README.md)) |
+| `site/` | Static bilingual GitHub Pages site (`robots.txt`, `sitemap.xml`, `llms.txt`, JSON-LD) |
+| `assets/` | Vector icons (`assets/icons/`) & screenshots (`assets/screenshots/`) |
+| `docs/` | [Redmi Note 8 Pro flashing guide (RU)](docs/EXAMPLE_REDMI_NOTE8PRO_RU.md) |
+| `COMPATIBILITY.md` | Community device compatibility matrix & JSON report guide |
+| `LICENSE` · `DISCLAIMER.md` · `PRIVACY.md` · `CONTRIBUTING.md` · `THIRD_PARTY_NOTICES.md` | [MIT + Commons Clause v1.0](LICENSE) (source-available) & legal docs |
 
 </details>
 
-### Поддержка автора
+### Support
 
-Если **Tone** оказался полезен, поддержать разработку можно криптовалютой — все реквизиты собраны в [DONATE.md](DONATE.md).
+If you find **Tone** useful, you can support development with crypto — all addresses are listed in [DONATE.md](DONATE.md).

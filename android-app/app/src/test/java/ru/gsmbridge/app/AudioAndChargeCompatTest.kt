@@ -596,4 +596,116 @@ class AudioAndChargeCompatTest {
             AudioCompatEngine.parseFlingerTxState(inactiveOnlyDump, uid = 10234, activeSessionId = 77)
         )
     }
+
+    @Test
+    fun batteryPolarity_resistsMtkChargingSpikeSelfHealsOnPctDeltaAndPrioritizesSignFix() {
+        RootHelper.resetLearnedBatteryCalibration()
+        try {
+            // 1. On MediaTek, a single plugged-in CHARGING spike (+600 mA) must NOT corrupt polarity to NORMAL.
+            RootHelper.observeChargingSign(
+                status = android.os.BatteryManager.BATTERY_STATUS_CHARGING,
+                currentNowUa = 600_000,
+                chargeLimitPaused = false,
+                plugged = true,
+                batteryPct = 79,
+                isMediaTekDefault = true
+            )
+            assertEquals(ChargeCompatConstants.POLARITY_UNKNOWN, RootHelper.learnedPolarity())
+
+            // 2. Even if previously corrupted to NORMAL, a real 1% battery drop (79% -> 78%) with +116 mA self-heals to INVERTED!
+            RootHelper.seedLearnedBatteryCalibration(ChargeCompatConstants.UNIT_UA, ChargeCompatConstants.POLARITY_NORMAL)
+            assertEquals(ChargeCompatConstants.POLARITY_NORMAL, RootHelper.learnedPolarity())
+            RootHelper.observeChargingSign(
+                status = android.os.BatteryManager.BATTERY_STATUS_CHARGING,
+                currentNowUa = 116_000,
+                chargeLimitPaused = true,
+                plugged = true,
+                batteryPct = 79,
+                isMediaTekDefault = true
+            )
+            RootHelper.observeChargingSign(
+                status = android.os.BatteryManager.BATTERY_STATUS_CHARGING,
+                currentNowUa = 120_800,
+                chargeLimitPaused = true,
+                plugged = true,
+                batteryPct = 78,
+                isMediaTekDefault = true
+            )
+            assertEquals(ChargeCompatConstants.POLARITY_INVERTED, RootHelper.learnedPolarity())
+
+            // 2b. During an active discharge pause, MIUI/MTK often reports BATTERY_STATUS_NOT_CHARGING with +116 mA;
+            //     polarity must immediately self-heal from corrupted NORMAL -> INVERTED even if battery% rebounds +1%.
+            RootHelper.seedLearnedBatteryCalibration(ChargeCompatConstants.UNIT_UA, ChargeCompatConstants.POLARITY_NORMAL)
+            RootHelper.observeChargingSign(
+                status = android.os.BatteryManager.BATTERY_STATUS_NOT_CHARGING,
+                currentNowUa = 116_000,
+                chargeLimitPaused = true,
+                plugged = true,
+                batteryPct = 78,
+                isMediaTekDefault = true
+            )
+            assertEquals(ChargeCompatConstants.POLARITY_INVERTED, RootHelper.learnedPolarity())
+            RootHelper.observeChargingSign(
+                status = android.os.BatteryManager.BATTERY_STATUS_NOT_CHARGING,
+                currentNowUa = 116_000,
+                chargeLimitPaused = true,
+                plugged = true,
+                batteryPct = 79,
+                isMediaTekDefault = true
+            )
+            assertEquals(ChargeCompatConstants.POLARITY_INVERTED, RootHelper.learnedPolarity())
+
+            // 3. Unplugged phone with -220 mA (Qualcomm/Pixel) immediately proves NORMAL.
+            RootHelper.observeChargingSign(
+                status = android.os.BatteryManager.BATTERY_STATUS_DISCHARGING,
+                currentNowUa = -220_000,
+                chargeLimitPaused = false,
+                plugged = false,
+                batteryPct = 77,
+                isMediaTekDefault = false
+            )
+            assertEquals(ChargeCompatConstants.POLARITY_NORMAL, RootHelper.learnedPolarity())
+
+            // 4. ChargeCompatEngine flags ISSUE_CURRENT_POLARITY_MISMATCH on positive mA during discharge
+            //    and puts polarity inversion FIRST in SYMPTOM_WRONG_CURRENT (before unit swap).
+            val prof = ChargeControlProfile(lowerLimitPct = 60, upperLimitPct = 80)
+            val issues = ChargeCompatEngine.analyzeChargeState(
+                caps = null,
+                profile = prof,
+                enabled = true,
+                paused = true,
+                mode = "discharge",
+                batteryPct = 78,
+                plugged = true,
+                normalizedMa = 116,
+                flow = CurrentFlow.CHARGING,
+                unsupported = false
+            )
+            assertTrue(ChargeCompatConstants.ISSUE_CURRENT_POLARITY_MISMATCH in issues)
+
+            val st = ru.gsmbridge.shared.ChargeDiagState(
+                enabled = true,
+                paused = true,
+                mode = "discharge",
+                batteryPct = 78,
+                plugged = true,
+                rawCurrentValue = 116_000,
+                normalizedCurrentMa = 116,
+                currentFlow = CurrentFlow.CHARGING.name,
+                detectedUnit = ChargeCompatConstants.UNIT_UA,
+                detectedPolarity = ChargeCompatConstants.POLARITY_NORMAL,
+                detectedIssues = issues
+            )
+            val queue = ChargeCompatEngine.buildCandidateQueue(
+                caps = null,
+                current = prof,
+                symptom = ChargeCompatConstants.SYMPTOM_WRONG_CURRENT,
+                state = st
+            )
+            assertTrue(queue.isNotEmpty())
+            assertEquals(ChargeCompatConstants.REASON_POLARITY_INVERTED, queue.first().reasonCode)
+        } finally {
+            RootHelper.resetLearnedBatteryCalibration()
+        }
+    }
 }

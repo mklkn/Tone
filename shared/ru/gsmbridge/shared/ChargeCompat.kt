@@ -51,6 +51,7 @@ object ChargeCompatConstants {
     const val ISSUE_DISCHARGE_LOOKS_LIKE_BYPASS = "DISCHARGE_LOOKS_LIKE_BYPASS"
     const val ISSUE_OVER_LIMIT_CHARGING = "OVER_LIMIT_CHARGING"
     const val ISSUE_CURRENT_UNAVAILABLE = "CURRENT_UNAVAILABLE"
+    const val ISSUE_CURRENT_POLARITY_MISMATCH = "CURRENT_POLARITY_MISMATCH"
     const val ISSUE_NODE_INEFFECTIVE = "NODE_INEFFECTIVE"
 
     // Candidate reason codes
@@ -497,6 +498,9 @@ object ChargeCompatEngine {
             if (normalizedMa == null) {
                 issues.add(ChargeCompatConstants.ISSUE_CURRENT_UNAVAILABLE)
             }
+            if (paused && mode == "discharge" && normalizedMa != null && normalizedMa >= ACTIVE_FLOW_THRESHOLD_MA) {
+                issues.add(ChargeCompatConstants.ISSUE_CURRENT_POLARITY_MISMATCH)
+            }
             if (!paused && batteryPct in (profile.lowerLimitPct + 1) until profile.upperLimitPct &&
                 (flow == CurrentFlow.IDLE_BYPASS || flow == CurrentFlow.DISCHARGING)
             ) {
@@ -508,6 +512,8 @@ object ChargeCompatEngine {
             if (batteryPct >= profile.upperLimitPct + 2 && flow == CurrentFlow.CHARGING) {
                 issues.add(ChargeCompatConstants.ISSUE_OVER_LIMIT_CHARGING)
             }
+        } else if (!plugged && normalizedMa != null && normalizedMa >= ACTIVE_FLOW_THRESHOLD_MA) {
+            issues.add(ChargeCompatConstants.ISSUE_CURRENT_POLARITY_MISMATCH)
         }
         return issues.toList()
     }
@@ -592,20 +598,39 @@ object ChargeCompatEngine {
             }
 
             ChargeCompatConstants.SYMPTOM_WRONG_CURRENT -> {
-                val curPol = state?.detectedPolarity ?: cur.currentPolarity
-                if (cur.currentUnitScale != ChargeCompatConstants.UNIT_MA) {
-                    addProf(cur.copy(currentUnitScale = ChargeCompatConstants.UNIT_MA), ChargeCompatConstants.REASON_UNIT_MA)
-                }
-                if (cur.currentUnitScale != ChargeCompatConstants.UNIT_UA) {
-                    addProf(cur.copy(currentUnitScale = ChargeCompatConstants.UNIT_UA), ChargeCompatConstants.REASON_UNIT_UA)
-                }
-                if (curPol != ChargeCompatConstants.POLARITY_INVERTED) {
-                    addProf(cur.copy(currentPolarity = ChargeCompatConstants.POLARITY_INVERTED), ChargeCompatConstants.REASON_POLARITY_INVERTED)
+                val curPol = if (cur.currentPolarity != ChargeCompatConstants.POLARITY_AUTO) {
+                    cur.currentPolarity
                 } else {
-                    addProf(cur.copy(currentPolarity = ChargeCompatConstants.POLARITY_NORMAL), ChargeCompatConstants.REASON_POLARITY_NORMAL)
+                    state?.detectedPolarity ?: cur.currentPolarity
                 }
-                if (cur.currentPolarity != ChargeCompatConstants.POLARITY_NORMAL) {
-                    addProf(cur.copy(currentPolarity = ChargeCompatConstants.POLARITY_NORMAL), ChargeCompatConstants.REASON_POLARITY_NORMAL)
+                val normMag = state?.normalizedCurrentMa?.let { abs(it) }
+                val signLikelyWrong = state != null && (
+                    ChargeCompatConstants.ISSUE_CURRENT_POLARITY_MISMATCH in state.detectedIssues ||
+                        (normMag != null && normMag in 10..5_000)
+                    )
+                fun addPolarityCandidates() {
+                    if (curPol != ChargeCompatConstants.POLARITY_INVERTED) {
+                        addProf(cur.copy(currentPolarity = ChargeCompatConstants.POLARITY_INVERTED), ChargeCompatConstants.REASON_POLARITY_INVERTED)
+                        addProf(cur.copy(currentPolarity = ChargeCompatConstants.POLARITY_NORMAL), ChargeCompatConstants.REASON_POLARITY_NORMAL)
+                    } else {
+                        addProf(cur.copy(currentPolarity = ChargeCompatConstants.POLARITY_NORMAL), ChargeCompatConstants.REASON_POLARITY_NORMAL)
+                        addProf(cur.copy(currentPolarity = ChargeCompatConstants.POLARITY_INVERTED), ChargeCompatConstants.REASON_POLARITY_INVERTED)
+                    }
+                }
+                fun addUnitCandidates() {
+                    if (cur.currentUnitScale != ChargeCompatConstants.UNIT_MA) {
+                        addProf(cur.copy(currentUnitScale = ChargeCompatConstants.UNIT_MA), ChargeCompatConstants.REASON_UNIT_MA)
+                    }
+                    if (cur.currentUnitScale != ChargeCompatConstants.UNIT_UA) {
+                        addProf(cur.copy(currentUnitScale = ChargeCompatConstants.UNIT_UA), ChargeCompatConstants.REASON_UNIT_UA)
+                    }
+                }
+                if (signLikelyWrong) {
+                    addPolarityCandidates()
+                    addUnitCandidates()
+                } else {
+                    addUnitCandidates()
+                    addPolarityCandidates()
                 }
             }
         }

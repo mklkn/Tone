@@ -1,0 +1,62 @@
+name: Hardware Compatibility Report
+description: Share test results for your Tone Server / Tone Client Android device pair (with optional PII-free JSON report).
+title: "[Compat] <Server Model> (Android X) + <Client Model>"
+labels: ["compatibility"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for helping grow the [Tone Hardware Compatibility Matrix](../../blob/main/COMPATIBILITY.md)!
+        **Privacy reminder:** Please do not include phone numbers, tokens, IP addresses, or SMS contents. The built-in **Copy report** button in Tone Client already exports strictly anonymized JSON.
+
+  - type: input
+    id: server_device
+    attributes:
+      label: Tone Server device (rooted / Magisk)
+      description: Brand, model, chipset/SoC (if known), Android version, ROM, and Magisk version.
+      placeholder: "e.g. Samsung Galaxy S20 FE (Snapdragon 865), Android 13 OneUI 5.1, Magisk v27.0"
+    validations:
+      required: true
+
+  - type: input
+    id: client_device
+    attributes:
+      label: Tone Client device (no root)
+      description: Brand, model, Android version, and ROM.
+      placeholder: "e.g. Google Pixel 8, Android 15 AOSP"
+    validations:
+      required: true
+
+  - type: input
+    id: tone_version
+    attributes:
+      label: Tone version
+      placeholder: "e.g. v1.1.4 (Server + Client)"
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: working_features
+    attributes:
+      label: What works on this device pair?
+      options:
+        - label: Incoming GSM calls (both sides hear clearly)
+        - label: Outgoing GSM calls (both sides hear clearly)
+        - label: Server phone stays completely silent during calls (no echo / speaker / mic leak)
+        - label: Incoming & outgoing SMS / 2FA OTP copy
+        - label: Customizable Charge Limit (e.g. 60–80%) stops charging & discharges/bypasses properly
+        - label: Bluetooth / wired headset audio on Tone Client
+
+  - type: textarea
+    id: compat_json
+    attributes:
+      label: Anonymized JSON report (from Tone Client → Settings → Diagnostics → Copy report)
+      description: Paste the JSON from "Audio compatibility & tuning" and/or "Charge limit compatibility" (optional but very helpful).
+      render: json
+
+  - type: textarea
+    id: notes
+    attributes:
+      label: Notes / Workarounds / Issues
+      description: Which audio or charge profile worked best? Any quirks (e.g. needed VOICE_CALL RX, Mono 16k TX, or specific sysfs charge node)?
+      placeholder: "Share any manual tweaks or observations..."

@@ -1614,11 +1614,11 @@
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnSelMore"
-                style="@style/Widget.Material3.Button.OutlinedButton"
+                style="@style/Widget.Material3.Button.TonalButton"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:elevation="6dp"
+                android:elevation="0dp"
                 android:ellipsize="end"
                 android:insetTop="0dp"
                 android:insetBottom="0dp"
@@ -1628,24 +1628,24 @@
                 android:text="@string/sel_action_more"
                 android:textColor="@color/on_surface"
                 android:textSize="13sp"
-                app:backgroundTint="@color/surface"
+                app:backgroundTint="@color/surface_high"
                 app:cornerRadius="24dp"
                 app:icon="@drawable/ic_more_horiz"
                 app:iconGravity="textStart"
                 app:iconPadding="4dp"
                 app:iconSize="18dp"
                 app:iconTint="@color/on_surface"
-                app:strokeColor="@color/outline"
+                app:strokeColor="@color/nav_capsule_border"
                 app:strokeWidth="1dp" />
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnSelSecondary"
-                style="@style/Widget.Material3.Button.OutlinedButton"
+                style="@style/Widget.Material3.Button.TonalButton"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="8dp"
                 android:layout_weight="1"
-                android:elevation="6dp"
+                android:elevation="0dp"
                 android:ellipsize="end"
                 android:insetTop="0dp"
                 android:insetBottom="0dp"
@@ -1655,14 +1655,14 @@
                 android:text="@string/sel_action_copy"
                 android:textColor="@color/on_surface"
                 android:textSize="13sp"
-                app:backgroundTint="@color/surface"
+                app:backgroundTint="@color/surface_high"
                 app:cornerRadius="24dp"
                 app:icon="@drawable/ic_copy"
                 app:iconGravity="textStart"
                 app:iconPadding="4dp"
                 app:iconSize="18dp"
                 app:iconTint="@color/on_surface"
-                app:strokeColor="@color/outline"
+                app:strokeColor="@color/nav_capsule_border"
                 app:strokeWidth="1dp" />
 
             <com.google.android.material.button.MaterialButton
@@ -1672,7 +1672,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginStart="8dp"
                 android:layout_weight="1"
-                android:elevation="6dp"
+                android:elevation="0dp"
                 android:ellipsize="end"
                 android:insetTop="0dp"
                 android:insetBottom="0dp"
@@ -1688,7 +1688,9 @@
                 app:iconGravity="textStart"
                 app:iconPadding="4dp"
                 app:iconSize="18dp"
-                app:iconTint="@color/danger_text" />
+                app:iconTint="@color/danger_text"
+                app:strokeColor="@color/nav_capsule_border"
+                app:strokeWidth="1dp" />
         </LinearLayout>
 
         <!-- Scrim behind slide-up dialpad (covers floating nav when open) -->

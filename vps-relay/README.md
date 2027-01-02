@@ -12,7 +12,7 @@
 ### Шаг 1 — Скачать файлы релея на VPS
 ```bash
 mkdir -p ~/tone-relay && cd ~/tone-relay
-BASE="https://raw.githubusercontent.com/mklkn/tone/main/vps-relay"
+BASE="https://raw.githubusercontent.com/mklkn/tone-remote-sim/main/vps-relay"
 for f in Dockerfile docker-compose.yml requirements.txt relay.py .env.example nginx.conf.example; do
   curl -fsSLO "$BASE/$f"
 done
@@ -93,7 +93,7 @@ Lightweight **stateless WSS relay** with no web UI and no database for `Tone Ser
 ```bash
 # 1. Download relay files
 mkdir -p ~/tone-relay && cd ~/tone-relay
-BASE="https://raw.githubusercontent.com/mklkn/tone/main/vps-relay"
+BASE="https://raw.githubusercontent.com/mklkn/tone-remote-sim/main/vps-relay"
 for f in Dockerfile docker-compose.yml requirements.txt relay.py .env.example nginx.conf.example; do
   curl -fsSLO "$BASE/$f"
 done

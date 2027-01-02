@@ -91,13 +91,15 @@ class BridgeLogicTest {
 
     @Test
     fun isAllowedGithubAssetUrl_allowsOnlyOfficialReleaseAssets() {
+        assertTrue(BridgeUpdateServer.isAllowedGithubAssetUrl("https://github.com/mklkn/tone-remote-sim/releases/download/v1.1.4/tone-server-privapp-v1.1.4.zip"))
+        assertTrue(BridgeUpdateServer.isAllowedGithubAssetUrl("https://github.com/mklkn/Tone-Remote-Sim/releases/download/v1.1.4/tone-server-privapp-v1.1.4.zip"))
         assertTrue(BridgeUpdateServer.isAllowedGithubAssetUrl("https://github.com/mklkn/tone/releases/download/v1.0.1/tone-server-privapp-v1.0.1.zip"))
         assertTrue(BridgeUpdateServer.isAllowedGithubAssetUrl("https://github.com/mklkn/Tone/releases/download/v1.0.1/tone-server-privapp-v1.0.1.zip"))
-        assertFalse(BridgeUpdateServer.isAllowedGithubAssetUrl("http://github.com/mklkn/tone/releases/download/v1.0.1/a.apk"))
-        assertFalse(BridgeUpdateServer.isAllowedGithubAssetUrl("https://evil.com/mklkn/tone/releases/download/v1.0.1/a.apk"))
-        assertFalse(BridgeUpdateServer.isAllowedGithubAssetUrl("https://github.com@evil.com/mklkn/tone/releases/download/v1.0.1/a.apk"))
-        assertFalse(BridgeUpdateServer.isAllowedGithubAssetUrl("https://github.com/other/tone/releases/download/v1.0.1/a.apk"))
-        assertFalse(BridgeUpdateServer.isAllowedGithubAssetUrl("https://github.com/mklkn/tone/releases/download/../other/a.apk"))
+        assertFalse(BridgeUpdateServer.isAllowedGithubAssetUrl("http://github.com/mklkn/tone-remote-sim/releases/download/v1.1.4/a.apk"))
+        assertFalse(BridgeUpdateServer.isAllowedGithubAssetUrl("https://evil.com/mklkn/tone-remote-sim/releases/download/v1.1.4/a.apk"))
+        assertFalse(BridgeUpdateServer.isAllowedGithubAssetUrl("https://github.com@evil.com/mklkn/tone-remote-sim/releases/download/v1.1.4/a.apk"))
+        assertFalse(BridgeUpdateServer.isAllowedGithubAssetUrl("https://github.com/other/tone-remote-sim/releases/download/v1.1.4/a.apk"))
+        assertFalse(BridgeUpdateServer.isAllowedGithubAssetUrl("https://github.com/mklkn/tone-remote-sim/releases/download/../other/a.apk"))
     }
 
     @Test

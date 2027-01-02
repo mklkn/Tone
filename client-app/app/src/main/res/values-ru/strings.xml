@@ -766,6 +766,7 @@
     <string name="charge_compat_flow_discharging">Разрядка</string>
     <string name="charge_compat_flow_bypass">Обход (0 mA)</string>
     <string name="charge_compat_btn_restore_now">Снять блок зарядки и продолжить</string>
+    <string name="charge_compat_btn_invert_sign">Инвертировать знак тока (+/-)</string>
     <string name="charge_compat_nodes_count_fmt">Доступно узлов: %1$d · %2$s / %3$s</string>
     <string name="charge_compat_active_node_fmt">Активный узел: %1$s · %2$s</string>
     <string name="charge_compat_writable_nodes_fmt">Найденные узлы: %1$s</string>
@@ -774,7 +775,7 @@
     <string name="charge_compat_sym_stuck">Зависло / не заряжается</string>
     <string name="charge_compat_sym_no_discharge">На %1$d%% не разряжается</string>
     <string name="charge_compat_sym_over80">Заряжается выше %1$d%%</string>
-    <string name="charge_compat_sym_wrong_ma">Неверный ток / пропали mA</string>
+    <string name="charge_compat_sym_wrong_ma">Неверный знак / ток mA</string>
     <string name="charge_compat_no_more_body">Сбросьте на «Авто», выберите узел вручную ниже или скопируйте обезличенный отчёт.</string>
     <string name="charge_compat_manual_title">Ручные параметры зарядки и тока</string>
     <string name="charge_compat_toast_probing">Сканирую узлы зарядки ядра…</string>
@@ -789,6 +790,7 @@
     <string name="charge_compat_issue_stalled">Зарядка зависла около 0 mA посередине цикла — вероятно, залип узел ядра</string>
     <string name="charge_compat_issue_bypass_as_dis">Узел разряда держит обход USB (~0 mA) вместо активного разряда</string>
     <string name="charge_compat_issue_over_limit">Батарея продолжает заряжаться выше заданного порога</string>
+    <string name="charge_compat_issue_polarity_mismatch">Знак тока (mA) перевёрнут — зарядка и разрядка перепутаны</string>
     <string name="charge_compat_issue_no_ma">Датчик тока батареи не вернул значение</string>
     <string name="charge_compat_issue_ineffective">Ядро отклонило или проигнорировало запись в узел зарядки</string>
     <string name="charge_compat_reason_restore">Снять залипший блок зарядки сейчас</string>

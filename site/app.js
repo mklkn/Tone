@@ -1,0 +1,200 @@
+(() => {
+  const root = document.documentElement;
+  const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  // 1. Theme toggle (dark-first brand default, persisted in localStorage)
+  const themeBtn = document.getElementById("themeToggle");
+  const metaTheme = document.querySelector('meta[name="theme-color"]');
+  const savedTheme = (() => {
+    try { return localStorage.getItem("tone-theme"); } catch { return null; }
+  })();
+
+  function applyTheme(theme) {
+    root.setAttribute("data-theme", theme);
+    if (metaTheme) metaTheme.setAttribute("content", theme === "light" ? "#f4f7fa" : "#0c131d");
+    if (themeBtn) {
+      const isLight = theme === "light";
+      themeBtn.setAttribute("aria-pressed", String(isLight));
+      const moon = themeBtn.querySelector("[data-icon-moon]");
+      const sun = themeBtn.querySelector("[data-icon-sun]");
+      if (moon) moon.style.display = isLight ? "block" : "none";
+      if (sun) sun.style.display = isLight ? "none" : "block";
+    }
+  }
+
+  applyTheme(savedTheme === "light" ? "light" : "dark");
+  if (themeBtn) {
+    themeBtn.addEventListener("click", () => {
+      const next = root.getAttribute("data-theme") === "light" ? "dark" : "light";
+      applyTheme(next);
+      try { localStorage.setItem("tone-theme", next); } catch { /* ignore */ }
+    });
+  }
+
+  // 2. Interactive 4-Channel Sliding-Pill Switcher
+  const channelTabsWrap = document.getElementById("channelTabs");
+  const channelIndicator = document.getElementById("channelIndicator");
+  const channelPanel = document.getElementById("channelPanel");
+  const channelDataEl = document.getElementById("channelData");
+
+  if (channelTabsWrap && channelPanel && channelDataEl) {
+    let channels = {};
+    try { channels = JSON.parse(channelDataEl.textContent || "{}"); } catch { channels = {}; }
+    const tabs = Array.from(channelTabsWrap.querySelectorAll('[role="tab"]'));
+    let activeKey = tabs[0]?.dataset.channel || "tailscale";
+    let switchTimer = 0;
+
+    function moveIndicator(tab) {
+      if (!channelIndicator || !tab) return;
+      channelIndicator.style.width = `${tab.offsetWidth}px`;
+      channelIndicator.style.height = `${tab.offsetHeight}px`;
+      channelIndicator.style.transform = `translate3d(${tab.offsetLeft}px, ${tab.offsetTop}px, 0)`;
+      channelIndicator.style.opacity = "1";
+    }
+
+    function renderChannel(key, animate) {
+      const item = channels[key];
+      if (!item) return;
+      activeKey = key;
+      tabs.forEach((t) => {
+        const selected = t.dataset.channel === key;
+        t.setAttribute("aria-selected", String(selected));
+        t.tabIndex = selected ? 0 : -1;
+        if (selected) moveIndicator(t);
+      });
+
+      const applyContent = () => {
+        const titleEl = channelPanel.querySelector("[data-ch-title]");
+        const badgeEl = channelPanel.querySelector("[data-ch-badge]");
+        const descEl = channelPanel.querySelector("[data-ch-desc]");
+        const m1 = channelPanel.querySelector("[data-ch-m1]");
+        const m2 = channelPanel.querySelector("[data-ch-m2]");
+        const m3 = channelPanel.querySelector("[data-ch-m3]");
+        const m4 = channelPanel.querySelector("[data-ch-m4]");
+        if (titleEl) titleEl.textContent = item.title;
+        if (badgeEl) {
+          badgeEl.textContent = item.badge;
+          badgeEl.className = item.warn ? "tag tag-warn" : "tag";
+        }
+        if (descEl) descEl.textContent = item.desc;
+        if (m1) m1.textContent = item.latency;
+        if (m2) m2.textContent = item.setup;
+        if (m3) m3.textContent = item.encryption;
+        if (m4) m4.textContent = item.bestFor;
+      };
+
+      window.clearTimeout(switchTimer);
+      if (!animate || reducedMotion) {
+        channelPanel.classList.remove("is-switching");
+        applyContent();
+        return;
+      }
+      channelPanel.classList.add("is-switching");
+      switchTimer = window.setTimeout(() => {
+        applyContent();
+        channelPanel.classList.remove("is-switching");
+      }, 95);
+    }
+
+    tabs.forEach((tab, idx) => {
+      tab.addEventListener("click", () => renderChannel(tab.dataset.channel, true));
+      tab.addEventListener("keydown", (e) => {
+        if (e.key === "ArrowRight" || e.key === "ArrowDown") {
+          e.preventDefault();
+          const next = tabs[(idx + 1) % tabs.length];
+          next.focus();
+          renderChannel(next.dataset.channel, true);
+        } else if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
+          e.preventDefault();
+          const prev = tabs[(idx - 1 + tabs.length) % tabs.length];
+          prev.focus();
+          renderChannel(prev.dataset.channel, true);
+        } else if (e.key === "Home") {
+          e.preventDefault();
+          tabs[0].focus();
+          renderChannel(tabs[0].dataset.channel, true);
+        } else if (e.key === "End") {
+          e.preventDefault();
+          tabs[tabs.length - 1].focus();
+          renderChannel(tabs[tabs.length - 1].dataset.channel, true);
+        }
+      });
+    });
+
+    renderChannel(activeKey, false);
+    if (typeof ResizeObserver !== "undefined") {
+      new ResizeObserver(() => {
+        const cur = tabs.find((t) => t.dataset.channel === activeKey);
+        if (cur) moveIndicator(cur);
+      }).observe(channelTabsWrap);
+    }
+  }
+
+  // 3. Interactive 4-Screen App Showcase
+  const screenTabsWrap = document.getElementById("screenTabs");
+  const phoneImg = document.getElementById("showcaseImg");
+
+  if (screenTabsWrap && phoneImg) {
+    const sTabs = Array.from(screenTabsWrap.querySelectorAll('[role="tab"]'));
+    let imgTimer = 0;
+
+    function selectScreen(tab, animate) {
+      const src = tab.dataset.src;
+      const alt = tab.dataset.alt || "";
+      if (!src) return;
+      sTabs.forEach((t) => {
+        const active = t === tab;
+        t.setAttribute("aria-selected", String(active));
+        t.tabIndex = active ? 0 : -1;
+      });
+      if (phoneImg.getAttribute("src") === src) return;
+      window.clearTimeout(imgTimer);
+      if (!animate || reducedMotion) {
+        phoneImg.src = src;
+        phoneImg.alt = alt;
+        return;
+      }
+      phoneImg.classList.add("is-switching");
+      imgTimer = window.setTimeout(() => {
+        phoneImg.src = src;
+        phoneImg.alt = alt;
+        phoneImg.classList.remove("is-switching");
+      }, 110);
+    }
+
+    sTabs.forEach((tab, idx) => {
+      tab.addEventListener("click", () => selectScreen(tab, true));
+      tab.addEventListener("keydown", (e) => {
+        if (e.key === "ArrowDown" || e.key === "ArrowRight") {
+          e.preventDefault();
+          const next = sTabs[(idx + 1) % sTabs.length];
+          next.focus();
+          selectScreen(next, true);
+        } else if (e.key === "ArrowUp" || e.key === "ArrowLeft") {
+          e.preventDefault();
+          const prev = sTabs[(idx - 1 + sTabs.length) % sTabs.length];
+          prev.focus();
+          selectScreen(prev, true);
+        }
+      });
+    });
+  }
+
+  // 4. Subtle progressive scroll reveal
+  if (!reducedMotion && "IntersectionObserver" in window) {
+    document.body.classList.add("js-reveal");
+    const revealEls = document.querySelectorAll("[data-reveal]");
+    const io = new IntersectionObserver(
+      (entries) => {
+        entries.forEach((entry) => {
+          if (entry.isIntersecting) {
+            entry.target.classList.add("is-visible");
+            io.unobserve(entry.target);
+          }
+        });
+      },
+      { rootMargin: "0px 0px -6% 0px", threshold: 0.08 }
+    );
+    revealEls.forEach((el) => io.observe(el));
+  }
+})();

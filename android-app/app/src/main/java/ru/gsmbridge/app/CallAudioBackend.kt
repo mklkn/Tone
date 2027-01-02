@@ -26,7 +26,8 @@ data class BatteryCurrentReading(
     val flow: CurrentFlow,
     val detectedUnit: String,
     val detectedPolarity: String,
-    val source: String
+    val source: String,
+    val learnedPolarity: String = ChargeCompatConstants.POLARITY_UNKNOWN
 )
 
 object RootHelper {
@@ -38,6 +39,12 @@ object RootHelper {
 
     @Volatile
     private var observedCurrentUnit: String = ChargeCompatConstants.UNIT_UNKNOWN
+
+    @Volatile
+    private var lastSignAnchorPct: Int = -1
+
+    @Volatile
+    private var lastSignAnchorRaw: Int = 0
 
     private data class ChargeTarget(
         val key: String,
@@ -230,6 +237,13 @@ object RootHelper {
         return false to "supported charge control node not found"
     }
 
+    fun resetLearnedBatteryCalibration() {
+        observedChargingSign = 0
+        observedCurrentUnit = ChargeCompatConstants.UNIT_UNKNOWN
+        lastSignAnchorPct = -1
+        lastSignAnchorRaw = 0
+    }
+
     fun seedLearnedBatteryCalibration(unit: String, polarity: String) {
         if (unit == ChargeCompatConstants.UNIT_UA || unit == ChargeCompatConstants.UNIT_MA) {
             observedCurrentUnit = unit
@@ -238,9 +252,17 @@ object RootHelper {
             ChargeCompatConstants.POLARITY_INVERTED -> observedChargingSign = -1
             ChargeCompatConstants.POLARITY_NORMAL -> observedChargingSign = 1
         }
+        lastSignAnchorPct = -1
+        lastSignAnchorRaw = 0
     }
 
     fun detectedCurrentUnit(): String = observedCurrentUnit
+
+    fun learnedPolarity(): String = when {
+        observedChargingSign < 0 -> ChargeCompatConstants.POLARITY_INVERTED
+        observedChargingSign > 0 -> ChargeCompatConstants.POLARITY_NORMAL
+        else -> ChargeCompatConstants.POLARITY_UNKNOWN
+    }
 
     fun detectedPolarity(): String = when {
         observedChargingSign < 0 -> ChargeCompatConstants.POLARITY_INVERTED
@@ -255,19 +277,73 @@ object RootHelper {
         else -> 1
     }
 
-    internal fun observeChargingSign(status: Int, currentNowUa: Int, chargeLimitPaused: Boolean = false) {
+    internal fun observeChargingSign(
+        status: Int,
+        currentNowUa: Int,
+        chargeLimitPaused: Boolean = false,
+        plugged: Boolean? = null,
+        batteryPct: Int = -1,
+        isMediaTekDefault: Boolean = SharedHelpers.isMediaTekHal()
+    ) {
         if (currentNowUa == Int.MIN_VALUE) return
         val isDis = status == BatteryManager.BATTERY_STATUS_DISCHARGING
-        val isChg = !chargeLimitPaused && status == BatteryManager.BATTERY_STATUS_CHARGING
+        val isNotCharging = status == BatteryManager.BATTERY_STATUS_NOT_CHARGING
+        val isChg = !chargeLimitPaused && status == BatteryManager.BATTERY_STATUS_CHARGING && plugged != false
         val nextUnit = ChargeCompatEngine.inferCurrentUnit(currentNowUa, observedCurrentUnit, isChg, isDis)
         if (nextUnit != ChargeCompatConstants.UNIT_UNKNOWN) observedCurrentUnit = nextUnit
         val isMaUnit = observedCurrentUnit == ChargeCompatConstants.UNIT_MA
         val disThreshold = if (isMaUnit) 50 else 50_000
         val chgThreshold = if (isMaUnit) 500 else 500_000
-        if (isDis && abs(currentNowUa) >= disThreshold) {
+        val deltaChgThreshold = if (isMaUnit) 100 else 100_000
+        val mag = abs(currentNowUa.toLong())
+
+        // Ground truth #1: physically unplugged phone can only discharge.
+        if (plugged == false && mag >= disThreshold) {
             observedChargingSign = if (currentNowUa > 0) -1 else 1
-        } else if (isChg && abs(currentNowUa) >= chgThreshold) {
-            observedChargingSign = if (currentNowUa < 0) -1 else 1
+            if (batteryPct in 1..100) {
+                lastSignAnchorPct = batteryPct
+                lastSignAnchorRaw = currentNowUa
+            }
+            return
+        }
+
+        // Ground truth #2: actual battery percentage delta (+1% = charging, -1% = discharging)
+        // overrides any previously corrupted polarity across all OEMs.
+        if (batteryPct in 1..100 && mag >= disThreshold) {
+            val prevPct = lastSignAnchorPct
+            val prevRaw = lastSignAnchorRaw
+            if (prevPct !in 1..100 || prevRaw == 0 || (prevRaw > 0) != (currentNowUa > 0)) {
+                lastSignAnchorPct = batteryPct
+                lastSignAnchorRaw = currentNowUa
+            } else if (batteryPct <= prevPct - 1) {
+                observedChargingSign = if (currentNowUa > 0) -1 else 1
+                lastSignAnchorPct = batteryPct
+                lastSignAnchorRaw = currentNowUa
+                return
+            } else if (batteryPct >= prevPct + 1 && plugged != false && !isDis && !isNotCharging && mag >= deltaChgThreshold) {
+                observedChargingSign = if (currentNowUa < 0) -1 else 1
+                lastSignAnchorPct = batteryPct
+                lastSignAnchorRaw = currentNowUa
+                return
+            }
+        }
+
+        // Ground truth #3: kernel reports DISCHARGING (or NOT_CHARGING while we explicitly paused charging).
+        if (((isDis && (plugged != true || chargeLimitPaused)) || (isNotCharging && chargeLimitPaused)) && mag >= disThreshold) {
+            observedChargingSign = if (currentNowUa > 0) -1 else 1
+            if (batteryPct in 1..100) {
+                lastSignAnchorPct = batteryPct
+                lastSignAnchorRaw = currentNowUa
+            }
+            return
+        }
+
+        // Careful cold-start charging observation: never flip a MediaTek phone to NORMAL on a single
+        // plugged-in CHARGING spike (MIUI can report status=CHARGING during load/power-path transitions).
+        if (isChg && mag >= chgThreshold) {
+            val candidateSign = if (currentNowUa < 0) -1 else 1
+            if (isMediaTekDefault && candidateSign > 0) return
+            observedChargingSign = candidateSign
         }
     }
 
@@ -305,14 +381,18 @@ object RootHelper {
             context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         }.getOrNull()
         val status = intent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
-        if (raw != null) observeChargingSign(status, raw, chargeLimitPaused)
+        val plugged = intent?.let { it.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0 }
+        val level = intent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+        val scale = intent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
+        val pct = if (level >= 0 && scale > 0) (level * 100 / scale).coerceIn(0, 100) else -1
+        if (raw != null) observeChargingSign(status, raw, chargeLimitPaused, plugged = plugged, batteryPct = pct)
         val normMa = raw?.let {
             ChargeCompatEngine.normalizeCurrentToMa(
                 rawValue = it,
                 unitSetting = profile.currentUnitScale,
                 detectedUnit = observedCurrentUnit,
                 polaritySetting = profile.currentPolarity,
-                detectedPolarity = if (observedChargingSign != 0) detectedPolarity() else ChargeCompatConstants.POLARITY_UNKNOWN,
+                detectedPolarity = learnedPolarity(),
                 defaultInverted = SharedHelpers.isMediaTekHal()
             )
         }
@@ -327,7 +407,8 @@ object RootHelper {
             flow = flow,
             detectedUnit = observedCurrentUnit,
             detectedPolarity = detectedPolarity(),
-            source = source
+            source = source,
+            learnedPolarity = learnedPolarity()
         )
     }
 
@@ -346,7 +427,8 @@ object RootHelper {
     /** Single read-only root scan discovering all available writable charge-control sysfs/proc nodes and ACC. */
     fun probeChargeCapabilities(
         context: Context,
-        profile: ChargeControlProfile = ChargeControlProfile()
+        profile: ChargeControlProfile = ChargeControlProfile(),
+        chargeLimitPaused: Boolean = false
     ): ChargeCapabilities {
         val socMfg = if (Build.VERSION.SDK_INT >= 31) Build.SOC_MANUFACTURER.orEmpty() else ""
         val socModel = if (Build.VERSION.SDK_INT >= 31) Build.SOC_MODEL.orEmpty() else ""
@@ -396,7 +478,7 @@ object RootHelper {
                 )
             }
         }
-        val reading = readBatteryCurrentSnapshot(context, profile, chargeLimitPaused = false)
+        val reading = readBatteryCurrentSnapshot(context, profile, chargeLimitPaused = chargeLimitPaused)
         return ChargeCapabilities(
             deviceModel = Build.MODEL.orEmpty(),
             manufacturer = Build.MANUFACTURER.orEmpty(),

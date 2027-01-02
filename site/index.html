@@ -1,0 +1,651 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Tone — Remote SIM for Android: Self-Hosted GSM Calls, SMS, 2FA OTP &amp; USSD</title>
+  <meta name="description" content="Turn a spare rooted Android phone into a silent 24/7 Remote SIM server. Make GSM voice calls over WebRTC, receive banking 2FA SMS/OTP, and run USSD anywhere with E2E AES-256-GCM encryption and zero roaming fees." />
+  <meta name="keywords" content="remote SIM Android, self-hosted GSM gateway, Android SMS forwarder OTP, WebRTC GSM bridge, GoIP alternative, Asterisk GSM alternative, Magisk remote SIM, banking 2FA roaming" />
+  <meta name="robots" content="index, follow, max-image-preview:large" />
+  <meta name="theme-color" content="#0c131d" />
+
+  <link rel="canonical" href="https://mklkn.github.io/tone-remote-sim/" />
+  <link rel="alternate" hreflang="en" href="https://mklkn.github.io/tone-remote-sim/" />
+  <link rel="alternate" hreflang="ru" href="https://mklkn.github.io/tone-remote-sim/ru/" />
+  <link rel="alternate" hreflang="x-default" href="https://mklkn.github.io/tone-remote-sim/" />
+  <link rel="icon" type="image/svg+xml" href="assets/icons/tone_client_logo.svg" />
+
+  <!-- Open Graph / Social -->
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="Tone — Remote SIM" />
+  <meta property="og:locale" content="en_US" />
+  <meta property="og:locale:alternate" content="ru_RU" />
+  <meta property="og:url" content="https://mklkn.github.io/tone-remote-sim/" />
+  <meta property="og:title" content="Tone — Use Your Home SIM From Anywhere (Android ↔ Android)" />
+  <meta property="og:description" content="Self-hosted Remote SIM for Android: WebRTC GSM calls, 1-tap banking 2FA/OTP SMS, USSD, E2E AES-256-GCM, 4 failover channels, and 60–80% battery protection." />
+  <meta property="og:image" content="https://mklkn.github.io/tone-remote-sim/assets/screenshots/tone_social_preview.jpg" />
+  <meta property="og:image:width" content="1280" />
+  <meta property="og:image:height" content="640" />
+  <meta property="og:image:alt" content="Tone Remote SIM showing Tone Server at home bridged to Tone Client via encrypted WebRTC" />
+
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="Tone — Remote SIM for Android (Calls, SMS, OTP &amp; USSD)" />
+  <meta name="twitter:description" content="Turn a spare rooted Android into a silent 24/7 Remote SIM gateway. No roaming fees, no Asterisk/GoIP boxes, E2E AES-256-GCM." />
+  <meta name="twitter:image" content="https://mklkn.github.io/tone-remote-sim/assets/screenshots/tone_social_preview.jpg" />
+
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "SoftwareApplication",
+        "name": "Tone — Remote SIM",
+        "alternateName": ["Tone Remote SIM", "Tone GSM Bridge"],
+        "applicationCategory": "CommunicationApplication",
+        "operatingSystem": "Android 10, Android 11, Android 12, Android 13, Android 14, Android 15",
+        "softwareVersion": "1.1.4",
+        "url": "https://mklkn.github.io/tone-remote-sim/",
+        "downloadUrl": "https://github.com/mklkn/tone-remote-sim/releases/latest",
+        "codeRepository": "https://github.com/mklkn/tone-remote-sim",
+        "license": "https://github.com/mklkn/tone-remote-sim/blob/main/LICENSE",
+        "description": "Self-hosted Android-to-Android Remote SIM bridge for two-way WebRTC GSM voice calls, banking 2FA/OTP SMS, USSD, contacts, and call history with E2E AES-256-GCM encryption and 24/7 battery charge limits.",
+        "image": "https://mklkn.github.io/tone-remote-sim/assets/screenshots/tone_social_preview.jpg",
+        "screenshot": [
+          "https://mklkn.github.io/tone-remote-sim/assets/screenshots/tone_client_dialer.jpg",
+          "https://mklkn.github.io/tone-remote-sim/assets/screenshots/tone_client_call.jpg",
+          "https://mklkn.github.io/tone-remote-sim/assets/screenshots/tone_client_sms.jpg",
+          "https://mklkn.github.io/tone-remote-sim/assets/screenshots/tone_client_settings.jpg"
+        ],
+        "featureList": [
+          "Two-way GSM voice calls over WebRTC Opus FEC/DTX",
+          "Multi-SIM SMS with 1-tap 2FA/OTP code copy",
+          "Silent 24/7 server mode with hardware/AOSP mute",
+          "End-to-end AES-256-GCM encryption across 4 failover channels",
+          "1-tap Cloudflare Workers and 1,000 GB/month free Realtime TURN deploy",
+          "Customizable 60-80% battery charge limit to prevent swelling",
+          "Adaptive cross-device audio and charge compatibility wizards"
+        ],
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD"
+        },
+        "author": {
+          "@type": "Person",
+          "name": "mklkn",
+          "url": "https://github.com/mklkn"
+        }
+      },
+      {
+        "@type": "HowTo",
+        "name": "How to Set Up a Self-Hosted Remote SIM on Android with Tone",
+        "step": [
+          {
+            "@type": "HowToStep",
+            "position": 1,
+            "name": "Flash Tone Server on a spare rooted Android phone",
+            "text": "Download tone-server-privapp-v1.1.4.zip from GitHub Releases, install it in Magisk Modules, reboot, and complete the setup wizard."
+          },
+          {
+            "@type": "HowToStep",
+            "position": 2,
+            "name": "Install Tone Client on your daily unrooted Android phone",
+            "text": "Install tone-client.apk on your main phone (no root required) and grant microphone, notification, and call permissions."
+          },
+          {
+            "@type": "HowToStep",
+            "position": 3,
+            "name": "Pair via 5-minute one-time QR code",
+            "text": "Scan the one-time QR code from Tone Server to connect in 10 seconds, then optionally enable Cloudflare Workers + TURN (1 tap) or Tailscale P2P for 4G/5G calls."
+          }
+        ]
+      },
+      {
+        "@type": "FAQPage",
+        "mainEntity": [
+          {
+            "@type": "Question",
+            "name": "Does Tone require root on my main phone?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "No. Your main phone runs Tone Client as a regular Android 10–15 app with zero root access. Only the spare phone holding your SIM cards at home needs Magisk root so Android grants privileged call-audio routing permissions."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "How does Tone prevent battery swelling on a phone plugged in 24/7?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Tone Server includes a built-in customizable Charge Limit controller (default 60–80%) that stops charging at the upper threshold using kernel sysfs/proc nodes or Magisk ACC, calibrates current polarity automatically, and alerts you on low battery or overheating."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Do I need to pay for a VPS or cloud server?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "No. You can use Tailscale P2P for free, deploy your own Cloudflare Worker plus up to 1,000 GB/month free Cloudflare Realtime TURN in one tap directly inside Tone Client, start in 10 seconds via Tone Relay MQTT, or host your own headless VPS."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Is Tone open source?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Tone's full source code is public under MIT + Commons Clause v1.0 (source-available). It is completely free for personal use with your own SIM cards and devices, while commercial resale or hosted commercial services are prohibited."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Will Tone Server work on phones other than Redmi Note 8 Pro?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Tone Server is field-verified on Xiaomi Redmi Note 8 Pro (MediaTek, Android 10) and includes adaptive Audio and Charge Compatibility Wizards that probe audio_policy, TELEPHONY_TX, and kernel charge nodes on any Android 10–15 device with 1-tap method switching and rollback."
+            }
+          }
+        ]
+      }
+    ]
+  }
+  </script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="./" aria-label="Tone Remote SIM Home">
+        <img src="assets/icons/tone_client_logo.svg" width="28" height="28" alt="" />
+        <span>Tone</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary navigation">
+        <a href="#scenarios">Scenarios</a>
+        <a href="#how-it-works">Channels</a>
+        <a href="#showcase">App</a>
+        <a href="#compare">Compare</a>
+        <a href="#quickstart">Quick Start</a>
+        <a href="#faq">FAQ</a>
+      </nav>
+      <div class="header-actions">
+        <a class="lang-link" href="ru/" hreflang="ru" lang="ru" aria-label="Переключить на русский">RU</a>
+        <button id="themeToggle" class="icon-btn" type="button" aria-label="Toggle color theme" aria-pressed="false">
+          <svg data-icon-sun width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+          </svg>
+          <svg data-icon-moon style="display:none" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+          </svg>
+        </button>
+        <a class="btn btn-secondary btn-sm" href="https://github.com/mklkn/tone-remote-sim" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <!-- Hero -->
+    <section class="hero">
+      <div class="container">
+        <div class="hero-head">
+          <div class="eyebrow">
+            <span class="eyebrow-dot" aria-hidden="true"></span>
+            <span>v1.1.4 · Source-Available · Free for Personal Use</span>
+          </div>
+          <h1>Use your home SIM from anywhere on Android</h1>
+          <p class="hero-lead">
+            Turn a spare rooted Android phone at home into a silent 24/7 Remote SIM server. Answer GSM calls over WebRTC, copy banking 2FA/OTP SMS in one tap, and run USSD on your regular phone — with zero roaming fees and end-to-end encryption.
+          </p>
+          <div class="hero-ctas">
+            <a class="btn btn-primary" href="https://github.com/mklkn/tone-remote-sim/releases/latest" target="_blank" rel="noopener">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                <polyline points="7 10 12 15 17 10"></polyline>
+                <line x1="12" y1="15" x2="12" y2="3"></line>
+              </svg>
+              Download v1.1.4
+            </a>
+            <a class="btn btn-secondary" href="https://github.com/mklkn/tone-remote-sim" target="_blank" rel="noopener">
+              View Source on GitHub
+            </a>
+          </div>
+          <div class="hero-meta mono">
+            <span>Android 10–15</span>
+            <span>·</span>
+            <span>Client: No Root</span>
+            <span>·</span>
+            <span>Server: Magisk priv-app</span>
+            <span>·</span>
+            <span>E2E AES-256-GCM</span>
+          </div>
+        </div>
+
+        <div class="hero-media">
+          <img
+            src="assets/screenshots/tone_hero_banner.jpg"
+            width="1280"
+            height="720"
+            fetchpriority="high"
+            decoding="async"
+            alt="Tone Remote SIM bridging Tone Server at home and Tone Client on your daily Android over encrypted WebRTC"
+          />
+        </div>
+      </div>
+    </section>
+
+    <!-- Real-life Scenarios (P.3 human-first) -->
+    <section id="scenarios" class="section" data-reveal>
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker">REAL-WORLD USE CASES</span>
+          <h2>Built for travelers, expats, and self-hosters</h2>
+          <p class="section-sub">Keep your home phone number alive everywhere without paying international roaming rates or handing your banking SMS to third-party cloud apps.</p>
+        </div>
+        <div class="grid-3">
+          <article class="card">
+            <div class="card-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+                <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+              </svg>
+            </div>
+            <h3>Banking 2FA &amp; OTP abroad</h3>
+            <p>Receive multi-SIM SMS and alphanumeric bank verification codes anywhere with Wi-Fi or local 4G/5G. Copy codes in one tap straight from the notification shade.</p>
+          </article>
+          <article class="card">
+            <div class="card-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.127.96.361 1.903.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45c.907.339 1.85.573 2.81.7A2 2 0 0 1 22 16.92z"></path>
+              </svg>
+            </div>
+            <h3>Real GSM calls at local rates</h3>
+            <p>Make and answer calls through your home carrier over low-latency WebRTC Opus with full Bluetooth/wired headset support, DTMF, and live link metrics.</p>
+          </article>
+          <article class="card">
+            <div class="card-icon" aria-hidden="true">
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="6" y="2" width="12" height="20" rx="2"></rect>
+                <line x1="12" y1="18" x2="12.01" y2="18"></line>
+              </svg>
+            </div>
+            <h3>Repurpose an old Android 24/7</h3>
+            <p>Skip $150+ GoIP boxes and Asterisk configs. Your spare Android stays completely silent during calls and caps charging at 60–80% so the battery stays healthy.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- How It Works + Interactive 4-Channel Switcher (P.1) -->
+    <section id="how-it-works" class="section" data-reveal>
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker">ARCHITECTURE &amp; TRANSPORT</span>
+          <h2>4 encrypted channels with automatic failover</h2>
+          <p class="section-sub">Combine direct P2P and blind E2E relays. Auto-Priority monitors Tailscale VPN and backup latencies, switching seamlessly when you step onto mobile 4G/5G.</p>
+        </div>
+
+        <div class="diagram-frame">
+          <img
+            src="assets/screenshots/tone_how_it_works.jpg"
+            width="1280"
+            height="720"
+            loading="lazy"
+            decoding="async"
+            alt="Architecture diagram: Tone Server at home connected through E2E AES-256-GCM tunnel with Tailscale P2P, Cloudflare + TURN, Self-Hosted VPS, and Tone Relay MQTT to Tone Client"
+          />
+        </div>
+
+        <div class="channel-picker">
+          <div id="channelTabs" class="pill-tabs-wrap" role="tablist" aria-label="Transport channels">
+            <div id="channelIndicator" class="pill-indicator" aria-hidden="true"></div>
+            <button class="pill-tab" role="tab" aria-selected="true" data-channel="tailscale" type="button">Tailscale P2P</button>
+            <button class="pill-tab" role="tab" aria-selected="false" data-channel="cloudflare" type="button">Cloudflare + TURN</button>
+            <button class="pill-tab" role="tab" aria-selected="false" data-channel="vps" type="button">Self-Hosted VPS</button>
+            <button class="pill-tab" role="tab" aria-selected="false" data-channel="mqtt" type="button">Tone Relay (MQTT)</button>
+          </div>
+
+          <div id="channelPanel" class="channel-panel" role="tabpanel" aria-live="polite">
+            <div>
+              <h3><span data-ch-title>Tailscale P2P</span> <span class="tag" data-ch-badge>Primary · Lowest Latency</span></h3>
+              <p class="section-sub" data-ch-desc>Direct private WireGuard tunnel between both phones with no intermediate server. Includes instant local VPN drop detection (≤ 2s) and fast direct HTTP OTA on port 8766.</p>
+            </div>
+            <div class="channel-metrics">
+              <div class="metric-box">
+                <span class="metric-label">Typical voice latency</span>
+                <span class="metric-value mono" data-ch-m1>~30–50 ms (P2P)</span>
+              </div>
+              <div class="metric-box">
+                <span class="metric-label">Setup effort</span>
+                <span class="metric-value" data-ch-m2>Install Tailscale on both</span>
+              </div>
+              <div class="metric-box">
+                <span class="metric-label">Encryption</span>
+                <span class="metric-value mono" data-ch-m3>WireGuard E2E</span>
+              </div>
+              <div class="metric-box">
+                <span class="metric-label">Best for</span>
+                <span class="metric-value" data-ch-m4>Daily calls &amp; fast OTA</span>
+              </div>
+            </div>
+          </div>
+
+          <script id="channelData" type="application/json">
+          {
+            "tailscale": {
+              "title": "Tailscale P2P",
+              "badge": "Primary · Direct Link",
+              "warn": false,
+              "desc": "Direct private WireGuard mesh tunnel (100.64.0.0/10) between both phones with no cloud hop. Detects local VPN drops in ≤ 2s and provides fast direct HTTP OTA updates on port 8766.",
+              "latency": "~30–50 ms (P2P)",
+              "setup": "Tailscale app on both",
+              "encryption": "WireGuard E2E",
+              "bestFor": "Daily calls & fast OTA"
+            },
+            "cloudflare": {
+              "title": "Cloudflare Workers + TURN",
+              "badge": "1-Tap In-App Deploy",
+              "warn": false,
+              "desc": "Deploy your own Cloudflare Worker, Durable Object signaling, and up to 1,000 GB/month free Cloudflare Realtime TURN directly from Tone Client in ~4 seconds — no PC or CLI needed.",
+              "latency": "4G/5G NAT-proof",
+              "setup": "~4 sec (1-tap deploy)",
+              "encryption": "E2E AES-256-GCM",
+              "bestFor": "Calls anywhere without VPN"
+            },
+            "vps": {
+              "title": "Self-Hosted VPS Relay",
+              "badge": "Full Sovereignty",
+              "warn": false,
+              "desc": "Headless FastAPI + WSS relay running via Docker or systemd on your own Linux server, with zero web UI or database and optional coturn dynamic TURN credentials.",
+              "latency": "Depends on VPS region",
+              "setup": "Docker Compose / systemd",
+              "encryption": "E2E AES-256-GCM",
+              "bestFor": "Existing homelab / VPS"
+            },
+            "mqtt": {
+              "title": "Tone Relay (MQTT + E2E)",
+              "badge": "10s QR Quickstart",
+              "warn": true,
+              "desc": "Enabled by default on a fresh server with zero accounts required (public WSS EMQX/HiveMQ with 128-bit hashed topics). Instant SMS & controls; pair with a TURN profile for voice calls.",
+              "latency": "SMS instant · Calls via TURN",
+              "setup": "10 sec · 1 QR scan",
+              "encryption": "E2E AES-256-GCM",
+              "bestFor": "Fast trial & backup SMS"
+            }
+          }
+          </script>
+        </div>
+      </div>
+    </section>
+
+    <!-- Interactive App Showcase -->
+    <section id="showcase" class="section" data-reveal>
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker">REAL INTERFACE</span>
+          <h2>Feels like a native Android dialer, not a hack</h2>
+          <p class="section-sub">Clean Material 3 dark &amp; light themes, Dual-SIM / Multi-SIM switching, live WebRTC call diagnostics, and one-tap OTP copy.</p>
+        </div>
+
+        <div class="showcase-grid">
+          <div class="phone-stage">
+            <div class="phone-frame">
+              <div class="phone-screen">
+                <img
+                  id="showcaseImg"
+                  src="assets/screenshots/tone_client_call.jpg"
+                  width="980"
+                  height="1990"
+                  loading="lazy"
+                  decoding="async"
+                  alt="Tone Client active call screen with live Tailscale P2P 38 ms metrics"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div id="screenTabs" class="screen-tabs" role="tablist" aria-label="App screens">
+            <button class="screen-tab" role="tab" aria-selected="true" type="button"
+              data-src="assets/screenshots/tone_client_call.jpg"
+              data-alt="Tone Client active call screen with live Tailscale P2P 38 ms latency, 0.0% packet loss, and audio route controls">
+              <span class="screen-tab-title">Active Call &amp; Live Link Metrics</span>
+              <span class="screen-tab-desc">Expandable latency, packet loss, bitrate, and active transport card (P2P vs TURN), plus Mute, Earpiece/Speaker/Bluetooth routing, Hold, and DTMF.</span>
+            </button>
+            <button class="screen-tab" role="tab" aria-selected="false" type="button"
+              data-src="assets/screenshots/tone_client_dialer.jpg"
+              data-alt="Tone Client dialer with SIM 1 and SIM 2 selector and call history filters">
+              <span class="screen-tab-title">Multi-SIM Dialer &amp; Call History</span>
+              <span class="screen-tab-desc">Pick SIM 1–4 / eSIM on every outgoing call, run carrier USSD codes, filter missed calls, and sync contacts seamlessly.</span>
+            </button>
+            <button class="screen-tab" role="tab" aria-selected="false" type="button"
+              data-src="assets/screenshots/tone_client_sms.jpg"
+              data-alt="Tone Client SMS inbox showing banking verification code and dual SIM tabs">
+              <span class="screen-tab-title">SMS Inbox &amp; 1-Tap 2FA/OTP Copy</span>
+              <span class="screen-tab-desc">Supports multipart messages, alphanumeric bank senders, offline server queue, and instant one-tap verification code copy in notifications and threads.</span>
+            </button>
+            <button class="screen-tab" role="tab" aria-selected="false" type="button"
+              data-src="assets/screenshots/tone_client_settings.jpg"
+              data-alt="Tone Client settings showing Auto-Priority channel switcher for Tailscale, Cloudflare, Tone Relay, and VPS">
+              <span class="screen-tab-title">Auto-Priority Channels &amp; Server Controls</span>
+              <span class="screen-tab-desc">Drag-and-drop transport priority, shared Top-2 TURN failover, 60–80% battery limit control, and adaptive audio/charge compatibility wizards.</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Comparison Table (High-Intent SEO) -->
+    <section id="compare" class="section" data-reveal>
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker">WHY TONE?</span>
+          <h2>How Tone compares to GoIP, Asterisk, and roaming</h2>
+          <p class="section-sub">Designed to eliminate dedicated GSM gateway hardware, SIP NAT headaches, and monthly roaming bills.</p>
+        </div>
+
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Capability</th>
+                <th class="col-tone">Tone (Remote SIM)</th>
+                <th>GoIP / USB Dongle + Asterisk</th>
+                <th>Carrier Roaming</th>
+                <th>Cloud SMS Forwarders</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>Extra hardware cost</td>
+                <td class="col-tone">$0 (any spare rooted Android)</td>
+                <td>$80–$250+ gateway + PC/Pi</td>
+                <td>$0</td>
+                <td>$0</td>
+              </tr>
+              <tr>
+                <td>Two-way GSM voice calls</td>
+                <td class="col-tone">Yes (WebRTC Opus + BT headset)</td>
+                <td>Yes (SIP setup &amp; codecs)</td>
+                <td>Yes (expensive per minute)</td>
+                <td>No (SMS only)</td>
+              </tr>
+              <tr>
+                <td>Banking 2FA / OTP privacy</td>
+                <td class="col-tone">E2E AES-256-GCM (blind relay)</td>
+                <td>Self-hosted (complex TLS)</td>
+                <td>Carrier network</td>
+                <td>Plaintext on 3rd-party cloud</td>
+              </tr>
+              <tr>
+                <td>Setup time</td>
+                <td class="col-tone">~10 sec QR + 4 sec Cloudflare</td>
+                <td>Hours of Asterisk / SIP config</td>
+                <td>Instant (high fees)</td>
+                <td>Minutes</td>
+              </tr>
+              <tr>
+                <td>24/7 battery protection</td>
+                <td class="col-tone">Built-in 60–80% kernel limiter</td>
+                <td>N/A (dedicated power)</td>
+                <td>N/A</td>
+                <td>Usually none</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Engineering Highlights (for HN / r/selfhosted / Habr) -->
+    <section id="engineering" class="section" data-reveal>
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker">ENGINEERING DETAILS</span>
+          <h2>Built for unattended 24/7 reliability</h2>
+          <p class="section-sub">Engineered around the real quirks of Android Audio HAL, carrier NAT, and lithium battery wear.</p>
+        </div>
+
+        <div class="grid-2">
+          <article class="eng-card">
+            <h3>End-to-End AES-256-GCM + Blind Relays</h3>
+            <p>Every message across Cloudflare, VPS, and MQTT uses AES-256-GCM with directional AAD (<span class="mono">c2s</span>/<span class="mono">s2c</span>), ±5-min clock checks, and replay protection. Permanent keys never enter QR codes.</p>
+          </article>
+          <article class="eng-card">
+            <h3>Adaptive Audio &amp; Charge Wizards</h3>
+            <p>Probes server <span class="mono">audio_policy</span> (<span class="mono">TELEPHONY_TX</span>) and kernel <span class="mono">sysfs</span>/<span class="mono">proc</span> charge nodes, detects <span class="mono">µA/mA</span> and <span class="mono">+/-</span> polarity automatically, and lets you swap methods with 1-tap rollback.</p>
+          </article>
+          <article class="eng-card">
+            <h3>FastCDC Binary Delta OTA</h3>
+            <p>Update Tone Server remotely over Tailscale HTTP or encrypted WebRTC DataChannel with FastCDC binary deltas + gzip, verified by SHA-256, package name, and v1+v2 signing cert.</p>
+          </article>
+          <article class="eng-card">
+            <h3>Offline Parallel Race &amp; Top-2 TURN</h3>
+            <p>When connectivity drops, Tone Server races backup channels automatically and pairs up to 2 TURN profiles (including 1,000 GB/mo free Cloudflare Realtime TURN) for resilient 4G/5G calls.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- Quick Start -->
+    <section id="quickstart" class="section" data-reveal>
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker">GET STARTED</span>
+          <h2>Running in 3 steps</h2>
+          <p class="section-sub">You need one spare rooted Android 10–15 phone (Magisk) for your SIM cards and your regular unrooted Android phone.</p>
+        </div>
+
+        <div class="steps-grid">
+          <article class="step-card">
+            <span class="step-num">1</span>
+            <h3>Install Tone Server (Magisk)</h3>
+            <p>Download <span class="mono">tone-server-privapp-v1.1.4.zip</span> from GitHub Releases, flash it in Magisk Modules, reboot, and confirm the green “Call audio: ready” badge.</p>
+          </article>
+          <article class="step-card">
+            <span class="step-num">2</span>
+            <h3>Install Tone Client (No Root)</h3>
+            <p>Install <span class="mono">tone-client.apk</span> on your main phone and complete the quick permission wizard (mic, notifications, Bluetooth, unrestricted battery).</p>
+          </article>
+          <article class="step-card">
+            <span class="step-num">3</span>
+            <h3>Scan 1 QR &amp; Add Voice Channel</h3>
+            <p>Scan the 5-minute QR from Tone Server to link in 10 seconds, then tap Cloudflare Workers + TURN (~4s auto-deploy) or Tailscale P2P for HD GSM voice calls.</p>
+          </article>
+        </div>
+
+        <div class="compat-callout">
+          <p><strong>Tested on another Android server?</strong> Check verified devices or submit your PII-free compatibility JSON in 2 minutes.</p>
+          <div class="header-actions">
+            <a class="btn btn-secondary btn-sm" href="https://github.com/mklkn/tone-remote-sim/blob/main/COMPATIBILITY.md" target="_blank" rel="noopener">Compatibility Matrix</a>
+            <a class="btn btn-primary btn-sm" href="https://github.com/mklkn/tone-remote-sim/issues/new?template=hardware-compatibility.yml" target="_blank" rel="noopener">Submit Device Report</a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- FAQ -->
+    <section id="faq" class="section" data-reveal>
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker">FAQ</span>
+          <h2>Common questions</h2>
+        </div>
+
+        <div class="faq-list">
+          <details class="faq-item">
+            <summary>
+              <span>Does Tone require root on my main phone?</span>
+              <svg class="faq-chevron" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+            </summary>
+            <div class="faq-body">
+              <p>No. Your daily phone runs Tone Client as a standard unrooted Android 10–15 app. Only the spare phone left at home needs Magisk root so Android grants privileged <span class="mono">CAPTURE_AUDIO_OUTPUT</span> and <span class="mono">MODIFY_AUDIO_ROUTING</span> permissions for in-call voice bridging.</p>
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>
+              <span>How does Tone prevent battery swelling on a phone plugged in 24/7?</span>
+              <svg class="faq-chevron" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+            </summary>
+            <div class="faq-body">
+              <p>Tone Server has a customizable Charge Limit controller (default 60–80%) using OEM kernel <span class="mono">sysfs</span>/<span class="mono">proc</span> nodes or Magisk ACC. It self-calibrates current units and polarity, recovers stalled nodes automatically, and alerts your client on low battery (≤ 15%) or overheating (≥ 42 °C).</p>
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>
+              <span>Do I need to pay for a VPS or third-party cloud service?</span>
+              <svg class="faq-chevron" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+            </summary>
+            <div class="faq-body">
+              <p>No. Tailscale P2P is free for personal use, and Tone Client can deploy a personal Cloudflare Worker plus up to 1,000 GB/month of free Cloudflare Realtime TURN in one tap. You can also self-host the included FastAPI/Docker VPS relay if you already own a server.</p>
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>
+              <span>What is the license — is Tone open source?</span>
+              <svg class="faq-chevron" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+            </summary>
+            <div class="faq-body">
+              <p>Tone's full source code is publicly auditable under <strong>MIT + Commons Clause v1.0</strong> (<em>source-available</em>). It is completely free for personal use with your own SIM cards and devices, while commercial resale or selling hosted services built on Tone is prohibited.</p>
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>
+              <span>Will Tone Server work on phones other than Redmi Note 8 Pro?</span>
+              <svg class="faq-chevron" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+            </summary>
+            <div class="faq-body">
+              <p>Xiaomi Redmi Note 8 Pro (MediaTek, Android 10) is the primary field-tested server device. For Samsung, Pixel, OnePlus, and Android 11–15 devices, Tone includes adaptive Audio and Charge Compatibility Wizards that probe your ROM and switch RX/TX/silence/charge methods in one tap with instant rollback.</p>
+            </div>
+          </details>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>
+        <strong>Tone — Remote SIM</strong> · Source-Available (MIT + Commons Clause v1.0) · Personal use only.
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/mklkn/tone-remote-sim" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/mklkn/tone-remote-sim/releases/latest" target="_blank" rel="noopener">Releases</a>
+        <a href="https://github.com/mklkn/tone-remote-sim/blob/main/COMPATIBILITY.md" target="_blank" rel="noopener">Compatibility</a>
+        <a href="https://github.com/mklkn/tone-remote-sim/blob/main/PRIVACY.md" target="_blank" rel="noopener">Privacy</a>
+        <a href="https://github.com/mklkn/tone-remote-sim/blob/main/DONATE.md" target="_blank" rel="noopener">Donate</a>
+        <a href="llms.txt">llms.txt</a>
+        <a href="ru/" hreflang="ru" lang="ru">Русский</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="app.js" defer></script>
+</body>
+</html>

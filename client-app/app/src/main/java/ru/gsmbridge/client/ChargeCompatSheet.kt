@@ -490,9 +490,50 @@ internal class ChargeCompatSheet(
             }
         }
 
+        val hasPolarityMismatch = ClientService.phoneOnline && st != null &&
+            ChargeCompatConstants.ISSUE_CURRENT_POLARITY_MISMATCH in st.detectedIssues
         val showQuickRestore = ClientService.phoneOnline && st != null &&
             (ChargeCompatConstants.ISSUE_STALLED_MID_RANGE in st.detectedIssues || st.paused)
-        banner.actionBtn.visibility = if (showQuickRestore) View.VISIBLE else View.GONE
+        when {
+            hasPolarityMismatch -> {
+                val currentEffPol = if (cur.currentPolarity != ChargeCompatConstants.POLARITY_AUTO) {
+                    cur.currentPolarity
+                } else {
+                    st?.detectedPolarity ?: ChargeCompatConstants.POLARITY_NORMAL
+                }
+                val targetPol = if (currentEffPol == ChargeCompatConstants.POLARITY_INVERTED) {
+                    ChargeCompatConstants.POLARITY_NORMAL
+                } else {
+                    ChargeCompatConstants.POLARITY_INVERTED
+                }
+                banner.actionBtn.visibility = View.VISIBLE
+                banner.actionBtn.text = activity.getString(R.string.charge_compat_btn_invert_sign)
+                banner.actionBtn.setOnClickListener {
+                    val nextProf = cur.copy(currentPolarity = targetPol, autoAdapted = false).normalized()
+                    val ok = ClientService.instance?.applyChargeCompatProfile(nextProf) == true
+                    if (ok) rollbackProfile = cur
+                    Toast.makeText(
+                        activity,
+                        activity.getString(if (ok) R.string.charge_compat_toast_applied else R.string.toast_server_offline),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    updateLive()
+                }
+            }
+            showQuickRestore -> {
+                banner.actionBtn.visibility = View.VISIBLE
+                banner.actionBtn.text = activity.getString(R.string.charge_compat_btn_restore_now)
+                banner.actionBtn.setOnClickListener {
+                    val ok = ClientService.instance?.forceRestoreServerCharging() == true
+                    Toast.makeText(
+                        activity,
+                        activity.getString(if (ok) R.string.charge_compat_toast_restored else R.string.toast_server_offline),
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+            else -> banner.actionBtn.visibility = View.GONE
+        }
 
         val activeNode = st?.activeNodeId?.takeIf { it.isNotBlank() }?.substringAfterLast('/') ?: "auto"
         val writableCount = caps?.writableNodes()?.size ?: 0
@@ -689,6 +730,7 @@ internal class ChargeCompatSheet(
         ChargeCompatConstants.ISSUE_DISCHARGE_LOOKS_LIKE_BYPASS -> activity.getString(R.string.charge_compat_issue_bypass_as_dis)
         ChargeCompatConstants.ISSUE_OVER_LIMIT_CHARGING -> activity.getString(R.string.charge_compat_issue_over_limit)
         ChargeCompatConstants.ISSUE_CURRENT_UNAVAILABLE -> activity.getString(R.string.charge_compat_issue_no_ma)
+        ChargeCompatConstants.ISSUE_CURRENT_POLARITY_MISMATCH -> activity.getString(R.string.charge_compat_issue_polarity_mismatch)
         ChargeCompatConstants.ISSUE_NODE_INEFFECTIVE -> activity.getString(R.string.charge_compat_issue_ineffective)
         else -> code
     }

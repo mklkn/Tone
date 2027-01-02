@@ -766,6 +766,7 @@
     <string name="charge_compat_flow_discharging">Discharging</string>
     <string name="charge_compat_flow_bypass">Bypass (0 mA)</string>
     <string name="charge_compat_btn_restore_now">Reset charger lock &amp; resume charging</string>
+    <string name="charge_compat_btn_invert_sign">Invert current sign (+/-)</string>
     <string name="charge_compat_nodes_count_fmt">%1$d writable nodes · %2$s / %3$s</string>
     <string name="charge_compat_active_node_fmt">Active node: %1$s · %2$s</string>
     <string name="charge_compat_writable_nodes_fmt">Available nodes: %1$s</string>
@@ -774,7 +775,7 @@
     <string name="charge_compat_sym_stuck">Stuck / won\'t charge</string>
     <string name="charge_compat_sym_no_discharge">Won\'t discharge at %1$d%%</string>
     <string name="charge_compat_sym_over80">Charges past %1$d%%</string>
-    <string name="charge_compat_sym_wrong_ma">Wrong mA / missing</string>
+    <string name="charge_compat_sym_wrong_ma">Wrong mA / +/- sign</string>
     <string name="charge_compat_no_more_body">Reset to Auto, adjust manual parameters below, or copy the anonymized report.</string>
     <string name="charge_compat_manual_title">Manual charge control parameters</string>
     <string name="charge_compat_toast_probing">Scanning server charge-control nodes…</string>
@@ -789,6 +790,7 @@
     <string name="charge_compat_issue_stalled">Battery appears stuck in bypass/0 mA mid-range while charging should be active</string>
     <string name="charge_compat_issue_bypass_as_dis">Selected discharge node holds ~0 mA USB bypass instead of discharging</string>
     <string name="charge_compat_issue_over_limit">Battery is still charging above the configured upper limit</string>
+    <string name="charge_compat_issue_polarity_mismatch">Battery current sign (+/-) appears inverted — charging and discharging are swapped</string>
     <string name="charge_compat_issue_no_ma">Battery current sensor returned unavailable value</string>
     <string name="charge_compat_issue_ineffective">Kernel rejected or ignored charge-control writes</string>
     <string name="charge_compat_reason_restore">Unlock stuck charger node now</string>

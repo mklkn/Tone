@@ -1,0 +1,52 @@
+# Tone — Remote SIM for Android
+
+> Self-hosted Android-to-Android Remote SIM bridge for GSM voice calls (WebRTC Opus), banking 2FA/OTP SMS, USSD, contacts, and call history — without roaming fees, Asterisk/SIP servers, GoIP boxes, or USB GSM dongles. Source-available (MIT + Commons Clause v1.0, free for personal use).
+
+## What Tone Does
+
+Tone turns a spare rooted Android phone left at home (**Tone Server**, Android 10–15, Magisk priv-app) into a silent 24/7 personal SIM gateway, and turns your everyday unrooted Android smartphone (**Tone Client**, Android 10–15) into a remote handset for your home SIM card from anywhere in the world.
+
+## Key Capabilities
+
+- **Two-way GSM calls over WebRTC (Opus FEC/DTX):** Multi-SIM (1–4 SIMs / eSIM), live call quality metrics (latency, packet loss, bitrate, route), Mute, Hold, DTMF, automatic Bluetooth / wired / USB headset routing.
+- **Silent 24/7 home server:** Mutes ringer, earpiece, and physical mic on the server device (hardware `DL_Mute`/`UL_Mute` on MediaTek; standard AOSP audio mute on other chipsets).
+- **SMS, 2FA/OTP & USSD:** Receive and send multi-SIM SMS, copy banking OTP codes in 1 tap from notifications or chat, run USSD queries, and sync contacts and call history with offline queuing.
+- **Customizable battery protection (default 60–80%):** Prevents battery swelling on permanently plugged-in phones via OEM kernel nodes (`sysfs`/`proc` or Magisk ACC), with automatic `µA`/`mA` and `+/-` polarity self-calibration.
+- **Adaptive Cross-Device Compatibility Wizards:** Probes server `audio_policy` (`TELEPHONY_TX`) and kernel charge nodes, lets users fix audio or charging symptoms in 1 tap with rollback, and exports PII-free JSON diagnostic reports.
+- **End-to-end encryption (`AES-256-GCM`) & multi-channel failover:** Blind, stateless relays never read plaintext SMS, OTP, contacts, or WebRTC SDP. One-time 5-minute QR pairing never embeds permanent keys.
+
+## 4 Supported Transport Channels (with Auto-Priority Failover)
+
+1. **Tailscale P2P (Recommended primary):** Direct private WireGuard mesh tunnel (`100.64.0.0/10`) with lowest latency (~38 ms) and fast local HTTP OTA on port `8766`.
+2. **Cloudflare Workers + Realtime TURN:** 1-tap in-app deploy from Tone Client (~4s), E2E `AES-256-GCM`, up to 1,000 GB/month free Cloudflare Realtime TURN for reliable 4G/5G calls behind carrier NAT.
+3. **Self-Hosted VPS Relay:** Headless FastAPI + WSS Docker/systemd relay with E2E `AES-256-GCM` and optional coturn dynamic TURN.
+4. **Tone Relay (MQTT + E2E):** Default 10-second QR start with zero accounts (public WSS EMQX/HiveMQ); SMS & server controls work immediately, voice calls use shared TURN profiles.
+
+## Alternatives Tone Replaces
+
+- Hardware GSM-to-SIP gateways (GoIP, Yeastar, USB GSM dongles + Asterisk/FreePBX)
+- Carrier international roaming for banking OTPs and home calls
+- Third-party cloud SMS forwarding apps that inspect plaintext messages
+
+## Requirements & Compatibility
+
+- **Tone Server:** Android 10–15 (`arm64-v8a`), Root + Magisk (required for privileged `CAPTURE_AUDIO_OUTPUT` and `MODIFY_AUDIO_ROUTING` permissions). Verified on Xiaomi Redmi Note 8 Pro (`mt6785`, Android 10 MIUI 12, Magisk v27); adaptive wizards support other SoCs/ROMs.
+- **Tone Client:** Android 10–15 (`arm64-v8a`), **no root required**. Verified on Google Pixel 7 Pro (Android 14) and Android 12–15 devices.
+
+## License
+
+MIT License + Commons Clause v1.0 (**source-available** — free for personal use with your own SIM cards and devices; commercial resale/hosting prohibited).
+
+## Official Links
+
+- [Website (English)](https://mklkn.github.io/tone-remote-sim/)
+- [Website (Russian)](https://mklkn.github.io/tone-remote-sim/ru/)
+- [GitHub Repository](https://github.com/mklkn/tone-remote-sim)
+- [Latest Release (APK & Magisk ZIP)](https://github.com/mklkn/tone-remote-sim/releases/latest)
+- [English README](https://github.com/mklkn/tone-remote-sim/blob/main/README.md)
+- [Russian README](https://github.com/mklkn/tone-remote-sim/blob/main/README_RU.md)
+- [Hardware Compatibility Matrix](https://github.com/mklkn/tone-remote-sim/blob/main/COMPATIBILITY.md)
+- [Cloudflare Relay Docs](https://github.com/mklkn/tone-remote-sim/blob/main/cf-relay/README.md)
+- [VPS Relay Docs](https://github.com/mklkn/tone-remote-sim/blob/main/vps-relay/README.md)
+- [Privacy Policy](https://github.com/mklkn/tone-remote-sim/blob/main/PRIVACY.md)
+- [License](https://github.com/mklkn/tone-remote-sim/blob/main/LICENSE)

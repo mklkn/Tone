@@ -4030,6 +4030,12 @@ class BridgeService : Service() {
                     put("detail", res.detail.take(120))
                 })
             }
+            if (enabled && res.ok) {
+                compat.maybeStartFirstEnableBackgroundAutoTune(
+                    plugged = b.plugged,
+                    inCall = BridgeInCallService.currentCall != null
+                )
+            }
         }
     }
 
@@ -4054,6 +4060,7 @@ class BridgeService : Service() {
         t.optString("routing_mode"),
         t.optBoolean("charge_limit_enabled", false),
         t.optBoolean("charge_limit_paused", false),
+        t.optBoolean("charge_autotune_running", false),
         t.optString("charge_limit_mode"),
         t.optBoolean("oem_killer_disabled", false),
         t.optString("active_call_id"),
@@ -4069,9 +4076,13 @@ class BridgeService : Service() {
             var lastTelemetrySig = ""
             while (isActive) {
                 val bat = readBatteryInfo()
-                if (chargeJob?.isActive != true) {
+                if (chargeJob?.isActive != true && !chargeLimit.exclusiveBusy) {
                     chargeJob = scope.launch { chargeLimit.check(bat.pct, bat.plugged, bat.activelyCharging) }
                 }
+                compat.maybeStartFirstEnableBackgroundAutoTune(
+                    plugged = bat.plugged,
+                    inCall = BridgeInCallService.currentCall != null
+                )
                 val monoNow = monoMs()
                 // Tailscale watchdog whenever P2P is active or configured as a profile
                 if (wantsTailscale() && tsWatchdogJob?.isActive != true) {
@@ -4414,6 +4425,7 @@ class BridgeService : Service() {
             put("routing_mode", config.routingMode)
             put("charge_limit_enabled", config.chargeLimitEnabled)
             put("charge_limit_paused", isPaused)
+            put("charge_autotune_running", compat.isChargeAutoTuneRunning)
             if (chargeLimit.mode.isNotBlank()) put("charge_limit_mode", chargeLimit.mode)
             chargeLimit.lastTarget?.let { put("charge_limit_target", it) }
             put("charge_current_flow", curReading.flow.name)

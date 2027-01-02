@@ -1860,6 +1860,9 @@ class MainActivity : AppCompatActivity() {
             updatingChargeLimitUi = false
         }
         val t = ClientService.lastTelemetry
+        val diag = ClientService.serverChargeDiagState
+        val autoTuning = t?.optBoolean("charge_autotune_running", false) == true || diag?.autoTuneRunning == true
+        val autoTuneNone = !autoTuning && diag?.autoTuneStatus?.startsWith("done|none") == true
         val chargeMode = t?.optString("charge_limit_mode")?.trim().orEmpty()
         val chargePaused = t?.optBoolean("charge_limit_paused", false) == true
         val isCharging = t?.optBoolean("is_charging", false) == true
@@ -1869,6 +1872,8 @@ class MainActivity : AppCompatActivity() {
         val tvChargeSub = findViewById<TextView>(R.id.tvChargeLimitSub)
         val subRes = when {
             !prefs.serverChargeLimitEnabled || t == null -> null
+            autoTuning -> R.string.charge_sub_tuning
+            autoTuneNone && !chargePaused -> R.string.charge_sub_autotune_none
             chargePaused && chargeMode == "discharge" -> R.string.charge_sub_discharge
             chargePaused && chargeMode == "idle" -> R.string.charge_sub_idle
             !chargePaused && !plugged -> R.string.charge_sub_on_battery
@@ -1888,11 +1893,14 @@ class MainActivity : AppCompatActivity() {
                 " · ${if (v > 0) "+$v" else "$v"} mA"
             } else ""
             tvChargeSub.text = when (subRes) {
+                R.string.charge_sub_tuning, R.string.charge_sub_autotune_none -> getString(subRes)
                 R.string.charge_sub_discharge -> getString(subRes, lowerPct, ma)
                 R.string.charge_sub_charging -> getString(subRes, upperPct, ma)
                 else -> getString(subRes, ma)
             }
             val (iconRes, tintRes) = when (subRes) {
+                R.string.charge_sub_tuning -> R.drawable.ic_mobile_wrench to R.color.primary
+                R.string.charge_sub_autotune_none -> R.drawable.ic_warning to R.color.sim2
                 R.string.charge_sub_discharge, R.string.charge_sub_idle -> R.drawable.ic_eco to R.color.success
                 R.string.charge_sub_stalled -> R.drawable.ic_warning to R.color.sim2
                 R.string.charge_sub_on_battery -> R.drawable.ic_battery_std to R.color.on_surface_muted

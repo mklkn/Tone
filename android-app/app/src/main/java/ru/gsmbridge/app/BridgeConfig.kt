@@ -373,6 +373,10 @@ class BridgeConfig(context: Context) {
     val hasExplicitChargeProfile: Boolean
         get() = prefs.contains("charge_control_profile_json")
 
+    var chargeAutoTuned: Boolean
+        get() = prefs.getBoolean("charge_auto_tuned_v1", false)
+        set(value) = prefs.edit().putBoolean("charge_auto_tuned_v1", value).apply()
+
     var chargeControlProfile: ChargeControlProfile
         get() = ChargeControlProfile.fromJsonString(prefs.getString("charge_control_profile_json", null))
             ?: ChargeControlProfile()

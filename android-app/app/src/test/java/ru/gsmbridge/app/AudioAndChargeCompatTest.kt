@@ -878,5 +878,36 @@ class AudioAndChargeCompatTest {
             "discharge",
             ChargeCompatEngine.classifyAutoTuneOutcome(CurrentFlow.IDLE_BYPASS, 0, vbusDisconnected = true)
         )
+
+        // 8. Auto-tune strictly prioritizes true VBUS-disconnect node (en_power_path) over transient current_cmd spike.
+        val vbusVsSpike = listOf(
+            ChargeNodeInfo("/proc/mtk_battery_cmd/current_cmd#discharge", ChargeCompatConstants.KIND_DISCHARGE, writable = true, verifiedOutcome = "discharge", measuredMa = -350, vbusCut = false),
+            ChargeNodeInfo("/proc/mtk_battery_cmd/en_power_path", ChargeCompatConstants.KIND_DISCHARGE, writable = true, verifiedOutcome = "discharge", measuredMa = -210, vbusCut = true)
+        )
+        val pickedVbus = ChargeCompatEngine.pickBestAutoTuneProfile(vbusVsSpike, customBase)
+        assertEquals("/proc/mtk_battery_cmd/en_power_path", pickedVbus.preferredNodeId)
+        assertEquals(ChargeCompatConstants.STRATEGY_DISCHARGE, pickedVbus.strategy)
+        assertEquals(55, pickedVbus.lowerLimitPct)
+        assertEquals(75, pickedVbus.upperLimitPct)
+
+        // 9. withExclusiveControl() blocks concurrent 20s check() ticks so auto-tune never races with ChargeLimitController.
+        var setChargingCalls = 0
+        val exclusiveCtrl = ChargeLimitController(
+            isEnabled = { true },
+            setEnabledConfig = {},
+            setCharging = { _, _, _, _ ->
+                setChargingCalls++
+                true to "en_power_path"
+            },
+            isDischargingNow = { true },
+            delayFn = {}
+        )
+        assertFalse(exclusiveCtrl.exclusiveBusy)
+        exclusiveCtrl.withExclusiveControl {
+            assertTrue(exclusiveCtrl.exclusiveBusy)
+            exclusiveCtrl.check(batteryPct = 85, plugged = true, activelyCharging = true)
+        }
+        assertFalse(exclusiveCtrl.exclusiveBusy)
+        assertEquals(0, setChargingCalls)
     }
 }

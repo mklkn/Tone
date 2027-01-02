@@ -389,4 +389,22 @@ class AuditRegressionTest {
             ClientLogic.resolveNotificationAnswerAction(isLocked = true, hasMicPerm = false, blockedNoTurn = false)
         )
     }
+
+    @Test
+    fun otaDataChannelSender_retriesTransientBackpressureAndCloseErrorsOnly() {
+        for (err in listOf(
+            "dc_open_timeout",
+            "ice_failed",
+            "offer_send_failed",
+            "dc_backpressure_timeout",
+            "dc_closed_mid_transfer",
+            "dc_chunk_send_failed",
+            "dc_eof_send_failed"
+        )) {
+            assertTrue("Expected retryable error: $err", OtaDataChannelSender.shouldRetryDataChannelError(err))
+        }
+        for (err in listOf("", "invalid_size", "payload_overflow", "size_mismatch", "sha256_mismatch")) {
+            assertFalse("Expected non-retryable error: $err", OtaDataChannelSender.shouldRetryDataChannelError(err))
+        }
+    }
 }

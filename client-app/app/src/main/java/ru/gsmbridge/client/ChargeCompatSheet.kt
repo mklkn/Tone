@@ -384,12 +384,9 @@ internal class ChargeCompatSheet(
                     mainHandler.removeCallbacks(autoTuneTimeoutTask)
                     mainHandler.postDelayed(autoTuneTimeoutTask, 8_000L)
                     updateLive()
+                } else {
+                    Toast.makeText(activity, activity.getString(R.string.toast_server_offline), Toast.LENGTH_SHORT).show()
                 }
-                Toast.makeText(
-                    activity,
-                    activity.getString(if (ok) R.string.charge_compat_toast_autotune else R.string.toast_server_offline),
-                    Toast.LENGTH_SHORT
-                ).show()
             }
         }
         root.addView(btnAutoTune)
@@ -615,10 +612,16 @@ internal class ChargeCompatSheet(
             ?: activity.getString(R.string.audio_compat_server_unknown)
         if (caps != null) {
             val hasNodes = writableCount > 0
+            val pillLabel = when {
+                !hasNodes -> activity.getString(R.string.conn_badge_unconfigured)
+                cur.strategy == ChargeCompatConstants.STRATEGY_DISCHARGE -> activity.getString(R.string.charge_compat_flow_discharging)
+                cur.strategy == ChargeCompatConstants.STRATEGY_BYPASS -> activity.getString(R.string.charge_compat_flow_bypass)
+                else -> activity.getString(R.string.conn_badge_active)
+            }
             CompatSheetUi.applyStatusPill(
                 activity = activity,
                 pill = summaryDetails.statusPill,
-                text = "${cur.strategy} · $writableCount",
+                text = pillLabel,
                 bgRes = if (hasNodes) R.color.primary_container else R.color.sim2_bg,
                 textRes = if (hasNodes) R.color.on_primary_container else R.color.sim2
             )
@@ -626,7 +629,15 @@ internal class ChargeCompatSheet(
             summaryDetails.statusPill.visibility = View.GONE
         }
         val maSummary = st?.normalizedCurrentMa?.let { ma -> "${if (ma > 0) "+$ma" else "$ma"} mA" } ?: "—"
-        summaryDetails.subtitle.text = activity.getString(R.string.charge_compat_active_node_fmt, activeNode, maSummary)
+        val modeSummary = when {
+            st?.paused == true && st.mode == "discharge" -> activity.getString(R.string.charge_compat_flow_discharging)
+            st?.paused == true && st.mode == "idle" -> activity.getString(R.string.charge_compat_flow_bypass)
+            st?.currentFlow == "CHARGING" -> activity.getString(R.string.charge_compat_flow_charging)
+            st?.currentFlow == "DISCHARGING" -> activity.getString(R.string.charge_compat_flow_discharging)
+            st?.currentFlow == "IDLE_BYPASS" || st?.currentFlow == "BYPASS" -> activity.getString(R.string.charge_compat_flow_bypass)
+            else -> activity.getString(R.string.conn_badge_active)
+        }
+        summaryDetails.subtitle.text = activity.getString(R.string.charge_compat_active_node_fmt, modeSummary, maSummary)
 
         tvDeviceInfo.text = if (caps != null) {
             "${caps.deviceModel.ifBlank { "Server" }} · ${caps.socFamily.uppercase(Locale.ROOT)} · ${caps.romFamily} · " +
@@ -648,17 +659,17 @@ internal class ChargeCompatSheet(
             wasAutoTuning = false
             autoTuneTimeoutNotice = null
             mainHandler.removeCallbacks(autoTuneTimeoutTask)
-            Toast.makeText(activity, formatAutoTuneResult(rawTuneStatus), Toast.LENGTH_LONG).show()
         }
 
+        val cleanTuneStep = when {
+            rawTuneStatus.contains('/') -> rawTuneStatus.substringBefore(':').trim()
+            else -> "…"
+        }
         val busyTuning = autoTuning || autoTuneAwaitStart
         btnAutoTune.isEnabled = ClientService.phoneOnline && !busyTuning
         btnAutoTune.alpha = if (btnAutoTune.isEnabled) 1f else 0.65f
         btnAutoTune.text = when {
-            autoTuning -> activity.getString(
-                R.string.charge_compat_btn_autotune_running,
-                rawTuneStatus.ifBlank { "…" }
-            )
+            autoTuning -> activity.getString(R.string.charge_compat_btn_autotune_running, cleanTuneStep)
             autoTuneAwaitStart -> activity.getString(R.string.charge_compat_btn_autotune_starting)
             else -> activity.getString(R.string.charge_compat_btn_autotune)
         }
@@ -666,8 +677,9 @@ internal class ChargeCompatSheet(
         val writableLabels = caps?.writableNodes()?.joinToString(", ") { node ->
             val outcomePart = when (node.verifiedOutcome) {
                 "discharge", "bypass", "ineffective", "failed" -> {
+                    val vbusPart = if (node.vbusCut) " VBUS-off" else ""
                     val maPart = node.measuredMa?.let { m -> " ${if (m > 0) "+$m" else "$m"} mA" }.orEmpty()
-                    "${node.verifiedOutcome}$maPart"
+                    "${node.verifiedOutcome}$vbusPart$maPart"
                 }
                 else -> node.kind
             }
@@ -680,13 +692,10 @@ internal class ChargeCompatSheet(
         }
 
         val noteText = when {
-            autoTuning -> activity.getString(R.string.charge_compat_autotune_progress_note, rawTuneStatus.ifBlank { "…" })
+            autoTuning -> activity.getString(R.string.charge_compat_autotune_progress_note, cleanTuneStep)
             autoTuneAwaitStart -> activity.getString(R.string.charge_compat_btn_autotune_starting)
             !autoTuneTimeoutNotice.isNullOrBlank() -> autoTuneTimeoutNotice
-            rawTuneStatus.startsWith("done|") -> {
-                val head = formatAutoTuneResult(rawTuneStatus)
-                if (writableLabels.isNotBlank()) "$head\n$writableLabels" else head
-            }
+            rawTuneStatus.startsWith("done|") -> formatAutoTuneResult(rawTuneStatus)
             else -> null
         }
         if (noteText != null) {
@@ -893,12 +902,11 @@ internal class ChargeCompatSheet(
     private fun formatAutoTuneResult(rawStatus: String): String {
         val parts = rawStatus.split('|')
         val outcome = parts.getOrNull(1).orEmpty()
-        val node = parts.getOrNull(2).orEmpty().ifBlank { "auto" }
         val ma = parts.getOrNull(3).orEmpty()
         val maSuffix = if (ma.isNotBlank()) " ($ma mA)" else ""
         return when (outcome) {
-            "discharge" -> activity.getString(R.string.charge_compat_autotune_done_discharge, node, maSuffix)
-            "bypass" -> activity.getString(R.string.charge_compat_autotune_done_bypass, node, maSuffix)
+            "discharge" -> activity.getString(R.string.charge_compat_autotune_done_discharge, maSuffix)
+            "bypass" -> activity.getString(R.string.charge_compat_autotune_done_bypass, maSuffix)
             else -> activity.getString(R.string.charge_compat_autotune_done_none)
         }
     }

@@ -34,10 +34,23 @@ import java.util.concurrent.atomic.AtomicReference
 internal object OtaDataChannelSender {
 
     private const val DC_CHUNK_BYTES = 16 * 1024
-    private const val DC_MAX_BUFFERED_BYTES = 512L * 1024L
+    // Cap SCTP send queue at 128 KB so TURN relays / mobile NATs never choke on an initial burst.
+    private const val DC_MAX_BUFFERED_BYTES = 128L * 1024L
     private const val DC_OPEN_TIMEOUT_MS = 14_000L
     private const val DC_MANIFEST_TIMEOUT_MS = 8_000L
+    private const val DC_BACKPRESSURE_STALL_MS = 12_000L
+    private const val DC_BACKPRESSURE_TOTAL_MS = 30_000L
     private const val DC_RESULT_TIMEOUT_MS = 60_000L
+
+    internal fun shouldRetryDataChannelError(err: String): Boolean = err in setOf(
+        "dc_open_timeout",
+        "ice_failed",
+        "offer_send_failed",
+        "dc_backpressure_timeout",
+        "dc_closed_mid_transfer",
+        "dc_chunk_send_failed",
+        "dc_eof_send_failed"
+    )
 
     fun pushViaActiveRelay(
         context: Context,
@@ -73,7 +86,7 @@ internal object OtaDataChannelSender {
                     }
                     if (dcResult.isFailure) {
                         val firstErr = dcResult.exceptionOrNull()?.message.orEmpty()
-                        if (firstErr == "dc_open_timeout" || firstErr == "ice_failed" || firstErr == "offer_send_failed") {
+                        if (shouldRetryDataChannelError(firstErr)) {
                             val retryBatch = if (svc.hasOtaSecondaryTurnBatch()) 1 else 0
                             ClientService.onLog?.invoke("OTA DataChannel retrying ($firstErr, turn_batch=$retryBatch)...")
                             svc.prepareForRelayOta(forceRotate = true)
@@ -432,11 +445,23 @@ internal object OtaDataChannelSender {
                 while (true) {
                     val n = input.read(buf)
                     if (n <= 0) break
-                    var waited = 0
-                    while (dc.state() == DataChannel.State.OPEN && dc.bufferedAmount() > DC_MAX_BUFFERED_BYTES) {
+                    var waited = 0L
+                    var stagnantMs = 0L
+                    var lastBuffered = dc.bufferedAmount()
+                    while (dc.state() == DataChannel.State.OPEN && lastBuffered > DC_MAX_BUFFERED_BYTES) {
                         Thread.sleep(15L)
-                        waited += 15
-                        if (waited > 30_000) error("dc_backpressure_timeout")
+                        waited += 15L
+                        val curBuffered = dc.bufferedAmount()
+                        if (curBuffered < lastBuffered) {
+                            stagnantMs = 0L
+                            lastBuffered = curBuffered
+                        } else {
+                            stagnantMs += 15L
+                            lastBuffered = curBuffered
+                        }
+                        if (stagnantMs >= DC_BACKPRESSURE_STALL_MS || waited >= DC_BACKPRESSURE_TOTAL_MS) {
+                            error("dc_backpressure_timeout")
+                        }
                     }
                     val earlyRes = resultRef.get()
                     if (earlyRes != null && !earlyRes.first) error(earlyRes.second)

@@ -57,6 +57,8 @@ class ChargeLimitController(
     @Volatile private var consecutiveStallTicks: Int = 0
     @Volatile private var consecutiveBypassTicksInDischarge: Int = 0
     @Volatile private var consecutiveDriftTicks: Int = 0
+    @Volatile var exclusiveBusy: Boolean = false
+        private set
     @Volatile var stallRecoveriesCount: Int = 0
         private set
     val lastError: String get() = lastErrorDetail
@@ -226,8 +228,23 @@ class ChargeLimitController(
         }
     }
 
+    /**
+     * Runs [block] while holding [mutex] and blocking periodic 20s [check] ticks so node benchmarking
+     * (auto-tune) can never race with background charge enforcement.
+     */
+    suspend fun <T> withExclusiveControl(block: suspend () -> T): T = mutex.withLock {
+        exclusiveBusy = true
+        try {
+            block()
+        } finally {
+            exclusiveBusy = false
+        }
+    }
+
     suspend fun check(batteryPct: Int, plugged: Boolean, activelyCharging: Boolean) {
+        if (exclusiveBusy) return
         mutex.withLock {
+            if (exclusiveBusy) return
             checkLocked(batteryPct, plugged, activelyCharging)
         }
     }

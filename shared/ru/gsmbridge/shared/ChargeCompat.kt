@@ -183,7 +183,8 @@ data class ChargeNodeInfo(
     val writable: Boolean = false,
     val currentRawValue: String = "",
     val verifiedOutcome: String = "unknown",
-    val measuredMa: Int? = null
+    val measuredMa: Int? = null,
+    val vbusCut: Boolean = false
 ) {
     fun shortLabel(): String = id.substringAfterLast('/').ifBlank { id }
 
@@ -195,6 +196,7 @@ data class ChargeNodeInfo(
         put("current_raw_value", currentRawValue.take(24))
         put("verified_outcome", verifiedOutcome)
         if (measuredMa != null) put("measured_ma", measuredMa)
+        if (vbusCut) put("vbus_cut", true)
     }
 
     companion object {
@@ -209,7 +211,8 @@ data class ChargeNodeInfo(
                 writable = obj.optBoolean("writable", false),
                 currentRawValue = obj.optString("current_raw_value", ""),
                 verifiedOutcome = obj.optString("verified_outcome", "unknown"),
-                measuredMa = if (obj.has("measured_ma") && !obj.isNull("measured_ma")) obj.optInt("measured_ma") else null
+                measuredMa = if (obj.has("measured_ma") && !obj.isNull("measured_ma")) obj.optInt("measured_ma") else null,
+                vbusCut = obj.optBoolean("vbus_cut", false)
             )
         }
     }
@@ -474,15 +477,28 @@ object ChargeCompatEngine {
         else -> "unknown"
     }
 
-    /** Picks the strongest verified discharge node, or cleanest USB bypass node, preserving user % limits and sensor overrides. */
+    /**
+     * Picks the best verified charge node:
+     * 1) True VBUS disconnect (vbusCut == true, e.g. en_power_path / input_suspend — stays discharging even during sleep),
+     * 2) Other verified discharge nodes (preferring non-current_cmd over current_cmd so a brief CPU spike never misranks bypass),
+     * 3) Cleanest USB bypass node (closest to 0 mA).
+     * Preserves the user's custom % limits and sensor overrides.
+     */
     fun pickBestAutoTuneProfile(
         nodes: List<ChargeNodeInfo>,
         current: ChargeControlProfile
     ): ChargeControlProfile {
         val base = current.normalized()
-        val bestDischarge = nodes
-            .filter { it.writable && it.verifiedOutcome == "discharge" }
+        val verifiedDischarge = nodes.filter { it.writable && it.verifiedOutcome == "discharge" }
+        val bestVbusCut = verifiedDischarge
+            .filter { it.vbusCut }
             .minByOrNull { it.measuredMa ?: -ACTIVE_FLOW_THRESHOLD_MA }
+        val bestNonCmdDischarge = verifiedDischarge
+            .filter { !it.id.contains("current_cmd") }
+            .minByOrNull { it.measuredMa ?: -ACTIVE_FLOW_THRESHOLD_MA }
+        val bestDischarge = bestVbusCut
+            ?: bestNonCmdDischarge
+            ?: verifiedDischarge.minByOrNull { it.measuredMa ?: -ACTIVE_FLOW_THRESHOLD_MA }
         if (bestDischarge != null) {
             return base.copy(
                 strategy = ChargeCompatConstants.STRATEGY_DISCHARGE,

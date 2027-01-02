@@ -533,28 +533,43 @@ object RootHelper {
         if (candidates.isEmpty()) {
             return initialCaps to ChargeCompatEngine.pickBestAutoTuneProfile(initialCaps.availableNodes, profile)
         }
-        val testedById = LinkedHashMap<String, Pair<String, Int?>>()
+        val testedById = LinkedHashMap<String, Triple<String, Int?, Boolean>>()
         try {
+            // Give MediaTek/OEM charger daemons enough time (1.2-2.4s) to cleanly restore VBUS before node #1,
+            // preventing a stale latched node from causing try #1 to miss en_power_path.
             restoreAllChargingNodes()
-            delayFn(500L)
-            val baselinePlugged = readBatteryCurrentSnapshot(context, evalProfile, chargeLimitPaused = false).plugged
+            delayFn(1_200L)
+            var baseSnap = readBatteryCurrentSnapshot(context, evalProfile, chargeLimitPaused = false)
+            if (baseSnap.plugged != true) {
+                delayFn(1_200L)
+                baseSnap = readBatteryCurrentSnapshot(context, evalProfile, chargeLimitPaused = false)
+            }
+            val baselinePlugged = baseSnap.plugged
             candidates.forEachIndexed { idx, node ->
                 onProgress(idx + 1, candidates.size, node.shortLabel())
-                restoreAllChargingNodes()
-                delayFn(400L)
+                if (idx > 0) {
+                    restoreAllChargingNodes()
+                    delayFn(1_000L)
+                    if (baselinePlugged == true &&
+                        readBatteryCurrentSnapshot(context, evalProfile, chargeLimitPaused = false).plugged != true
+                    ) {
+                        delayFn(1_000L)
+                    }
+                }
                 val wrote = applyChargeTarget(node.id, enabled = false)
                 if (!wrote) {
-                    testedById[node.id] = "failed" to null
+                    testedById[node.id] = Triple("failed", null, false)
                 } else {
-                    delayFn(2_000L)
+                    delayFn(2_500L)
                     var snap = readBatteryCurrentSnapshot(context, evalProfile, chargeLimitPaused = true)
-                    if (snap.flow != CurrentFlow.DISCHARGING) {
-                        delayFn(1_800L)
+                    var vbusCut = baselinePlugged == true && snap.plugged == false
+                    if (snap.flow != CurrentFlow.DISCHARGING && !vbusCut) {
+                        delayFn(2_000L)
                         snap = readBatteryCurrentSnapshot(context, evalProfile, chargeLimitPaused = true)
+                        vbusCut = baselinePlugged == true && snap.plugged == false
                     }
-                    val vbusCut = baselinePlugged == true && snap.plugged == false
                     val outcome = ChargeCompatEngine.classifyAutoTuneOutcome(snap.flow, snap.normalizedMa, vbusDisconnected = vbusCut)
-                    testedById[node.id] = outcome to snap.normalizedMa
+                    testedById[node.id] = Triple(outcome, snap.normalizedMa, vbusCut)
                 }
             }
         } finally {
@@ -563,7 +578,11 @@ object RootHelper {
         val updatedNodes = initialCaps.availableNodes.map { node ->
             val measured = testedById[node.id]
             if (measured != null) {
-                node.copy(verifiedOutcome = measured.first, measuredMa = measured.second)
+                node.copy(
+                    verifiedOutcome = measured.first,
+                    measuredMa = measured.second,
+                    vbusCut = measured.third
+                )
             } else {
                 node
             }

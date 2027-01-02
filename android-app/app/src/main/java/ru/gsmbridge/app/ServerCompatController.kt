@@ -39,6 +39,64 @@ internal class ServerCompatController(
     @Volatile private var chargeAutoTuneRunning: Boolean = false
     @Volatile private var chargeAutoTuneStatus: String = ""
 
+    val isChargeAutoTuneRunning: Boolean get() = chargeAutoTuneRunning
+
+    fun maybeStartFirstEnableBackgroundAutoTune(plugged: Boolean, inCall: Boolean) {
+        if (!config.chargeLimitEnabled || config.chargeAutoTuned || chargeAutoTuneRunning) return
+        val prof = config.chargeControlProfile
+        if (!prof.autoAdapted && prof.preferredNodeId.isNotBlank()) {
+            config.chargeAutoTuned = true
+            return
+        }
+        if (!plugged || inCall) return
+        runChargeAutoTuneAsync(silentBackground = true)
+    }
+
+    fun runChargeAutoTuneAsync(silentBackground: Boolean = false) {
+        if (chargeAutoTuneRunning) return
+        chargeAutoTuneRunning = true
+        chargeAutoTuneStatus = "scanning"
+        sendChargeCompatState()
+        if (isPeerOnline()) sendPeer("phone.telemetry", buildTelemetry(null))
+        scope.launch {
+            try {
+                val (caps, bestProfile) = chargeLimitProvider().withExclusiveControl {
+                    RootHelper.autoTuneChargeNodes(
+                        context = context,
+                        profile = config.chargeControlProfile,
+                        onProgress = { tested, total, label ->
+                            chargeAutoTuneStatus = "$tested/$total: $label"
+                            sendChargeCompatState()
+                        }
+                    )
+                }
+                config.chargeCapabilities = caps
+                config.chargeControlProfile = bestProfile
+                config.chargeAutoTuned = true
+                val bestNode = caps.availableNodes.firstOrNull { it.id == bestProfile.preferredNodeId }
+                val resultTag = if (bestNode != null) {
+                    val maStr = bestNode.measuredMa?.let { m -> if (m > 0) "+$m" else "$m" } ?: ""
+                    "done|${bestNode.verifiedOutcome}|${bestNode.shortLabel()}|$maStr"
+                } else {
+                    "done|none||"
+                }
+                val b = readBatterySnapshot()
+                chargeLimitProvider().onProfileChanged(b.pct, b.plugged, b.activelyCharging)
+                emitLog("Charge compat auto-tune (${if (silentBackground) "auto" else "manual"}) selected: ${bestProfile.shortSummary()} ($resultTag)")
+                chargeAutoTuneRunning = false
+                chargeAutoTuneStatus = resultTag
+                sendChargeCompatState(applied = !silentBackground)
+                if (isPeerOnline()) sendPeer("phone.telemetry", buildTelemetry(b))
+            } catch (t: Throwable) {
+                emitLog("Charge compat auto-tune failed: ${t.message ?: t.javaClass.simpleName}")
+                chargeAutoTuneRunning = false
+                chargeAutoTuneStatus = "done|error||"
+                sendChargeCompatState()
+                if (isPeerOnline()) sendPeer("phone.telemetry", buildTelemetry(null))
+            }
+        }
+    }
+
     fun persistBatteryCalibrationIfLearned(reading: BatteryCurrentReading) {
         if (reading.detectedUnit != ChargeCompatConstants.UNIT_UNKNOWN &&
             reading.detectedUnit != config.detectedBatteryUnit
@@ -229,50 +287,14 @@ internal class ServerCompatController(
                 probeChargeCompatAsync(applyIfNotExplicit = false, forceApplyRecommended = false)
             }
             "charge.compat_autotune" -> {
-                if (!chargeAutoTuneRunning) {
-                    chargeAutoTuneRunning = true
-                    chargeAutoTuneStatus = "scanning"
-                    sendChargeCompatState()
-                    scope.launch {
-                        try {
-                            val (caps, bestProfile) = RootHelper.autoTuneChargeNodes(
-                                context = context,
-                                profile = config.chargeControlProfile,
-                                onProgress = { tested, total, label ->
-                                    chargeAutoTuneStatus = "$tested/$total: $label"
-                                    sendChargeCompatState()
-                                }
-                            )
-                            config.chargeCapabilities = caps
-                            config.chargeControlProfile = bestProfile
-                            val bestNode = caps.availableNodes.firstOrNull { it.id == bestProfile.preferredNodeId }
-                            val resultTag = if (bestNode != null) {
-                                val maStr = bestNode.measuredMa?.let { m -> if (m > 0) "+$m" else "$m" } ?: ""
-                                "done|${bestNode.verifiedOutcome}|${bestNode.shortLabel()}|$maStr"
-                            } else {
-                                "done|none||"
-                            }
-                            val b = readBatterySnapshot()
-                            chargeLimitProvider().onProfileChanged(b.pct, b.plugged, b.activelyCharging)
-                            emitLog("Charge compat auto-tune selected: ${bestProfile.shortSummary()} ($resultTag)")
-                            chargeAutoTuneRunning = false
-                            chargeAutoTuneStatus = resultTag
-                            sendChargeCompatState(applied = true)
-                            sendPeer("phone.telemetry", buildTelemetry(b))
-                        } catch (t: Throwable) {
-                            emitLog("Charge compat auto-tune failed: ${t.message ?: t.javaClass.simpleName}")
-                            chargeAutoTuneRunning = false
-                            chargeAutoTuneStatus = "done|error||"
-                            sendChargeCompatState()
-                        }
-                    }
-                }
+                runChargeAutoTuneAsync(silentBackground = false)
             }
             "charge.compat_set" -> {
                 val profileObj = p.optJSONObject("charge_profile")
                 if (profileObj != null) {
                     val nextProf = ChargeControlProfile.fromJson(profileObj).copy(autoAdapted = false)
                     config.chargeControlProfile = nextProf
+                    config.chargeAutoTuned = true
                     if (nextProf.currentPolarity == ChargeCompatConstants.POLARITY_INVERTED ||
                         nextProf.currentPolarity == ChargeCompatConstants.POLARITY_NORMAL
                     ) {
@@ -290,6 +312,7 @@ internal class ServerCompatController(
             }
             "charge.compat_reset" -> {
                 scope.launch {
+                    config.chargeAutoTuned = false
                     config.detectedBatteryUnit = ChargeCompatConstants.UNIT_UNKNOWN
                     config.detectedBatteryPolarity = ChargeCompatConstants.POLARITY_UNKNOWN
                     RootHelper.resetLearnedBatteryCalibration()

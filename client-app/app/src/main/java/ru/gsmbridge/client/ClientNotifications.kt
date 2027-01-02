@@ -6,13 +6,17 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.graphics.drawable.Icon
+import android.os.Build
 import androidx.core.app.NotificationCompat
+import androidx.core.app.Person
 
 /** Owns all Tone Client notification channels, builders, and cancellation helpers. */
 internal object ClientNotifications {
     const val CHANNEL_SERVICE = "gsm_client_svc"
     const val CHANNEL_CALL = "gsm_client_call"
     const val CHANNEL_INCOMING_CALL = "gsm_client_incoming_call"
+    const val CHANNEL_ONGOING_CALL = "gsm_client_ongoing_call"
     const val CHANNEL_SMS = "gsm_client_sms"
     const val CHANNEL_ALERTS = "gsm_client_alerts"
     const val CHANNEL_UPDATES = "gsm_client_updates"
@@ -30,6 +34,12 @@ internal object ClientNotifications {
     const val NOTIF_SMS = 2100
     const val NOTIF_MISSED = 2200
 
+    private const val REQ_CALL_ANSWER = 2011
+    private const val REQ_CALL_DECLINE = 2012
+    private const val REQ_CALL_HANGUP = 2013
+    private const val REQ_CALL_MUTE = 2014
+    private const val REQ_CALL_ROUTE = 2015
+
     private const val MAX_UNREAD_LINES_PER_THREAD = 8
     private const val MAX_TRACKED_SMS_THREADS = 32
     @Volatile private var activeSmsThreadKey: String? = null
@@ -38,6 +48,16 @@ internal object ClientNotifications {
 
     fun smsTag(slot: Int, address: String): String = "sms:$slot:${ClientLogic.notificationKey(address)}"
     fun missedTag(slot: Int, number: String): String = "missed:$slot:${ClientLogic.notificationKey(number)}"
+
+    private fun callActionPendingIntent(context: Context, reqCode: Int, action: String): PendingIntent {
+        val intent = Intent(context, ClientService::class.java).setAction(action)
+        return PendingIntent.getService(
+            context,
+            reqCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
 
     fun setActiveSmsThread(slot: Int?, address: String?) {
         activeSmsThreadKey = if (slot != null && !address.isNullOrBlank()) smsTag(slot, address) else null
@@ -61,6 +81,17 @@ internal object ClientNotifications {
             enableVibration(false)
         }
         nm.createNotificationChannel(incomingCh)
+        // Silent IMPORTANCE_DEFAULT channel lets Android 12+ show the live CallStyle status-bar timer chip
+        // without audible chimes when mute/speaker actions refresh the notification.
+        val ongoingCh = NotificationChannel(
+            CHANNEL_ONGOING_CALL,
+            context.getString(R.string.ch_ongoing_calls),
+            NotificationManager.IMPORTANCE_DEFAULT
+        ).apply {
+            setSound(null, null)
+            enableVibration(false)
+        }
+        nm.createNotificationChannel(ongoingCh)
         nm.createNotificationChannel(NotificationChannel(CHANNEL_SMS, context.getString(R.string.ch_sms), NotificationManager.IMPORTANCE_HIGH))
         nm.createNotificationChannel(NotificationChannel(CHANNEL_ALERTS, context.getString(R.string.ch_alerts), NotificationManager.IMPORTANCE_HIGH))
         nm.createNotificationChannel(NotificationChannel(CHANNEL_UPDATES, context.getString(R.string.ch_updates), NotificationManager.IMPORTANCE_DEFAULT))
@@ -70,7 +101,10 @@ internal object ClientNotifications {
         context: Context,
         prefs: ClientPrefs,
         snap: CallSnapshot,
-        fallbackText: String
+        fallbackText: String,
+        audioRoute: AudioRoute = AudioRoute.EARPIECE,
+        isBluetoothAudio: Boolean = false,
+        hasLocalAudio: Boolean = true
     ): Notification {
         if (snap.state != "idle") {
             val pi = PendingIntent.getActivity(
@@ -95,15 +129,64 @@ internal object ClientNotifications {
             val showChrono = effectiveState == "active" && baseMs > 0L
             val stateText = ClientService.formatCallState(context, effectiveState)
             val sim = prefs.formatSimEndpoint(snap.simSlot)
-            return NotificationCompat.Builder(context, CHANNEL_SERVICE)
+            val callerName = snap.callerName(context)
+            val hangupPi = callActionPendingIntent(context, REQ_CALL_HANGUP, ClientService.ACTION_CALL_HANGUP)
+            val muteIcon = if (snap.muted) R.drawable.ic_mic_off else R.drawable.ic_mic
+            val muteLabel = context.getString(
+                if (snap.muted) R.string.notif_action_unmute else R.string.notif_action_mute
+            )
+            val mutePi = callActionPendingIntent(context, REQ_CALL_MUTE, ClientService.ACTION_CALL_TOGGLE_MUTE)
+            val (routeIcon, routeLabel) = when {
+                audioRoute == AudioRoute.HEADSET && isBluetoothAudio -> R.drawable.ic_bluetooth to "Bluetooth"
+                audioRoute == AudioRoute.HEADSET -> R.drawable.ic_headset to context.getString(R.string.notif_action_headset)
+                audioRoute == AudioRoute.SPEAKER -> R.drawable.ic_speaker to context.getString(R.string.notif_action_speaker_on)
+                else -> R.drawable.ic_speaker to context.getString(R.string.notif_action_speaker)
+            }
+            val routePi = callActionPendingIntent(context, REQ_CALL_ROUTE, ClientService.ACTION_CALL_CYCLE_ROUTE)
+
+            // Use platform Notification.CallStyle on API 31+: AndroidX NotificationCompat.CallStyle
+            // drops the 2nd custom action (Speaker) even when Answer is absent in forOngoingCall().
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val nativeCaller = android.app.Person.Builder()
+                    .setName(callerName)
+                    .setImportant(true)
+                    .build()
+                val nb = Notification.Builder(context, CHANNEL_ONGOING_CALL)
+                    .setSmallIcon(R.drawable.ic_call)
+                    .setContentTitle(callerName)
+                    .setContentText("$stateText · $sim")
+                    .setCategory(Notification.CATEGORY_CALL)
+                    .setContentIntent(pi)
+                    .setOngoing(true)
+                    .setOnlyAlertOnce(true)
+                    .setStyle(Notification.CallStyle.forOngoingCall(nativeCaller, hangupPi))
+                    .setShowWhen(showChrono)
+                    .apply {
+                        if (showChrono) {
+                            setWhen(baseMs)
+                            setUsesChronometer(true)
+                        }
+                    }
+                if (hasLocalAudio) {
+                    nb.addAction(Notification.Action.Builder(Icon.createWithResource(context, muteIcon), muteLabel, mutePi).build())
+                    nb.addAction(Notification.Action.Builder(Icon.createWithResource(context, routeIcon), routeLabel, routePi).build())
+                }
+                return nb.build()
+            }
+
+            val caller = Person.Builder()
+                .setName(callerName)
+                .setImportant(true)
+                .build()
+            val builder = NotificationCompat.Builder(context, CHANNEL_ONGOING_CALL)
                 .setSmallIcon(R.drawable.ic_call)
-                .setContentTitle(snap.callerName(context))
+                .setContentTitle(callerName)
                 .setContentText("$stateText · $sim")
                 .setCategory(NotificationCompat.CATEGORY_CALL)
                 .setContentIntent(pi)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
-                .setGroup(GROUP_SERVICE)
+                .setStyle(NotificationCompat.CallStyle.forOngoingCall(caller, hangupPi))
                 .setShowWhen(showChrono)
                 .apply {
                     if (showChrono) {
@@ -111,7 +194,11 @@ internal object ClientNotifications {
                         setUsesChronometer(true)
                     }
                 }
-                .build()
+            if (hasLocalAudio) {
+                builder.addAction(muteIcon, muteLabel, mutePi)
+                builder.addAction(routeIcon, routeLabel, routePi)
+            }
+            return builder.build()
         }
         val openMain = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
@@ -132,19 +219,35 @@ internal object ClientNotifications {
             .build()
     }
 
-    fun showIncomingCall(context: Context, prefs: ClientPrefs, snap: CallSnapshot) {
+    internal fun buildIncomingCallNotification(
+        context: Context,
+        prefs: ClientPrefs,
+        snap: CallSnapshot
+    ): Notification {
         val fullIntent = ClientService.openCallIntent(context)
         val pi = PendingIntent.getActivity(context, 10, fullIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        val n = NotificationCompat.Builder(context, CHANNEL_INCOMING_CALL)
+        val callerName = snap.callerName(context)
+        val caller = Person.Builder()
+            .setName(callerName)
+            .setImportant(true)
+            .build()
+        val declinePi = callActionPendingIntent(context, REQ_CALL_DECLINE, ClientService.ACTION_CALL_HANGUP)
+        val answerPi = callActionPendingIntent(context, REQ_CALL_ANSWER, ClientService.ACTION_CALL_ANSWER)
+        return NotificationCompat.Builder(context, CHANNEL_INCOMING_CALL)
             .setSmallIcon(R.drawable.ic_call_in)
-            .setContentTitle(context.getString(R.string.notif_incoming_fmt, prefs.formatSimEndpoint(snap.simSlot)))
-            .setContentText(snap.callerName(context))
+            .setContentTitle(callerName)
+            .setContentText(context.getString(R.string.notif_incoming_fmt, prefs.formatSimEndpoint(snap.simSlot)))
             .setContentIntent(pi)
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setStyle(NotificationCompat.CallStyle.forIncomingCall(caller, declinePi, answerPi))
             .setFullScreenIntent(pi, true)
             .setOngoing(true)
             .build()
+    }
+
+    fun showIncomingCall(context: Context, prefs: ClientPrefs, snap: CallSnapshot) {
+        val n = buildIncomingCallNotification(context, prefs, snap)
         context.getSystemService(NotificationManager::class.java).notify(NOTIF_CALL, n)
     }
 

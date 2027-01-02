@@ -285,9 +285,16 @@ class ClientService : Service() {
             else -> state
         }
 
-        fun openCallIntent(context: android.content.Context): Intent =
+        const val ACTION_CALL_ANSWER = "ru.gsmbridge.client.ACTION_CALL_ANSWER"
+        const val ACTION_CALL_HANGUP = "ru.gsmbridge.client.ACTION_CALL_HANGUP"
+        const val ACTION_CALL_TOGGLE_MUTE = "ru.gsmbridge.client.ACTION_CALL_TOGGLE_MUTE"
+        const val ACTION_CALL_CYCLE_ROUTE = "ru.gsmbridge.client.ACTION_CALL_CYCLE_ROUTE"
+        const val EXTRA_AUTO_ANSWER = "auto_answer"
+
+        fun openCallIntent(context: android.content.Context, autoAnswer: Boolean = false): Intent =
             Intent(context, IncomingCallActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+                if (autoAnswer) putExtra(EXTRA_AUTO_ANSWER, true)
             }
 
         var onLog: ((String) -> Unit)? = null
@@ -498,7 +505,10 @@ class ClientService : Service() {
                 notifyEvent("stats")
             },
             onLog = { log(it) },
-            onRouteChanged = { notifyEvent("route") },
+            onRouteChanged = {
+                if (callSnapshot.state != "idle" && callSnapshot.state != "ringing") updateServiceNotif("")
+                notifyEvent("route")
+            },
             onIceConnected = { cid -> log("Client ICE connected ($cid), waiting for server webrtc.ready") },
             onIceFailed = { cid -> scope.launch { onWebRtcIceFailed(cid) } },
             onIceDisconnectedLong = { cid -> scope.launch { maybeRestartWebRtcIce(cid, "disconnected") } },
@@ -568,6 +578,9 @@ class ClientService : Service() {
                                     getString(R.string.toast_mic_fgs_denied),
                                     Toast.LENGTH_LONG
                                 ).show()
+                            }
+                            if (callSnapshot.state != "idle") {
+                                runCatching { startActivity(openCallIntent(this)) }
                             }
                         }
                         runCatching { startForeground(NOTIF_SVC, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE) }
@@ -837,12 +850,41 @@ class ClientService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        if (intent?.action == "RECONNECT") {
-            earlyConnectFails = 0
-            lastEarlyConnectFailMonoMs = 0L
-            connect()
+        when (intent?.action) {
+            "RECONNECT" -> {
+                earlyConnectFails = 0
+                lastEarlyConnectFailMonoMs = 0L
+                connect()
+            }
+            ACTION_CALL_ANSWER -> handleNotificationCallAnswer()
+            ACTION_CALL_HANGUP -> if (callSnapshot.state != "idle") rejectOrHangup()
+            ACTION_CALL_TOGGLE_MUTE -> {
+                val st = callSnapshot.state
+                if (st != "idle" && st != "ringing") setMuted(!callSnapshot.muted)
+            }
+            ACTION_CALL_CYCLE_ROUTE -> {
+                val st = callSnapshot.state
+                if (st != "idle" && st != "ringing") cycleAudioRoute()
+            }
         }
         return START_STICKY
+    }
+
+    private fun handleNotificationCallAnswer() {
+        val snap = callSnapshot
+        if (snap.state != "ringing") return
+        if (isCallBlockedByToneRelay()) {
+            answerCurrent()
+            runCatching { startActivity(openCallIntent(this)) }
+            return
+        }
+        val hasMicPerm = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        val isLocked = getSystemService(android.app.KeyguardManager::class.java)?.isKeyguardLocked == true
+        if (!isLocked && hasMicPerm) {
+            answerCurrent()
+        } else {
+            runCatching { startActivity(openCallIntent(this, autoAnswer = hasMicPerm)) }
+        }
     }
 
     private fun isRelayE2eMode(mode: String = activeMode): Boolean = mode == "cf" || mode == "vps"
@@ -3057,7 +3099,10 @@ class ClientService : Service() {
                 val updated = updateCallState { prev ->
                     if (prev.callId == cid && prev.contact.isBlank()) prev.copy(contact = contactName) else prev
                 }
-                if (updated.callId == cid) notifyEvent("call")
+                if (updated.callId == cid) {
+                    updateServiceNotif("")
+                    notifyEvent("call")
+                }
             }
             db.upsertCall(JSONObject().apply {
                 put("call_id", cid)
@@ -3154,6 +3199,7 @@ class ClientService : Service() {
         answerReceivedForCallId = null
         activeCallTurnBatch = 0
         updateCallState { it.copy(state = "connecting") }
+        startForegroundSafe("", withMicrophone = true)
         val intentName = if (cid.startsWith("diag:")) "diag_answer" else "answer"
         val offerMeta = JSONObject().put("intent", intentName)
         startPreConnectTimeout(cid, isIncoming = true)
@@ -3750,6 +3796,8 @@ class ClientService : Service() {
         val snap = updateCallState { it.copy(muted = muted) }
         webRtc.setMuted(muted)
         snap.callId?.let { send("call.mute", JSONObject().put("call_id", it).put("muted", muted)) }
+        if (snap.state != "idle" && snap.state != "ringing") updateServiceNotif("")
+        notifyEvent("call")
     }
 
     fun cycleAudioRoute() = webRtc.cycleAudioRoute()
@@ -4913,8 +4961,21 @@ class ClientService : Service() {
         }
     }
 
-    private fun buildServiceNotification(text: String): Notification =
-        ClientNotifications.buildServiceNotification(this, prefs, callSnapshot, text.ifBlank { currentServiceStatusText() })
+    private fun buildServiceNotification(text: String): Notification {
+        val snap = callSnapshot
+        val hasLocalAudio = webrtcInitiatedByThisClient || snap.state == "connecting"
+        val route = if (::webRtc.isInitialized) webRtc.currentRoute else AudioRoute.EARPIECE
+        val bt = if (::webRtc.isInitialized) webRtc.isBluetoothActive else false
+        return ClientNotifications.buildServiceNotification(
+            context = this,
+            prefs = prefs,
+            snap = snap,
+            fallbackText = text.ifBlank { currentServiceStatusText() },
+            audioRoute = route,
+            isBluetoothAudio = bt,
+            hasLocalAudio = hasLocalAudio
+        )
+    }
 
     private fun applyPhoneOnline(online: Boolean) {
         val wasOnline = phoneOnline

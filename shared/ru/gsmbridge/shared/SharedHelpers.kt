@@ -5,6 +5,7 @@ import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
 import android.content.pm.Signature
 import android.os.Build
 import android.os.PersistableBundle
@@ -518,5 +519,34 @@ object SharedHelpers {
         return sigs.map { sig ->
             MessageDigest.getInstance("SHA-256").digest(sig.toByteArray()).joinToString("") { "%02x".format(it) }
         }.toSet()
+    }
+
+    fun certsMatch(installed: Set<String>, candidate: Set<String>): Boolean =
+        installed.isNotEmpty() && installed == candidate
+
+    /**
+     * Verifies that a downloaded APK matches this app's package name, does not downgrade versionCode,
+     * and carries the exact same signing certificate set as the installed app. Returns null when valid.
+     */
+    @Suppress("DEPRECATION")
+    fun verifyApkMatchesInstalled(
+        context: Context,
+        apkFile: File,
+        includeCertPrefixesOnMismatch: Boolean = false
+    ): String? {
+        val pm = context.packageManager
+        val flags = PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_SIGNATURES
+        val installed = runCatching { pm.getPackageInfo(context.packageName, flags) }.getOrNull()
+            ?: return "installed_info_unavailable"
+        val archive = pm.getPackageArchiveInfo(apkFile.absolutePath, flags) ?: return "invalid_apk"
+        if (archive.packageName != context.packageName) return "package_mismatch"
+        if (archive.longVersionCode < installed.longVersionCode) return "downgrade_rejected"
+        val instSigs = extractCertSha256Hashes(installed)
+        val archSigs = extractCertSha256Hashes(archive)
+        if (certsMatch(instSigs, archSigs)) return null
+        if (!includeCertPrefixesOnMismatch) return "signature_mismatch"
+        val i = instSigs.joinToString(",") { it.take(8) }.ifEmpty { "empty" }
+        val a = archSigs.joinToString(",") { it.take(8) }.ifEmpty { "empty" }
+        return "signature_mismatch (installed=$i, apk=$a)"
     }
 }

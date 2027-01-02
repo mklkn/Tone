@@ -266,10 +266,6 @@
     <string name="btn_reboot_server">Restart Tone Server</string>
     <string name="toast_restart_tailscale_sent">Tailscale restart command sent</string>
     <string name="toast_reboot_server_sent">Server restart command sent</string>
-    <string name="notif_failover_backup_title">Switched to backup channel</string>
-    <string name="notif_failover_backup_body">Connected to server via %1$s</string>
-    <string name="notif_failover_restored_title">Primary channel restored</string>
-    <string name="notif_failover_restored_body">Connection returned to %1$s</string>
     <string name="cd_clear_search">Clear search</string>
     <string name="server_device_fallback">Phone</string>
     <string name="toast_tailscale_restarted_ok">Tailscale restarted successfully%1$s</string>
@@ -279,6 +275,12 @@
     <string name="conn_relay_probe_wait">pinging…</string>
     <string name="conn_relay_probe_err">unreachable</string>
     <string name="notif_incoming_fmt">Incoming · %1$s</string>
+    <string name="ch_ongoing_calls">Active calls</string>
+    <string name="notif_action_mute">Mute</string>
+    <string name="notif_action_unmute">Unmute</string>
+    <string name="notif_action_speaker">Speaker</string>
+    <string name="notif_action_speaker_on">Speaker on</string>
+    <string name="notif_action_headset">Headset</string>
     <string name="active_call_banner_fmt">Return to call · %1$s · %2$s</string>
     <string name="notif_missed_fmt">Missed · %1$s</string>
     <string name="notif_copy_code_fmt">Copy %1$s</string>
@@ -289,8 +291,6 @@
     <string name="alert_battery_hint">Running on battery — connect charger</string>
     <string name="alert_temp_title">Server battery overheating: %1$.1f°C</string>
     <string name="alert_temp_hint">Check charger and ventilation</string>
-    <string name="toast_switch_starting">Switching to %1$s…</string>
-    <string name="toast_switch_confirmed">Connected via %1$s</string>
     <string name="toast_switch_ack_timeout">Server did not confirm switch — staying on %1$s</string>
     <string name="toast_switch_rollback">Failed to connect via %1$s — returned to %2$s</string>
     <string name="toast_otp_copied_generic">Code copied</string>
@@ -351,7 +351,6 @@
     <string name="call_blocked_no_turn">Answer disabled: Tone Relay without TURN</string>
     <string name="btn_diag_health_check">Check connection</string>
     <string name="diag_health_title">Connection check</string>
-    <string name="toast_switch_waking_tailscale">Connecting Tailscale on server…</string>
     <string name="toast_switch_p2p_unreachable">Tailscale unreachable — staying on %1$s</string>
     <string name="toast_switch_rejected_no_tailscale">Tailscale is offline on server — staying on %1$s</string>
     <string name="toast_switch_rejected_generic">Could not switch to %1$s — staying on %2$s</string>
@@ -369,7 +368,6 @@
     <string name="toast_server_setting_timeout">Server did not confirm setting change</string>
     <string name="toast_enable_tailscale_client">Make sure Tailscale VPN is enabled on this phone</string>
     <string name="conn_badge_connecting">Connecting…</string>
-    <string name="toast_channel_disabled_switching">%1$s disabled — switching to %2$s</string>
     <string name="provision_phone_token_saved_hint">✓ Saved on server (enter only to change)</string>
     <string name="cd_refresh_pings">Refresh channel pings</string>
     <string name="toast_probing_channels">Checking channel latency…</string>
@@ -568,8 +566,6 @@
     <string name="btn_diag_sms_incoming">Test incoming SMS</string>
     <string name="audio_compat_echo_title">Network, TURN &amp; ringtone test (no SIM)</string>
     <string name="audio_compat_echo_note">Tests WebRTC/TURN, ringtone, and client mic without dialing GSM. Real cellular calls automatically check server RX/TX.</string>
-    <string name="audio_compat_gsm_ready_ok">✓ Server GSM path ready (priv-app + TELEPHONY_TX)</string>
-    <string name="audio_compat_gsm_ready_warn">⚠ Server GSM path incomplete — check Magisk priv-app or TELEPHONY_TX</string>
     <string name="call_metric_ping">Latency</string>
     <string name="call_metric_loss">Packet loss</string>
     <string name="call_metric_bitrate">Bitrate</string>

@@ -235,78 +235,86 @@ export class ToneRelayDO extends DurableObject {
       cidTag = cid ? `cid:${cid}` : "";
       if (cid) {
         if (!this.clientUpgradeSeq) this.clientUpgradeSeq = new Map();
-        seq = (this.clientUpgradeSeq.get(cid) || 0) + 1;
+        seq = (this.clientUpgradeSeqCounter || 0) + 1;
+        this.clientUpgradeSeqCounter = seq;
         this.clientUpgradeSeq.set(cid, seq);
       }
     }
 
-    const iceServers = isRotate ? null : await this.getCachedIceServers();
+    let iceServers = null;
+    try {
+      iceServers = isRotate ? null : await this.getCachedIceServers();
 
-    if (role === "phone") {
-      if (seq !== this.phoneUpgradeSeq) {
+      if (role === "phone") {
+        if (seq !== this.phoneUpgradeSeq) {
+          return new Response("Superseded", { status: 409 });
+        }
+        const clientToken = isRotate ? null : await this.getOrCreateClientToken();
+        if (seq !== this.phoneUpgradeSeq) {
+          return new Response("Superseded", { status: 409 });
+        }
+        const pair = new WebSocketPair();
+        const [client, server] = Object.values(pair);
+        const hadPhones = this.openSockets("phone").length > 0;
+        this.ctx.acceptWebSocket(server, ["phone"]);
+        for (const old of this.ctx.getWebSockets("phone")) {
+          if (old !== server) {
+            try { old.close(4000, "replaced"); } catch {}
+          }
+        }
+        const clients = this.openSockets("client");
+        const clientCount = clients.length;
+        const welcomePayload = {
+          phone_online: true,
+          pc_online: clientCount > 0,
+          client_count: clientCount,
+        };
+        if (clientToken) welcomePayload.client_token = clientToken;
+        if (iceServers) welcomePayload.ice_servers = iceServers;
+        safeSend(server, ctrlMsg("relay.welcome", welcomePayload));
+        if (!isRotate || !hadPhones) {
+          for (const c of clients) {
+            safeSend(c, ctrlMsg("relay.presence", { online: true }));
+          }
+        }
+        return new Response(null, { status: 101, webSocket: client });
+      }
+
+      if (cid && this.clientUpgradeSeq?.get(cid) !== seq) {
         return new Response("Superseded", { status: 409 });
       }
-      const clientToken = isRotate ? null : await this.getOrCreateClientToken();
-      if (seq !== this.phoneUpgradeSeq) {
-        return new Response("Superseded", { status: 409 });
-      }
+      const tags = cidTag ? ["client", cidTag] : ["client"];
+
       const pair = new WebSocketPair();
       const [client, server] = Object.values(pair);
-      const hadPhones = this.openSockets("phone").length > 0;
-      this.ctx.acceptWebSocket(server, ["phone"]);
-      for (const old of this.ctx.getWebSockets("phone")) {
-        if (old !== server) {
-          try { old.close(4000, "replaced"); } catch {}
+      const hadSameScope = cidTag ? this.openSockets(cidTag).length > 0 : this.openSockets("client").length > 0;
+      this.ctx.acceptWebSocket(server, tags);
+      if (cidTag || isRotate) {
+        const toReplace = cidTag ? this.ctx.getWebSockets(cidTag) : this.ctx.getWebSockets("client");
+        for (const old of toReplace) {
+          if (old !== server) {
+            try { old.close(4000, "replaced"); } catch {}
+          }
         }
       }
-      const clients = this.openSockets("client");
-      const clientCount = clients.length;
+      const phones = this.openSockets("phone");
+      const allClients = this.openSockets("client");
       const welcomePayload = {
-        phone_online: true,
-        pc_online: clientCount > 0,
-        client_count: clientCount,
+        phone_online: phones.length > 0,
       };
-      if (clientToken) welcomePayload.client_token = clientToken;
       if (iceServers) welcomePayload.ice_servers = iceServers;
       safeSend(server, ctrlMsg("relay.welcome", welcomePayload));
-      if (!isRotate || !hadPhones) {
-        for (const c of clients) {
-          safeSend(c, ctrlMsg("relay.presence", { online: true }));
+      if (!isRotate || !hadSameScope) {
+        for (const p of phones) {
+          safeSend(p, ctrlMsg("relay.presence", { online: true, count: allClients.length }));
         }
       }
       return new Response(null, { status: 101, webSocket: client });
-    }
-
-    if (cid && this.clientUpgradeSeq?.get(cid) !== seq) {
-      return new Response("Superseded", { status: 409 });
-    }
-    const tags = cidTag ? ["client", cidTag] : ["client"];
-
-    const pair = new WebSocketPair();
-    const [client, server] = Object.values(pair);
-    const hadSameScope = cidTag ? this.openSockets(cidTag).length > 0 : this.openSockets("client").length > 0;
-    this.ctx.acceptWebSocket(server, tags);
-    if (cidTag || isRotate) {
-      const toReplace = cidTag ? this.ctx.getWebSockets(cidTag) : this.ctx.getWebSockets("client");
-      for (const old of toReplace) {
-        if (old !== server) {
-          try { old.close(4000, "replaced"); } catch {}
-        }
+    } finally {
+      if (cid && this.clientUpgradeSeq?.get(cid) === seq) {
+        this.clientUpgradeSeq.delete(cid);
       }
     }
-    const phones = this.openSockets("phone");
-    const allClients = this.openSockets("client");
-    const welcomePayload = {
-      phone_online: phones.length > 0,
-    };
-    if (iceServers) welcomePayload.ice_servers = iceServers;
-    safeSend(server, ctrlMsg("relay.welcome", welcomePayload));
-    if (!isRotate || !hadSameScope) {
-      for (const p of phones) {
-        safeSend(p, ctrlMsg("relay.presence", { online: true, count: allClients.length }));
-      }
-    }
-    return new Response(null, { status: 101, webSocket: client });
   }
 
   async handlePairUpgrade(role, room) {

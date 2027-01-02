@@ -277,27 +277,60 @@ object AppUpdater {
         }
     }
 
-    /** Fallback when unauthenticated api.github.com hits 403/429 IP rate limits (common on mobile NAT / VPN). */
-    private fun fetchLatestReleaseWeb(repo: String): ReleaseInfo {
-        val latestReq = Request.Builder()
-            .url("https://github.com/$repo/releases/latest")
+    /** Follows allowed 3xx GitHub redirects until `/releases/tag/<tag>`, returning (canonicalRepo, tag). */
+    internal fun resolveReleaseTagViaRedirects(
+        client: OkHttpClient,
+        initialUrl: String,
+        fallbackRepo: String,
+        maxHops: Int = 5,
+        urlValidator: (HttpUrl) -> Boolean = ::isAllowedGithubUrl
+    ): Pair<String, String> {
+        var req = Request.Builder()
+            .url(initialUrl)
             .header("User-Agent", "ToneClient-Updater")
             .build()
-        val tag = apiHttp.newCall(latestReq).execute().use { resp ->
-            val loc = resp.header("Location").orEmpty()
-            val resolved = resp.request.url.resolve(loc)
-            if (resolved == null || !isAllowedGithubUrl(resolved)) {
-                error("GitHub HTTP ${resp.code} (rate limited)")
+        if (!urlValidator(req.url)) error("Disallowed update host: ${req.url.host}")
+        repeat(maxHops + 1) { hop ->
+            client.newCall(req).execute().use { resp ->
+                if (resp.code in listOf(301, 302, 303, 307, 308)) {
+                    val loc = resp.header("Location").orEmpty()
+                    val resolved = resp.request.url.resolve(loc)
+                    if (resolved == null || !urlValidator(resolved)) {
+                        error("Disallowed update redirect target")
+                    }
+                    val segments = resolved.pathSegments
+                    val tagIdx = segments.indexOf("tag")
+                    if (tagIdx >= 1 && segments[tagIdx - 1] == "releases" && tagIdx + 1 < segments.size) {
+                        val tag = segments[tagIdx + 1].trim()
+                        if (tag.isNotEmpty()) {
+                            val canonicalRepo = if (tagIdx >= 3) {
+                                ClientLogic.normalizeGithubRepo("${segments[tagIdx - 3]}/${segments[tagIdx - 2]}")
+                                    ?: fallbackRepo
+                            } else fallbackRepo
+                            return canonicalRepo to tag
+                        }
+                    }
+                    if (hop >= maxHops) error("Too many redirects")
+                    req = Request.Builder()
+                        .url(resolved)
+                        .header("User-Agent", "ToneClient-Updater")
+                        .build()
+                } else {
+                    error("GitHub HTTP ${resp.code} (rate limited)")
+                }
             }
-            val segments = resolved.pathSegments
-            val tagIdx = segments.indexOf("tag")
-            val decodedTag = if (tagIdx >= 1 && segments[tagIdx - 1] == "releases" && tagIdx + 1 < segments.size) {
-                segments[tagIdx + 1].trim()
-            } else ""
-            if (decodedTag.isEmpty()) error("GitHub HTTP ${resp.code} (rate limited)")
-            decodedTag
         }
-        val (owner, name) = repo.split('/')
+        error("Too many redirects")
+    }
+
+    /** Fallback when unauthenticated api.github.com hits 403/429 IP rate limits (common on mobile NAT / VPN). */
+    private fun fetchLatestReleaseWeb(repo: String): ReleaseInfo {
+        val (resolvedRepo, tag) = resolveReleaseTagViaRedirects(
+            apiHttp,
+            "https://github.com/$repo/releases/latest",
+            fallbackRepo = repo
+        )
+        val (owner, name) = resolvedRepo.split('/')
         val assetsUrl = HttpUrl.Builder()
             .scheme("https")
             .host("github.com")
@@ -315,7 +348,7 @@ object AppUpdater {
             if (!resp.isSuccessful) error("GitHub assets HTTP ${resp.code}")
             resp.body?.string().orEmpty()
         }
-        val assets = ClientLogic.parseExpandedAssetsJson(repo, html)
+        val assets = ClientLogic.parseExpandedAssetsJson(resolvedRepo, html)
         return ReleaseInfo(
             tag = tag,
             clientAsset = ClientLogic.findReleaseAsset(assets, "tone-client"),
@@ -372,7 +405,7 @@ object AppUpdater {
                 }
             }
             if (verifySelfApkSignature) {
-                verifyClientApkMatchesInstalled(context, tmp)?.let { err -> error(err) }
+                SharedHelpers.verifyApkMatchesInstalled(context, tmp)?.let { err -> error(err) }
             }
             if (outFile.exists()) outFile.delete()
             if (!tmp.renameTo(outFile)) {
@@ -384,20 +417,6 @@ object AppUpdater {
             runCatching { tmp.delete() }
             throw t
         }
-    }
-
-    @Suppress("DEPRECATION")
-    private fun verifyClientApkMatchesInstalled(context: Context, apkFile: File): String? {
-        val pm = context.packageManager
-        val flags = android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES or android.content.pm.PackageManager.GET_SIGNATURES
-        val installed = runCatching { pm.getPackageInfo(context.packageName, flags) }.getOrNull()
-            ?: return "installed_info_unavailable"
-        val archive = pm.getPackageArchiveInfo(apkFile.absolutePath, flags) ?: return "invalid_apk"
-        if (archive.packageName != context.packageName) return "package_mismatch"
-        if (archive.longVersionCode < installed.longVersionCode) return "downgrade_rejected"
-        val instCerts = SharedHelpers.extractCertSha256Hashes(installed)
-        val archCerts = SharedHelpers.extractCertSha256Hashes(archive)
-        return if (instCerts.isNotEmpty() && instCerts == archCerts) null else "signature_mismatch"
     }
 
     fun openUnknownSourcesSettings(context: Context) {

@@ -167,13 +167,26 @@ class IncomingCallActivity : AppCompatActivity() {
         })
 
         ClientService.addEventListener(eventListener)
+        maybeHandleAutoAnswer(intent)
         render()
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        maybeHandleAutoAnswer(intent)
         render()
+    }
+
+    private fun maybeHandleAutoAnswer(intent: Intent?) {
+        if (intent?.getBooleanExtra(ClientService.EXTRA_AUTO_ANSWER, false) != true) return
+        intent.removeExtra(ClientService.EXTRA_AUTO_ANSWER)
+        if (ClientService.activeCallState != "ringing") return
+        if (ClientService.isToneRelayCallBlocked(prefs)) {
+            Toast.makeText(this, getString(R.string.toast_tone_relay_no_turn), Toast.LENGTH_LONG).show()
+            return
+        }
+        ClientService.instance?.answerCurrent()
     }
 
     override fun onStart() {

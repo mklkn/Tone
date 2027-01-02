@@ -2,7 +2,6 @@ package ru.gsmbridge.app
 
 import android.app.NotificationManager
 import android.content.Context
-import android.content.pm.PackageManager
 import androidx.core.app.NotificationCompat
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -514,7 +513,7 @@ class BridgeUpdateServer(
         }
 
         internal fun certsMatch(installed: Set<String>, candidate: Set<String>): Boolean =
-            installed.isNotEmpty() && installed == candidate
+            SharedHelpers.certsMatch(installed, candidate)
 
         internal fun isAllowedGithubAssetUrl(raw: String): Boolean {
             val uri = runCatching { URI(raw.trim()) }.getOrNull() ?: return false
@@ -648,20 +647,7 @@ class BridgeUpdateServer(
             }.start()
         }
 
-        private fun verifyPackageAndSignature(context: Context, apkFile: File): String? {
-            val pm = context.packageManager
-            @Suppress("DEPRECATION")
-            val flags = PackageManager.GET_SIGNING_CERTIFICATES or PackageManager.GET_SIGNATURES
-            val installed = pm.getPackageInfo(context.packageName, flags)
-            val archive = pm.getPackageArchiveInfo(apkFile.absolutePath, flags) ?: return "invalid_apk"
-            if (archive.packageName != context.packageName) return "package_mismatch"
-            if (archive.longVersionCode < installed.longVersionCode) return "downgrade_rejected"
-            val instSigs = SharedHelpers.extractCertSha256Hashes(installed)
-            val archSigs = SharedHelpers.extractCertSha256Hashes(archive)
-            if (certsMatch(instSigs, archSigs)) return null
-            val i = instSigs.joinToString(",") { it.take(8) }.ifEmpty { "empty" }
-            val a = archSigs.joinToString(",") { it.take(8) }.ifEmpty { "empty" }
-            return "signature_mismatch (installed=$i, apk=$a)"
-        }
+        private fun verifyPackageAndSignature(context: Context, apkFile: File): String? =
+            SharedHelpers.verifyApkMatchesInstalled(context, apkFile, includeCertPrefixesOnMismatch = true)
     }
 }

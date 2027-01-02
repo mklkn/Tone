@@ -266,10 +266,6 @@
     <string name="btn_reboot_server">Перезапустить Tone Server</string>
     <string name="toast_restart_tailscale_sent">Команда перезапуска Tailscale отправлена</string>
     <string name="toast_reboot_server_sent">Команда перезапуска отправлена на сервер</string>
-    <string name="notif_failover_backup_title">Переход на резервный канал</string>
-    <string name="notif_failover_backup_body">Связь с сервером идёт через %1$s</string>
-    <string name="notif_failover_restored_title">Основной канал восстановлен</string>
-    <string name="notif_failover_restored_body">Связь с сервером вернулась на %1$s</string>
     <string name="cd_clear_search">Очистить поиск</string>
     <string name="server_device_fallback">Телефон</string>
     <string name="toast_tailscale_restarted_ok">Tailscale успешно перезапущен%1$s</string>
@@ -279,6 +275,12 @@
     <string name="conn_relay_probe_wait">проверка…</string>
     <string name="conn_relay_probe_err">нет доступа</string>
     <string name="notif_incoming_fmt">Входящий · %1$s</string>
+    <string name="ch_ongoing_calls">Активные звонки</string>
+    <string name="notif_action_mute">Выкл. микр.</string>
+    <string name="notif_action_unmute">Вкл. микр.</string>
+    <string name="notif_action_speaker">Динамик</string>
+    <string name="notif_action_speaker_on">Динамик: вкл</string>
+    <string name="notif_action_headset">Гарнитура</string>
     <string name="active_call_banner_fmt">Вернуться к звонку · %1$s · %2$s</string>
     <string name="notif_missed_fmt">Пропущенный · %1$s</string>
     <string name="notif_copy_code_fmt">Копировать %1$s</string>
@@ -289,8 +291,6 @@
     <string name="alert_battery_hint">Телефон работает не от зарядки — подключите питание</string>
     <string name="alert_temp_title">Перегрев батареи сервера: %1$.1f°C</string>
     <string name="alert_temp_hint">Рекомендуется проверить зарядку/вентиляцию</string>
-    <string name="toast_switch_starting">Переключение на %1$s…</string>
-    <string name="toast_switch_confirmed">Подключено через %1$s</string>
     <string name="toast_switch_ack_timeout">Сервер не ответил на переключение — остался на %1$s</string>
     <string name="toast_switch_rollback">Не удалось подключиться к %1$s — возврат на %2$s</string>
     <string name="toast_otp_copied_generic">Код скопирован</string>
@@ -351,7 +351,6 @@
     <string name="call_blocked_no_turn">Ответ отключён: Tone Relay без TURN</string>
     <string name="btn_diag_health_check">Проверить связь</string>
     <string name="diag_health_title">Проверка связи</string>
-    <string name="toast_switch_waking_tailscale">Подключаю Tailscale на сервере…</string>
     <string name="toast_switch_p2p_unreachable">Tailscale недоступен — остался на %1$s</string>
     <string name="toast_switch_rejected_no_tailscale">Tailscale на сервере не подключён — остался на %1$s</string>
     <string name="toast_switch_rejected_generic">Не удалось переключиться на %1$s — остался на %2$s</string>
@@ -369,7 +368,6 @@
     <string name="toast_server_setting_timeout">Сервер не подтвердил изменение настройки</string>
     <string name="toast_enable_tailscale_client">Проверьте, что Tailscale VPN включён на этом телефоне</string>
     <string name="conn_badge_connecting">Подключение…</string>
-    <string name="toast_channel_disabled_switching">%1$s отключён — переключение на %2$s</string>
     <string name="provision_phone_token_saved_hint">✓ Сохранён на сервере (введите, только если меняете)</string>
     <string name="cd_refresh_pings">Обновить пинг каналов</string>
     <string name="toast_probing_channels">Проверяю задержку каналов…</string>
@@ -568,8 +566,6 @@
     <string name="btn_diag_sms_incoming">Тестовое входящее SMS</string>
     <string name="audio_compat_echo_title">Эхо-тест сети, TURN и рингтона (без SIM)</string>
     <string name="audio_compat_echo_note">Проверяет WebRTC/TURN, рингтон и микрофон клиента без звонка по сети. GSM-модем проверяется автоматически при обычном звонке.</string>
-    <string name="audio_compat_gsm_ready_ok">✓ GSM-тракт сервера готов (priv-app + TELEPHONY_TX)</string>
-    <string name="audio_compat_gsm_ready_warn">⚠ GSM-тракт сервера не готов — проверьте Magisk priv-app и TELEPHONY_TX</string>
     <string name="call_metric_ping">Задержка</string>
     <string name="call_metric_loss">Потери</string>
     <string name="call_metric_bitrate">Битрейт</string>

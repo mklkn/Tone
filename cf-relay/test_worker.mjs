@@ -762,6 +762,8 @@ const env = makeEnv();
   assert.equal(slowRes.status, 409);
   assert.equal(fastRes.webSocket.peer.closed, null);
   assert.equal(mainEntry.inst.openSockets("cid:devA").length, 1);
+  // Per-cid sequence entries must be cleaned up once upgrades complete so memory never grows unbounded.
+  assert.equal(mainEntry.inst.clientUpgradeSeq.size, 0);
 }
 
 console.log("ALL CF-RELAY SMOKE TESTS PASSED!");

@@ -174,4 +174,144 @@ class AuditRegressionTest {
             )
         }
     }
+
+    @Test
+    fun appUpdater_resolveReleaseTagViaRedirects_handlesMultiHopRenameAndRejectsOffGithub() {
+        val ss = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+        val t = Thread {
+            ss.soTimeout = 3_000
+            while (!ss.isClosed) {
+                val sock = runCatching { ss.accept() }.getOrNull() ?: break
+                runCatching {
+                    sock.use { s ->
+                        s.soTimeout = 2_000
+                        val ins = s.getInputStream()
+                        val hdr = StringBuilder()
+                        while (hdr.length < 8192 && !hdr.endsWith("\r\n\r\n")) {
+                            val b = ins.read()
+                            if (b < 0) break
+                            hdr.append(b.toChar())
+                        }
+                        val path = hdr.toString().substringBefore("\r\n").split(' ').getOrNull(1).orEmpty()
+                        val (status, loc) = when (path) {
+                            "/mklkn/tone/releases/latest" -> "301 Moved Permanently" to "/mklkn/tone-remote-sim/releases/latest"
+                            "/mklkn/tone-remote-sim/releases/latest" -> "302 Found" to "/mklkn/tone-remote-sim/releases/tag/v1.1.4"
+                            "/evil/releases/latest" -> "302 Found" to "https://evil.example.com/releases/tag/v9.9.9"
+                            else -> "404 Not Found" to ""
+                        }
+                        val resp = buildString {
+                            append("HTTP/1.1 $status\r\n")
+                            if (loc.isNotEmpty()) append("Location: $loc\r\n")
+                            append("Content-Length: 0\r\nConnection: close\r\n\r\n")
+                        }
+                        s.getOutputStream().apply {
+                            write(resp.toByteArray(Charsets.US_ASCII))
+                            flush()
+                        }
+                    }
+                }
+            }
+        }.apply {
+            isDaemon = true
+            start()
+        }
+        try {
+            val client = okhttp3.OkHttpClient.Builder()
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .build()
+            val base = "http://127.0.0.1:${ss.localPort}"
+            val localOnly: (okhttp3.HttpUrl) -> Boolean = { it.host == "127.0.0.1" }
+            val resolved = AppUpdater.resolveReleaseTagViaRedirects(
+                client = client,
+                initialUrl = "$base/mklkn/tone/releases/latest",
+                fallbackRepo = "mklkn/tone",
+                urlValidator = localOnly
+            )
+            assertEquals("mklkn/tone-remote-sim" to "v1.1.4", resolved)
+
+            val offHost = runCatching {
+                AppUpdater.resolveReleaseTagViaRedirects(
+                    client = client,
+                    initialUrl = "$base/evil/releases/latest",
+                    fallbackRepo = "mklkn/tone",
+                    urlValidator = localOnly
+                )
+            }
+            assertTrue("Expected off-host redirect to fail", offHost.isFailure)
+            assertTrue(offHost.exceptionOrNull()?.message.orEmpty().contains("Disallowed"))
+        } finally {
+            runCatching { ss.close() }
+            t.join(2_000)
+        }
+    }
+
+    @Test
+    fun callNotifications_useCallStyleWithIncomingAndOngoingActions() {
+        val ctx = RuntimeEnvironment.getApplication()
+        val prefs = ClientPrefs(ctx)
+        val ringing = CallSnapshot(
+            callId = "c1",
+            number = "+79991234567",
+            contact = "Alice",
+            simSlot = 0,
+            state = "ringing",
+            direction = "incoming"
+        )
+        val inNotif = ClientNotifications.buildIncomingCallNotification(ctx, prefs, ringing)
+        assertEquals(
+            "android.app.Notification\$CallStyle",
+            inNotif.extras.getString(android.app.Notification.EXTRA_TEMPLATE)
+        )
+        assertEquals(ClientNotifications.CHANNEL_INCOMING_CALL, inNotif.channelId)
+        assertTrue(inNotif.fullScreenIntent != null)
+        assertTrue(inNotif.extras.getParcelable(android.app.Notification.EXTRA_ANSWER_INTENT, android.app.PendingIntent::class.java) != null)
+        assertTrue(inNotif.extras.getParcelable(android.app.Notification.EXTRA_DECLINE_INTENT, android.app.PendingIntent::class.java) != null)
+
+        val active = ringing.copy(state = "active", connectedAtMs = System.currentTimeMillis() - 10_000L, muted = false)
+        val ongoingUnmuted = ClientNotifications.buildServiceNotification(
+            context = ctx,
+            prefs = prefs,
+            snap = active,
+            fallbackText = "Connected",
+            audioRoute = AudioRoute.EARPIECE,
+            isBluetoothAudio = false,
+            hasLocalAudio = true
+        )
+        assertEquals(ClientNotifications.CHANNEL_ONGOING_CALL, ongoingUnmuted.channelId)
+        assertEquals(
+            "android.app.Notification\$CallStyle",
+            ongoingUnmuted.extras.getString(android.app.Notification.EXTRA_TEMPLATE)
+        )
+        assertTrue(ongoingUnmuted.extras.getParcelable(android.app.Notification.EXTRA_HANG_UP_INTENT, android.app.PendingIntent::class.java) != null)
+        assertTrue(ongoingUnmuted.extras.getBoolean(android.app.Notification.EXTRA_SHOW_CHRONOMETER))
+        val unmutedLabels = ongoingUnmuted.actions.map { it.title.toString() }
+        assertTrue("Expected Mute action in $unmutedLabels", ctx.getString(R.string.notif_action_mute) in unmutedLabels)
+        assertTrue("Expected Speaker action in $unmutedLabels", ctx.getString(R.string.notif_action_speaker) in unmutedLabels)
+
+        val ongoingMutedBt = ClientNotifications.buildServiceNotification(
+            context = ctx,
+            prefs = prefs,
+            snap = active.copy(muted = true),
+            fallbackText = "Connected",
+            audioRoute = AudioRoute.HEADSET,
+            isBluetoothAudio = true,
+            hasLocalAudio = true
+        )
+        val mutedBtLabels = ongoingMutedBt.actions.map { it.title.toString() }
+        assertTrue("Expected Unmute action in $mutedBtLabels", ctx.getString(R.string.notif_action_unmute) in mutedBtLabels)
+        assertTrue("Expected Bluetooth action in $mutedBtLabels", "Bluetooth" in mutedBtLabels)
+
+        val answeredOnServer = ClientNotifications.buildServiceNotification(
+            context = ctx,
+            prefs = prefs,
+            snap = active,
+            fallbackText = "Connected",
+            hasLocalAudio = false
+        )
+        assertTrue(answeredOnServer.extras.getParcelable(android.app.Notification.EXTRA_HANG_UP_INTENT, android.app.PendingIntent::class.java) != null)
+        val serverLabels = answeredOnServer.actions.orEmpty().map { it.title.toString() }
+        assertFalse(ctx.getString(R.string.notif_action_mute) in serverLabels)
+        assertFalse(ctx.getString(R.string.notif_action_speaker) in serverLabels)
+    }
 }

@@ -56,6 +56,7 @@ class ChargeLimitController(
     @Volatile private var lastRestoreDetail: String = ""
     @Volatile private var consecutiveStallTicks: Int = 0
     @Volatile private var consecutiveBypassTicksInDischarge: Int = 0
+    @Volatile private var consecutiveDriftTicks: Int = 0
     @Volatile var stallRecoveriesCount: Int = 0
         private set
     val lastError: String get() = lastErrorDetail
@@ -94,14 +95,31 @@ class ChargeLimitController(
         onUnsupportedChanged(false)
     }
 
-    /** Clears blacklisted nodes and forces immediate re-evaluation after a profile change. */
+    /** Cleanly restores any previously latched node, clears blacklists, and re-evaluates immediately. */
     suspend fun onProfileChanged(batteryPct: Int, plugged: Boolean, activelyCharging: Boolean) = mutex.withLock {
+        val hadActiveNode = paused == true || lastTarget != null
         resetSupport()
         ineffectiveDischargeTargets.clear()
         ineffectiveChargeTargets.clear()
         idleUpgradeAttempted = false
         consecutiveStallTicks = 0
         consecutiveBypassTicksInDischarge = 0
+        consecutiveDriftTicks = 0
+        if (hadActiveNode) {
+            val allFn = restoreAllCharging
+            if (allFn != null) {
+                runCatching { allFn.invoke() }
+            } else {
+                lastTarget?.let { prev ->
+                    runCatching { setCharging(true, emptySet(), prev, restoreControlMode) }
+                }
+            }
+            paused = false
+            mode = ""
+            lastTarget = null
+            save()
+            delayFn(350L)
+        }
         checkLocked(batteryPct, plugged, activelyCharging)
     }
 
@@ -121,6 +139,7 @@ class ChargeLimitController(
             lastTarget = null
             consecutiveStallTicks = 0
             consecutiveBypassTicksInDischarge = 0
+            consecutiveDriftTicks = 0
             idleUpgradeAttempted = false
             save()
             onLog("Charge limit manual restore OK ($detail)")
@@ -156,6 +175,7 @@ class ChargeLimitController(
         ineffectiveDischargeTargets.clear()
         ineffectiveChargeTargets.clear()
         idleUpgradeAttempted = false
+        consecutiveDriftTicks = 0
         if (!enabled && !wasPaused) {
             mode = ""
         }
@@ -400,29 +420,60 @@ class ChargeLimitController(
             activelyCharging
         }
 
-        if (plugged && batteryPct >= upperLimit && (paused != true || effectiveActivelyCharging)) {
-            if (paused == true && effectiveActivelyCharging) {
-                lastTarget?.let {
-                    if (mode == "discharge") ineffectiveDischargeTargets.add(it)
-                    else ineffectiveChargeTargets.add(it)
+        // Keep-alive re-enforcement & 2-strike automatic node rotation:
+        // OEM charger/thermal daemons (e.g. MIUI on MediaTek) occasionally reset en_power_path back to 1
+        // mid-cycle. Re-apply the active node once before blacklisting; on the 2nd consecutive drift
+        // (or if battery crept >= upperLimit + 2%), cleanly restore all nodes and rotate to the next node.
+        var rotatedFromDrift = false
+        if (paused == true && plugged && batteryPct > lowerLimit) {
+            if (effectiveActivelyCharging) {
+                consecutiveDriftTicks++
+                val active = lastTarget
+                if (consecutiveDriftTicks == 1 && batteryPct < upperLimit + 2 && active != null) {
+                    val (reOk, _) = setCharging(false, emptySet(), active, restoreControlMode)
+                    if (reOk) {
+                        onLog("Charge limit keep-alive re-applied $active at $batteryPct%")
+                        return
+                    }
+                }
+                consecutiveDriftTicks = 0
+                if (active != null) {
+                    if (mode == "discharge") ineffectiveDischargeTargets.add(active)
+                    else ineffectiveChargeTargets.add(active)
+                }
+                val allFn = restoreAllCharging
+                if (allFn != null) {
+                    runCatching { allFn.invoke() }
+                    delayFn(350L)
                 }
                 lastTarget = null
+                paused = false
+                rotatedFromDrift = true
+            } else {
+                consecutiveDriftTicks = 0
             }
+        } else {
+            consecutiveDriftTicks = 0
+        }
+
+        if (plugged && (batteryPct >= upperLimit || rotatedFromDrift) && (paused != true || effectiveActivelyCharging)) {
+            val preferredForPause = if (rotatedFromDrift) null else preferredFromProfile
             if (profile.strategy != ChargeCompatConstants.STRATEGY_BYPASS) {
                 // Prefer true VBUS input-suspend (discharge upper -> lower while plugged), verified via current_now/status.
-                val prefDis = preferredFromProfile ?: (if (mode == "discharge") lastTarget else null)
+                val prefDis = preferredForPause ?: (if (mode == "discharge") lastTarget else null)
                 val disTarget = tryVerifiedDischarge(prefDis)
                 if (disTarget != null) {
                     paused = true
                     mode = "discharge"
                     restoreControlMode = ChargeControlMode.DISCHARGE
                     lastTarget = disTarget
+                    consecutiveDriftTicks = 0
                     save()
                     onLog("Charge limit ($upperLimit->$lowerLimit% discharge): $batteryPct% ($disTarget)")
                     return
                 }
             }
-            val prefIdle = preferredFromProfile ?: (if (restoreControlMode == ChargeControlMode.IDLE) lastTarget else null)
+            val prefIdle = preferredForPause ?: (if (restoreControlMode == ChargeControlMode.IDLE) lastTarget else null)
             val (idleOk, idleTarget) = setCharging(
                 false,
                 ineffectiveChargeTargets,
@@ -435,6 +486,7 @@ class ChargeLimitController(
                 mode = if (isDischargingNow()) "discharge" else "idle"
                 lastTarget = idleTarget
                 idleUpgradeAttempted = false
+                consecutiveDriftTicks = 0
                 save()
                 onLog("Charge limit (${if (mode == "discharge") "$upperLimit->$lowerLimit% discharge via idle node" else "bypass/idle"}): $batteryPct% ($idleTarget)")
             } else {

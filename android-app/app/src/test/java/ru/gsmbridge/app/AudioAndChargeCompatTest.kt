@@ -708,4 +708,114 @@ class AudioAndChargeCompatTest {
             RootHelper.resetLearnedBatteryCalibration()
         }
     }
+
+    @Test
+    fun chargeAutoHeal_cleanSwitchKeepAliveAndTwoStrikeNodeRotation() = runBlocking {
+        // 1. onProfileChanged() cleanly restores latched bypass node before applying the new discharge node.
+        var restoreCalls = 0
+        var activeNode: String? = "current_cmd"
+        val switchCtrl = ChargeLimitController(
+            isEnabled = { true },
+            setEnabledConfig = {},
+            initialPaused = true,
+            initialMode = "idle",
+            initialLastTarget = "current_cmd",
+            setCharging = { enabled, _, pref, _ ->
+                if (!enabled) activeNode = pref ?: "en_power_path"
+                true to (pref ?: "en_power_path")
+            },
+            isDischargingNow = { activeNode == "en_power_path" },
+            restoreAllCharging = {
+                restoreCalls++
+                activeNode = null
+                true to "restored"
+            },
+            profileProvider = { ChargeControlProfile(strategy = ChargeCompatConstants.STRATEGY_DISCHARGE, preferredNodeId = "en_power_path") },
+            currentReadingProvider = {
+                if (activeNode == "en_power_path") (-190 to CurrentFlow.DISCHARGING) else (-2 to CurrentFlow.IDLE_BYPASS)
+            },
+            delayFn = {}
+        )
+        switchCtrl.onProfileChanged(batteryPct = 80, plugged = true, activelyCharging = false)
+        assertEquals(1, restoreCalls)
+        assertEquals("discharge", switchCtrl.mode)
+        assertEquals("en_power_path", switchCtrl.lastTarget)
+
+        // 2. Keep-alive strike 1 re-applies active node mid-cycle (76%) without blacklisting;
+        //    strike 2 blacklists & auto-rotates to the next writable node!
+        val skippedSeen = mutableListOf<Set<String>>()
+        val appliedTargets = mutableListOf<String?>()
+        var rotRestoreCalls = 0
+        val driftCtrl = ChargeLimitController(
+            isEnabled = { true },
+            setEnabledConfig = {},
+            initialPaused = true,
+            initialMode = "discharge",
+            initialLastTarget = "en_power_path",
+            setCharging = { enabled, skip, pref, _ ->
+                if (!enabled) {
+                    skippedSeen.add(skip.toSet())
+                    val chosen = when {
+                        pref != null && pref !in skip -> pref
+                        "en_power_path" !in skip -> "en_power_path"
+                        "input_suspend" !in skip -> "input_suspend"
+                        else -> "current_cmd"
+                    }
+                    appliedTargets.add(chosen)
+                    true to chosen
+                } else {
+                    true to (pref ?: "en_power_path")
+                }
+            },
+            isDischargingNow = { true },
+            restoreAllCharging = {
+                rotRestoreCalls++
+                true to "restored"
+            },
+            currentReadingProvider = { 520 to CurrentFlow.CHARGING },
+            delayFn = {}
+        )
+        // Strike 1 at 76%: keep-alive re-applies en_power_path without blacklisting or restoreAll.
+        driftCtrl.check(batteryPct = 76, plugged = true, activelyCharging = true)
+        assertEquals(0, rotRestoreCalls)
+        assertEquals("en_power_path", driftCtrl.lastTarget)
+        assertEquals(listOf("en_power_path"), appliedTargets)
+
+        // Strike 2 at 76%: blacklists en_power_path, restores all, and auto-rotates to input_suspend!
+        driftCtrl.check(batteryPct = 76, plugged = true, activelyCharging = true)
+        assertEquals(1, rotRestoreCalls)
+        assertEquals("input_suspend", driftCtrl.lastTarget)
+        assertTrue("en_power_path" in skippedSeen.last())
+
+        // 3. Auto-tune ranking picks strongest verified discharge node, or cleanest bypass if none discharge.
+        val customBase = ChargeControlProfile(lowerLimitPct = 55, upperLimitPct = 75, currentPolarity = ChargeCompatConstants.POLARITY_INVERTED)
+        val rankedNodes = listOf(
+            ChargeNodeInfo("current_cmd", ChargeCompatConstants.KIND_BYPASS, writable = true, verifiedOutcome = "bypass", measuredMa = -2),
+            ChargeNodeInfo("en_power_path", ChargeCompatConstants.KIND_DISCHARGE, writable = true, verifiedOutcome = "discharge", measuredMa = -210),
+            ChargeNodeInfo("input_suspend", ChargeCompatConstants.KIND_DISCHARGE, writable = true, verifiedOutcome = "discharge", measuredMa = -140)
+        )
+        val bestDis = ChargeCompatEngine.pickBestAutoTuneProfile(rankedNodes, customBase)
+        assertEquals("en_power_path", bestDis.preferredNodeId)
+        assertEquals(ChargeCompatConstants.STRATEGY_DISCHARGE, bestDis.strategy)
+        assertEquals(55, bestDis.lowerLimitPct)
+        assertEquals(75, bestDis.upperLimitPct)
+        assertEquals(ChargeCompatConstants.POLARITY_INVERTED, bestDis.currentPolarity)
+
+        val bypassOnly = listOf(
+            ChargeNodeInfo("en_power_path", ChargeCompatConstants.KIND_DISCHARGE, writable = true, verifiedOutcome = "ineffective", measuredMa = 420),
+            ChargeNodeInfo("current_cmd", ChargeCompatConstants.KIND_BYPASS, writable = true, verifiedOutcome = "bypass", measuredMa = -2),
+            ChargeNodeInfo("siop_level", ChargeCompatConstants.KIND_BYPASS, writable = true, verifiedOutcome = "bypass", measuredMa = -18)
+        )
+        val bestByp = ChargeCompatEngine.pickBestAutoTuneProfile(bypassOnly, customBase)
+        assertEquals("current_cmd", bestByp.preferredNodeId)
+        assertEquals(ChargeCompatConstants.STRATEGY_BYPASS, bestByp.strategy)
+
+        // 4. Verify en_power_path and real input_suspend precede current_cmd#discharge in discharge script.
+        val disScript = RootHelper.buildChargeControlScript(enabled = false, mode = ChargeControlMode.DISCHARGE)
+        val idxPowerPath = disScript.indexOf("/proc/mtk_battery_cmd/en_power_path")
+        val idxInputSuspend = disScript.indexOf("/sys/class/power_supply/battery/input_suspend")
+        val idxCurrentCmdDis = disScript.indexOf("current_cmd#discharge")
+        assertTrue(idxPowerPath in 0 until idxInputSuspend)
+        assertTrue(idxInputSuspend in 0 until idxCurrentCmdDis)
+    }
 }

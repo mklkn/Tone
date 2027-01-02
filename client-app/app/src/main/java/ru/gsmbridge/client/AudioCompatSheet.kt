@@ -25,13 +25,14 @@ import ru.gsmbridge.shared.SharedHelpers
 import java.util.Locale
 
 /**
- * Semi-automatic Cross-Device Audio Compatibility & Diagnosis Wizard (Material 3 Bottom Sheet).
+ * Semi-automatic Cross-Device Audio Compatibility & Diagnosis panel hosted inside the unified
+ * Diagnostics Bottom Sheet ([HealthCheckSheet] -> Audio tab).
  */
 internal class AudioCompatSheet(
     private val activity: AppCompatActivity,
     private val prefs: ClientPrefs
 ) {
-    private var dialog: BottomSheetDialog? = null
+    private var attached = false
     private var dismissed = false
     private var selectedSymptom: String? = null
     private var candidateIndex = 0
@@ -50,23 +51,21 @@ internal class AudioCompatSheet(
     private lateinit var tvLastCallSummary: TextView
     private lateinit var btnRollback: MaterialButton
 
-    fun show(): BottomSheetDialog {
+    fun buildContent(hostRoot: LinearLayout, sheet: BottomSheetDialog): LinearLayout {
         val d = activity.resources.displayMetrics.density
         val onSurface = ContextCompat.getColor(activity, R.color.on_surface)
         val onSurfaceMuted = ContextCompat.getColor(activity, R.color.on_surface_muted)
 
-        val sheet = BottomSheetDialog(activity)
-        val root = CompatSheetUi.createRoot(activity)
-        rootView = root
-        CompatSheetUi.addHeader(
-            activity,
-            root,
-            sheet,
-            activity.getString(R.string.audio_compat_title),
-            activity.getString(R.string.audio_compat_subtitle)
-        )
+        rootView = hostRoot
+        val container = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
 
-        banner = CompatSheetUi.addBannerCard(activity, root, R.string.audio_compat_btn_apply_fix)
+        banner = CompatSheetUi.addBannerCard(activity, container, R.string.audio_compat_btn_apply_fix)
         banner.dismissBtn.setOnClickListener {
             val svc = ClientService.instance
             if (svc != null) {
@@ -83,7 +82,7 @@ internal class AudioCompatSheet(
         }
 
         // Compact device-pair & last-call summary with collapsible technical details
-        summaryDetails = CompatSheetUi.addSummaryDetailsCard(activity, root)
+        summaryDetails = CompatSheetUi.addSummaryDetailsCard(activity, container)
         tvDeviceInfo = TextView(activity).apply {
             textSize = 12f
             setLineSpacing(0f, 1.3f)
@@ -114,7 +113,7 @@ internal class AudioCompatSheet(
 
         CompatSheetUi.addSymptomGrid(
             activity = activity,
-            root = root,
+            root = container,
             labelRes = R.string.audio_compat_symptoms_label,
             items = listOf(
                 CompatSheetUi.SymptomItem(AudioCompatConstants.SYMPTOM_NO_RX, activity.getString(R.string.audio_compat_sym_no_rx), R.drawable.ic_speaker),
@@ -130,9 +129,9 @@ internal class AudioCompatSheet(
             updateLive()
         }
 
-        suggestion = CompatSheetUi.addSuggestionCard(activity, root)
-        btnRollback = CompatSheetUi.addRollbackButton(activity, root) { rollbackLastChange() }
-        manual = CompatSheetUi.addManualSection(activity, root, R.string.audio_compat_manual_title) { exp ->
+        suggestion = CompatSheetUi.addSuggestionCard(activity, container)
+        btnRollback = CompatSheetUi.addRollbackButton(activity, container) { rollbackLastChange() }
+        manual = CompatSheetUi.addManualSection(activity, container, R.string.audio_compat_manual_title) { exp ->
             manualExpanded = exp
             if (exp) rebuildManualControls()
         }
@@ -202,11 +201,11 @@ internal class AudioCompatSheet(
             ClientService.instance?.startDiagOutgoingCall() == true
         })
         echoCard.addView(echoRow)
-        root.addView(echoCard)
+        container.addView(echoCard)
 
         CompatSheetUi.addUtilityAndDoneButtons(
             activity = activity,
-            root = root,
+            root = container,
             sheet = sheet,
             onProbe = {
                 val ok = ClientService.instance?.requestAudioCompatProbe() == true
@@ -236,26 +235,18 @@ internal class AudioCompatSheet(
             onCopyReport = { copyAnonymizedReport() }
         )
 
-        dialog = sheet
-        CompatSheetUi.attachAndShowExpanded(activity, sheet, root)
-        ClientService.instance?.requestAudioCompatState()
+        attached = true
         updateLive()
-        return sheet
-    }
-
-    fun dismiss() {
-        dismissed = true
-        runCatching { dialog?.dismiss() }
-        dialog = null
+        return container
     }
 
     fun markDismissed() {
         dismissed = true
-        dialog = null
+        attached = false
     }
 
     fun updateLive() {
-        if (dismissed || activity.isFinishing || activity.isDestroyed) return
+        if (!attached || dismissed || activity.isFinishing || activity.isDestroyed) return
         val caps = ClientService.serverAudioCapabilities
         val curServer = ClientService.serverAudioProfile
         val curClient = prefs.clientAudioProfile

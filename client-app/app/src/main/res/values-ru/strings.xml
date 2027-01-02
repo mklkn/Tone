@@ -349,8 +349,11 @@
     <string name="tone_relay_onboarding_note">Вы подключены через Tone Relay! SMS и управление сервером уже работают. Для звонков добавьте Cloudflare (бесплатно, 1 клик) или Tailscale ниже — сервер настроится автоматически.</string>
     <string name="toast_tone_relay_no_turn">Звонки через Tone Relay без TURN отключены — добавьте TURN в настройках или переключитесь на Tailscale / Cloudflare / VPS</string>
     <string name="call_blocked_no_turn">Ответ отключён: Tone Relay без TURN</string>
-    <string name="btn_diag_health_check">Проверить связь</string>
-    <string name="diag_health_title">Проверка связи</string>
+    <string name="btn_diag_health_check">Диагностика связи и звука</string>
+    <string name="diag_health_title">Диагностика связи и звука</string>
+    <string name="diag_health_subtitle">Проверка каналов, SIM/SMS и подбор аудио-методов под устройства.</string>
+    <string name="diag_tab_link">Связь</string>
+    <string name="diag_tab_audio">Звук</string>
     <string name="toast_switch_p2p_unreachable">Tailscale недоступен — остался на %1$s</string>
     <string name="toast_switch_rejected_no_tailscale">Tailscale на сервере не подключён — остался на %1$s</string>
     <string name="toast_switch_rejected_generic">Не удалось переключиться на %1$s — остался на %2$s</string>
@@ -647,10 +650,7 @@
     <string name="err_profile_io">Ошибка файла: %1$s</string>
     <string name="cd_profile_menu">Действия с профилем</string>
     <string name="cd_close">Закрыть</string>
-    <string name="btn_diag_audio_compat">Подбор и диагностика звука</string>
     <string name="audio_compat_alert_inline">Сбой маршрутизации звука в последнем звонке — нажмите, чтобы настроить</string>
-    <string name="audio_compat_title">Совместимость и диагностика звука</string>
-    <string name="audio_compat_subtitle">Подбирает аудио-методы сервера и клиента под любую пару телефонов Android.</string>
     <string name="audio_compat_banner_ok_title">Звуковой тракт в норме</string>
     <string name="audio_compat_banner_ok_body">Технических сбоев маршрутизации не обнаружено. Если есть тишина, эхо или искажения — выберите симптом ниже.</string>
     <string name="audio_compat_banner_hard_title">Обнаружен сбой маршрутизации звука</string>
@@ -763,6 +763,9 @@
     <string name="charge_compat_flow_bypass">Обход (0 mA)</string>
     <string name="charge_compat_btn_restore_now">Снять блок зарядки и продолжить</string>
     <string name="charge_compat_btn_invert_sign">Инвертировать знак тока (+/-)</string>
+    <string name="charge_compat_btn_autotune">Автоподбор узла зарядки</string>
+    <string name="charge_compat_btn_autotune_running">Автоподбор (%1$s)…</string>
+    <string name="charge_compat_toast_autotune">Тестирую узлы зарядки на сервере (~15 с)…</string>
     <string name="charge_compat_nodes_count_fmt">Доступно узлов: %1$d · %2$s / %3$s</string>
     <string name="charge_compat_active_node_fmt">Активный узел: %1$s · %2$s</string>
     <string name="charge_compat_writable_nodes_fmt">Найденные узлы: %1$s</string>

@@ -881,6 +881,25 @@ object ClientLogic {
         return alreadyNotifiedChannelId != key
     }
 
+    enum class NotificationAnswerAction {
+        ANSWER_DIRECT,
+        OPEN_UI_AUTO_ANSWER,
+        OPEN_UI_ONLY,
+        ANSWER_BLOCKED_SHOW_UI
+    }
+
+    /** Resolves what tapping Answer on an incoming-call notification should do given lockscreen, mic permission, and TURN state. */
+    fun resolveNotificationAnswerAction(
+        isLocked: Boolean,
+        hasMicPerm: Boolean,
+        blockedNoTurn: Boolean
+    ): NotificationAnswerAction = when {
+        blockedNoTurn -> NotificationAnswerAction.ANSWER_BLOCKED_SHOW_UI
+        !isLocked && hasMicPerm -> NotificationAnswerAction.ANSWER_DIRECT
+        hasMicPerm -> NotificationAnswerAction.OPEN_UI_AUTO_ANSWER
+        else -> NotificationAnswerAction.OPEN_UI_ONLY
+    }
+
     /**
      * Builds WebSocket URL for P2P Tailscale or VPS mode without embedding bearer tokens in the query string.
      * VPS mode upgrades http/ws to wss except for loopback testing.

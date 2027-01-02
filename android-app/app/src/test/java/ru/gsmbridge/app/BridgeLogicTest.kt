@@ -157,8 +157,8 @@ class BridgeLogicTest {
         assertTrue(disableScript.contains("OK:acc#discharge"))
         assertFalse(disableScript.contains("echo '0 1' > '/proc/mtk_battery_cmd/current_cmd'"))
         assertTrue(
-            disableScript.indexOf("OK:$mtkKey") <
-                disableScript.indexOf("OK:/sys/class/power_supply/battery/input_suspend")
+            disableScript.indexOf("OK:/sys/class/power_supply/battery/input_suspend") <
+                disableScript.indexOf("OK:$mtkKey")
         )
 
         val enablePreferred = RootHelper.buildChargeControlScript(

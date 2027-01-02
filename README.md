@@ -61,10 +61,9 @@
 - **Shared TURN profiles with Auto-Priority (Top-2):** built-in **Cloudflare Realtime TURN** (up to 1,000 GB/mo free with usage bar) and custom TURN profiles (monthly GB limits & reset day) are shared across Cloudflare and Tone Relay and run with Top-2 parallel failover for reliable 4G/5G calls.
 - **Multi-SIM SMS, 2FA/OTP, USSD, contacts & call history:** incoming/outgoing SMS (multipart & alphanumeric senders), one-tap **Copy code** button in notifications and chat, server offline queue, direct long-press multi-select, SIM/missed filters, and contact sync.
 - **5-minute one-time QR pairing:** permanent keys are never embedded inside QR codes.
-- **Adaptive Audio & Charge Compatibility Wizards (any Android pair):**
-  - **Audio compatibility & tuning:** probes `audio_policy` and `TELEPHONY_TX`, analyzes real calls, switches server/client RX/TX/silence methods by symptom with 1-tap rollback, and includes a network/TURN echo test;
-  - **Customizable Charge Limit (default 60–80%, custom From/To %):** protects 24/7 plugged-in server batteries from swelling; discovers OEM kernel nodes (MediaTek, Qualcomm GKI, Pixel Tensor, Samsung OneUI, OnePlus/OPPO, Huawei, Sony/Asus), self-calibrates `µA`/`mA` units and `+/-` polarity, and self-heals stalled nodes;
-  - **Check connection:** live status of active transport, backup latencies, TURN, server SIM/SMS/Magisk permissions, and test incoming SMS.
+- **Unified Diagnostics & Adaptive Compatibility (any Android pair):**
+  - **Connection & audio diagnostics (`Link` | `Audio`):** unified 2-tab sheet combining live transport/TURN/latency/SIM/SMS health checks + test incoming SMS with cross-device audio tuning (`audio_policy` / `TELEPHONY_TX` probe, symptom fixes with 1-tap rollback, and echo test);
+  - **Customizable Charge Limit (default 60–80%, custom From/To %):** protects 24/7 plugged-in server batteries from swelling; discovers OEM kernel nodes (MediaTek, Qualcomm GKI, Pixel Tensor, Samsung OneUI, OnePlus/OPPO, Huawei), includes 1-tap **Auto-detect** node benchmarking, keep-alive re-enforcement & 2-strike auto-rotation, `µA`/`mA` & `+/-` self-calibration, and stall recovery.
 - **24/7 unattended server management:** first-run setup wizard, one-tap OEM background killer disable (MIUI PowerKeeper, Huawei PowerGenie, ColorOS/OPlus, Vivo ABE, Samsung Adaptive Battery), low-battery (≤ 15%), overheat (≥ 42 °C), and offline (> 5 min) alerts, biometric/PIN-protected Server Terminal, and client/server log viewer.
 - **Multi-channel OTA & isolated profiles (`.tone.json`):** built-in **GitHub Releases** auto-updater (`.apk` and Magisk `.zip`) plus manual server OTA over any active channel (Tailscale HTTP `8766`, WebRTC DataChannel with **FastCDC binary delta + gzip**, or E2E chunks) verified by `SHA-256` and signing cert (`v1+v2`), plus multiple isolated profiles with encrypted export/import.
 - **UI & navigation:** Dark, Light, and System Auto themes, RU/EN language switcher, and floating adaptive-pill navigation bar.
@@ -114,7 +113,7 @@ See the full community hardware list in **[COMPATIBILITY.md](COMPATIBILITY.md)**
 - `Tone Server` uses `minSdk = 29`, `targetSdk = 29`, `compileSdk = 34` to avoid Android 14/15 background-start restrictions on `phoneCall|microphone` foreground services while keeping exact behavior on Android 10 / MIUI 12.
 - Modern APIs (`POST_NOTIFICATIONS`, `READ_PHONE_NUMBERS`, `SmsManager.createForSubscriptionId`, `ConnectivityManager`, `5G`) are handled conditionally by API level.
 - **Automatic ROM & chipset detection:** `MIUI/HyperOS`, `OneUI`, `EMUI/MagicOS`, `ColorOS/OxygenOS`, `OriginOS/Funtouch`, `AOSP`; MediaTek HAL `DL_Mute`/`UL_Mute` defaults to on only on MediaTek.
-- **Adaptive Compatibility Wizards:** open **Tone Client → Settings → Diagnostics → Audio compatibility & tuning** or **Charge limit compatibility** to probe `audio_policy` and kernel charge nodes, switch methods by symptom with 1-tap rollback, and export a PII-free JSON report.
+- **Adaptive Compatibility Wizards:** open **Tone Client → Settings → Diagnostics → Connection & audio diagnostics** (`Audio` tab) or **Charge limit compatibility** (with 1-tap **Auto-detect**) to probe `audio_policy` and kernel charge nodes, switch methods by symptom with 1-tap rollback, and export a PII-free JSON report.
 - *Disclaimer:* server operation on live Android 11–15 and non-MediaTek hardware needs community field testing; some OEM ROMs restrict `VOICE_DOWNLINK` capture or `TYPE_TELEPHONY` output.
 
 </details>

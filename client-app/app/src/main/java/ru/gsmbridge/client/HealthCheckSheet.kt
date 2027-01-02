@@ -1,9 +1,7 @@
 package ru.gsmbridge.client
 
 import android.Manifest
-import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
@@ -12,15 +10,14 @@ import android.os.Looper
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
-import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
+import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
-import androidx.core.widget.NestedScrollView
-import com.google.android.material.bottomsheet.BottomSheetBehavior
+import androidx.core.graphics.ColorUtils
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.button.MaterialButton
 import org.json.JSONObject
@@ -30,23 +27,35 @@ import ru.gsmbridge.shared.TransportProfile
 import java.util.Locale
 
 /**
- * Unified live-updating Material 3 Bottom Sheet for Connection, Calls, Channel Latency,
- * Server SIM/SMS readiness, and System health diagnostics.
+ * Unified 2-tab Material 3 Bottom Sheet combining Connection/SIM/SMS health checks (Link tab)
+ * and Cross-Device Call Audio compatibility & tuning (Audio tab).
  */
 internal class HealthCheckSheet(
     private val activity: AppCompatActivity,
     private val prefs: ClientPrefs,
     private val onOpenSetupWizard: () -> Unit
 ) {
+    enum class Tab { LINK, AUDIO }
     private enum class Tone { OK, WARN, ERROR, NEUTRAL }
 
     private var dialog: BottomSheetDialog? = null
+    private var activeTab: Tab = Tab.LINK
+    private var audioStateRequested = false
+    private var audioPanel: AudioCompatSheet? = null
     private var smsReport: JSONObject? = null
     private var smsChecking = false
     private var probesStartedAtMonoMs = 0L
     private val mainHandler = Handler(Looper.getMainLooper())
     private val probeSettleRefresh = Runnable { updateLive() }
 
+    private lateinit var rootView: LinearLayout
+    private lateinit var tabLinkBtn: LinearLayout
+    private lateinit var tabLinkLabel: TextView
+    private lateinit var tabAudioBtn: LinearLayout
+    private lateinit var tabAudioLabel: TextView
+    private lateinit var tabAudioBadge: View
+    private lateinit var linkPanel: LinearLayout
+    private lateinit var audioContainer: LinearLayout
     private lateinit var summaryCard: LinearLayout
     private lateinit var ivSummary: ImageView
     private lateinit var tvSummary: TextView
@@ -54,9 +63,8 @@ internal class HealthCheckSheet(
     private lateinit var secSmsBody: LinearLayout
     private lateinit var secSystemBody: LinearLayout
 
-    fun show(): BottomSheetDialog {
+    fun show(initialTab: Tab = Tab.LINK): BottomSheetDialog {
         val d = activity.resources.displayMetrics.density
-        val surfaceColor = ContextCompat.getColor(activity, R.color.surface)
         val surfaceHigh = ContextCompat.getColor(activity, R.color.surface_high)
         val onSurface = ContextCompat.getColor(activity, R.color.on_surface)
         val onSurfaceMuted = ContextCompat.getColor(activity, R.color.on_surface_muted)
@@ -64,38 +72,85 @@ internal class HealthCheckSheet(
         val onPrimary = ContextCompat.getColor(activity, R.color.on_primary)
 
         val sheet = BottomSheetDialog(activity)
-        val root = LinearLayout(activity).apply {
-            orientation = LinearLayout.VERTICAL
+        val root = CompatSheetUi.createRoot(activity)
+        rootView = root
+
+        CompatSheetUi.addHeader(
+            activity = activity,
+            root = root,
+            sheet = sheet,
+            titleText = activity.getString(R.string.diag_health_title),
+            subtitleText = activity.getString(R.string.diag_health_subtitle)
+        )
+
+        // 2-tab segmented pill bar: Link | Audio
+        val tabBar = LinearLayout(activity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
             background = GradientDrawable().apply {
-                setColor(surfaceColor)
-                cornerRadii = floatArrayOf(24 * d, 24 * d, 24 * d, 24 * d, 0f, 0f, 0f, 0f)
+                setColor(surfaceHigh)
+                setStroke((1 * d).toInt().coerceAtLeast(1), ColorUtils.setAlphaComponent(outlineColor, 72))
+                cornerRadius = 22 * d
             }
-            setPadding((20 * d).toInt(), (10 * d).toInt(), (20 * d).toInt(), (20 * d).toInt())
+            setPadding((4 * d).toInt(), (4 * d).toInt(), (4 * d).toInt(), (4 * d).toInt())
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                (48 * d).toInt()
+            ).apply { bottomMargin = (14 * d).toInt() }
         }
 
-        // Grabber pill
-        root.addView(View(activity).apply {
-            background = GradientDrawable().apply {
-                setColor(outlineColor)
-                cornerRadius = 2 * d
+        fun makeTab(labelRes: Int, withBadge: Boolean, target: Tab): Triple<LinearLayout, TextView, View?> {
+            val cell = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+                isClickable = true
+                isFocusable = true
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f)
+                MotionTokens.attachPressSquash(this, 0.97f)
+                setOnClickListener { selectTab(target, animate = true) }
             }
-            alpha = 0.7f
-            layoutParams = LinearLayout.LayoutParams((36 * d).toInt(), (4 * d).toInt()).apply {
-                gravity = Gravity.CENTER_HORIZONTAL
-                bottomMargin = (14 * d).toInt()
+            val tv = TextView(activity).apply {
+                text = activity.getString(labelRes)
+                textSize = 13.5f
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
             }
-        })
+            cell.addView(tv)
+            val dot = if (withBadge) {
+                View(activity).apply {
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.OVAL
+                        setColor(ContextCompat.getColor(activity, R.color.sim2))
+                    }
+                    visibility = View.GONE
+                    importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                    layoutParams = LinearLayout.LayoutParams((7 * d).toInt(), (7 * d).toInt()).apply {
+                        marginStart = (6 * d).toInt()
+                    }
+                }.also { cell.addView(it) }
+            } else null
+            return Triple(cell, tv, dot)
+        }
 
-        root.addView(TextView(activity).apply {
-            text = activity.getString(R.string.diag_health_title)
-            textSize = 19f
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setTextColor(onSurface)
+        val (lBtn, lTv, _) = makeTab(R.string.diag_tab_link, withBadge = false, Tab.LINK)
+        val (aBtn, aTv, aDot) = makeTab(R.string.diag_tab_audio, withBadge = true, Tab.AUDIO)
+        tabLinkBtn = lBtn
+        tabLinkLabel = lTv
+        tabAudioBtn = aBtn
+        tabAudioLabel = aTv
+        tabAudioBadge = aDot!!
+        tabBar.addView(tabLinkBtn)
+        tabBar.addView(tabAudioBtn)
+        root.addView(tabBar)
+
+        // --- Panel 1: Link / SIM / SMS / System ---
+        linkPanel = LinearLayout(activity).apply {
+            orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = (12 * d).toInt() }
-        })
+            )
+        }
 
         // Top summary banner
         summaryCard = LinearLayout(activity).apply {
@@ -119,10 +174,10 @@ internal class HealthCheckSheet(
         }
         summaryCard.addView(ivSummary)
         summaryCard.addView(tvSummary)
-        root.addView(summaryCard)
+        linkPanel.addView(summaryCard)
 
         fun buildSectionCard(titleRes: Int): LinearLayout {
-            root.addView(TextView(activity).apply {
+            linkPanel.addView(TextView(activity).apply {
                 text = activity.getString(titleRes)
                 textSize = 11.5f
                 typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
@@ -147,7 +202,7 @@ internal class HealthCheckSheet(
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply { bottomMargin = (12 * d).toInt() }
             }
-            root.addView(box)
+            linkPanel.addView(box)
             return box
         }
 
@@ -155,13 +210,49 @@ internal class HealthCheckSheet(
         secSmsBody = buildSectionCard(R.string.diag_sec_sms)
         secSystemBody = buildSectionCard(R.string.diag_sec_system)
 
+        // Compact test incoming SMS action inside Link tab
+        linkPanel.addView(MaterialButton(activity, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+            text = activity.getString(R.string.btn_diag_sms_incoming)
+            isAllCaps = false
+            textSize = 13f
+            setTextColor(onSurface)
+            strokeColor = ContextCompat.getColorStateList(activity, R.color.outline)
+            cornerRadius = (14 * d).toInt()
+            insetTop = 0
+            insetBottom = 0
+            setIconResource(R.drawable.ic_sms)
+            iconGravity = MaterialButton.ICON_GRAVITY_TEXT_START
+            iconSize = (18 * d).toInt()
+            iconPadding = (8 * d).toInt()
+            iconTint = ContextCompat.getColorStateList(activity, R.color.primary)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                (44 * d).toInt()
+            ).apply { bottomMargin = (12 * d).toInt() }
+            MotionTokens.attachPressSquash(this, 0.97f)
+            setOnClickListener {
+                val slot = ClientLogic.resolveSelectedSim(prefs.defaultSimSlot, prefs.activeSimSlots)
+                val ok = ClientService.instance?.startDiagIncomingSms(
+                    simSlot = slot,
+                    address = activity.getString(R.string.diag_sms_sender),
+                    body = activity.getString(R.string.diag_sms_body)
+                ) == true
+                if (ok) {
+                    Toast.makeText(activity, activity.getString(R.string.toast_diag_sms_sent), Toast.LENGTH_SHORT).show()
+                } else {
+                    MotionTokens.shakeError(this)
+                    Toast.makeText(activity, activity.getString(R.string.toast_server_offline), Toast.LENGTH_SHORT).show()
+                }
+            }
+        })
+
         val actionRow = LinearLayout(activity).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = (4 * d).toInt() }
+            ).apply { topMargin = (2 * d).toInt() }
         }
         val btnRepeat = MaterialButton(activity, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
             text = activity.getString(R.string.btn_diag_repeat)
@@ -194,27 +285,68 @@ internal class HealthCheckSheet(
         }
         actionRow.addView(btnRepeat)
         actionRow.addView(btnDone)
-        root.addView(actionRow)
+        linkPanel.addView(actionRow)
+        root.addView(linkPanel)
 
-        val scroll = NestedScrollView(activity).apply {
-            isFillViewport = true
-            addView(root)
-        }
-        sheet.setContentView(scroll)
-        sheet.setOnShowListener {
-            val bottomSheet = sheet.findViewById<FrameLayout>(com.google.android.material.R.id.design_bottom_sheet)
-            bottomSheet?.setBackgroundColor(Color.TRANSPARENT)
-            sheet.behavior.state = BottomSheetBehavior.STATE_EXPANDED
-            sheet.behavior.skipCollapsed = true
-        }
+        // --- Panel 2: Audio Compatibility & Tuning ---
+        val audio = AudioCompatSheet(activity = activity, prefs = prefs)
+        audioPanel = audio
+        audioContainer = audio.buildContent(root, sheet)
+        root.addView(audioContainer)
+
         dialog = sheet
+        CompatSheetUi.attachAndShowExpanded(activity, sheet, root)
         triggerFreshChecks()
-        sheet.show()
+        selectTab(initialTab, animate = false)
         return sheet
+    }
+
+    private fun selectTab(tab: Tab, animate: Boolean) {
+        activeTab = tab
+        if (animate) MotionTokens.beginExpandTransition(rootView, MotionTokens.DUR_FAST)
+        linkPanel.visibility = if (tab == Tab.LINK) View.VISIBLE else View.GONE
+        audioContainer.visibility = if (tab == Tab.AUDIO) View.VISIBLE else View.GONE
+        styleTabs()
+        if (tab == Tab.AUDIO) {
+            if (!audioStateRequested) {
+                audioStateRequested = true
+                ClientService.instance?.requestAudioCompatState()
+            }
+            audioPanel?.updateLive()
+        } else {
+            render()
+        }
+    }
+
+    private fun styleTabs() {
+        val d = activity.resources.displayMetrics.density
+        val primary = ContextCompat.getColor(activity, R.color.primary)
+        val primaryContainer = ContextCompat.getColor(activity, R.color.primary_container)
+        val onPrimaryContainer = ContextCompat.getColor(activity, R.color.on_primary_container)
+        val onSurfaceMuted = ContextCompat.getColor(activity, R.color.on_surface_muted)
+        val strokeW = (1 * d).toInt().coerceAtLeast(1)
+
+        fun applyPill(btn: LinearLayout, label: TextView, selected: Boolean) {
+            btn.isSelected = selected
+            btn.background = if (selected) {
+                GradientDrawable().apply {
+                    setColor(primaryContainer)
+                    setStroke(strokeW, ColorUtils.setAlphaComponent(primary, 96))
+                    cornerRadius = 18 * d
+                }
+            } else null
+            label.setTextColor(if (selected) onPrimaryContainer else onSurfaceMuted)
+            label.typeface = Typeface.create("sans-serif-medium", if (selected) Typeface.BOLD else Typeface.NORMAL)
+        }
+        applyPill(tabLinkBtn, tabLinkLabel, activeTab == Tab.LINK)
+        applyPill(tabAudioBtn, tabAudioLabel, activeTab == Tab.AUDIO)
+        tabAudioBadge.visibility = if (ClientService.pendingHardAudioFailure) View.VISIBLE else View.GONE
     }
 
     fun markDismissed() {
         mainHandler.removeCallbacks(probeSettleRefresh)
+        audioPanel?.markDismissed()
+        audioPanel = null
         dialog = null
     }
 
@@ -222,13 +354,23 @@ internal class HealthCheckSheet(
 
     fun dismiss() {
         mainHandler.removeCallbacks(probeSettleRefresh)
+        audioPanel?.markDismissed()
+        audioPanel = null
         dialog?.dismiss()
         dialog = null
     }
 
     fun updateLive() {
         if (!isShowing() || activity.isFinishing || activity.isDestroyed) return
+        styleTabs()
         render()
+        audioPanel?.updateLive()
+    }
+
+    fun updateAudioLive() {
+        if (!isShowing() || activity.isFinishing || activity.isDestroyed) return
+        styleTabs()
+        audioPanel?.updateLive()
     }
 
     fun onSmsReport(report: JSONObject) {

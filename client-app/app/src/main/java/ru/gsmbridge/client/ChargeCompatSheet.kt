@@ -55,6 +55,7 @@ internal class ChargeCompatSheet(
     private lateinit var tvDeviceInfo: TextView
     private lateinit var tvProfileSummary: TextView
     private lateinit var tvNodesSummary: TextView
+    private lateinit var btnAutoTune: MaterialButton
     private lateinit var btnRollback: MaterialButton
 
     fun show(): BottomSheetDialog {
@@ -341,6 +342,37 @@ internal class ChargeCompatSheet(
         summaryDetails.detailsBody.addView(tvProfileSummary)
         summaryDetails.detailsBody.addView(tvNodesSummary)
 
+        btnAutoTune = MaterialButton(activity, null, com.google.android.material.R.attr.materialButtonStyle).apply {
+            text = activity.getString(R.string.charge_compat_btn_autotune)
+            isAllCaps = false
+            textSize = 13.5f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(onPrimary)
+            backgroundTintList = ContextCompat.getColorStateList(activity, R.color.primary)
+            cornerRadius = (14 * d).toInt()
+            insetTop = 0
+            insetBottom = 0
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                (46 * d).toInt()
+            ).apply { bottomMargin = (14 * d).toInt() }
+            MotionTokens.attachPressSquash(this, 0.97f)
+            setOnClickListener {
+                if (!ClientService.phoneOnline) {
+                    MotionTokens.shakeError(this)
+                    Toast.makeText(activity, activity.getString(R.string.toast_server_offline), Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                val ok = ClientService.instance?.requestChargeCompatAutoTune() == true
+                Toast.makeText(
+                    activity,
+                    activity.getString(if (ok) R.string.charge_compat_toast_autotune else R.string.toast_server_offline),
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+        root.addView(btnAutoTune)
+
         CompatSheetUi.addSymptomGrid(
             activity = activity,
             root = root,
@@ -478,7 +510,7 @@ internal class ChargeCompatSheet(
                 val flowLabel = when (st?.currentFlow) {
                     "CHARGING" -> activity.getString(R.string.charge_compat_flow_charging)
                     "DISCHARGING" -> activity.getString(R.string.charge_compat_flow_discharging)
-                    "BYPASS" -> activity.getString(R.string.charge_compat_flow_bypass)
+                    "IDLE_BYPASS", "BYPASS" -> activity.getString(R.string.charge_compat_flow_bypass)
                     else -> st?.currentFlow ?: "—"
                 }
                 CompatSheetUi.applyBannerState(
@@ -562,7 +594,28 @@ internal class ChargeCompatSheet(
         }
         val rawPart = st?.rawCurrentValue?.let { " · raw=$it" }.orEmpty()
         tvProfileSummary.text = "${cur.shortSummary()}\nActive node: $activeNode$rawPart"
-        val writableLabels = caps?.writableNodes()?.joinToString(", ") { "${it.shortLabel()} (${it.kind})" }.orEmpty()
+        val autoTuning = st?.autoTuneRunning == true
+        btnAutoTune.isEnabled = ClientService.phoneOnline && !autoTuning
+        btnAutoTune.alpha = if (btnAutoTune.isEnabled) 1f else 0.6f
+        btnAutoTune.text = if (autoTuning) {
+            activity.getString(
+                R.string.charge_compat_btn_autotune_running,
+                st?.autoTuneStatus?.ifBlank { "…" } ?: "…"
+            )
+        } else {
+            activity.getString(R.string.charge_compat_btn_autotune)
+        }
+
+        val writableLabels = caps?.writableNodes()?.joinToString(", ") { node ->
+            val outcomePart = when (node.verifiedOutcome) {
+                "discharge", "bypass", "ineffective", "failed" -> {
+                    val maPart = node.measuredMa?.let { m -> " ${if (m > 0) "+$m" else "$m"} mA" }.orEmpty()
+                    "${node.verifiedOutcome}$maPart"
+                }
+                else -> node.kind
+            }
+            "${node.shortLabel()} ($outcomePart)"
+        }.orEmpty()
         tvNodesSummary.text = if (writableLabels.isNotBlank()) {
             activity.getString(R.string.charge_compat_writable_nodes_fmt, writableLabels)
         } else {

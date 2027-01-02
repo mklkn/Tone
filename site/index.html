@@ -2,7 +2,7 @@
 <html lang="en" data-theme="dark">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <title>Tone — Remote SIM for Android: Self-Hosted GSM Calls, SMS, 2FA OTP &amp; USSD</title>
   <meta name="description" content="Turn a spare rooted Android phone into a silent 24/7 Remote SIM server. Make GSM voice calls over WebRTC, receive banking 2FA SMS/OTP, and run USSD anywhere with E2E AES-256-GCM encryption and zero roaming fees." />
   <meta name="keywords" content="remote SIM Android, self-hosted GSM gateway, Android SMS forwarder OTP, WebRTC GSM bridge, GoIP alternative, Asterisk GSM alternative, Magisk remote SIM, banking 2FA roaming" />
@@ -24,8 +24,8 @@
   <meta property="og:title" content="Tone — Use Your Home SIM From Anywhere (Android ↔ Android)" />
   <meta property="og:description" content="Self-hosted Remote SIM for Android: WebRTC GSM calls, 1-tap banking 2FA/OTP SMS, USSD, E2E AES-256-GCM, 4 failover channels, and 60–80% battery protection." />
   <meta property="og:image" content="https://mklkn.github.io/tone-remote-sim/assets/screenshots/tone_social_preview.jpg" />
-  <meta property="og:image:width" content="1280" />
-  <meta property="og:image:height" content="640" />
+  <meta property="og:image:width" content="2000" />
+  <meta property="og:image:height" content="1000" />
   <meta property="og:image:alt" content="Tone Remote SIM showing Tone Server at home bridged to Tone Client via encrypted WebRTC" />
 
   <meta name="twitter:card" content="summary_large_image" />
@@ -161,7 +161,7 @@
     <div class="container header-inner">
       <a class="brand" href="./" aria-label="Tone Remote SIM Home">
         <img src="assets/icons/tone_client_logo.svg" width="28" height="28" alt="" />
-        <span>Tone</span>
+        <span translate="no">Tone</span>
       </a>
       <nav class="nav-links" aria-label="Primary navigation">
         <a href="#scenarios">Scenarios</a>
@@ -213,22 +213,18 @@
               View Source on GitHub
             </a>
           </div>
-          <div class="hero-meta mono">
-            <span>Android 10–15</span>
-            <span>·</span>
-            <span>Client: No Root</span>
-            <span>·</span>
-            <span>Server: Magisk priv-app</span>
-            <span>·</span>
-            <span>E2E AES-256-GCM</span>
+          <div class="hero-meta">
+            <span translate="no">Android 10–15</span>
+            <span aria-hidden="true">·</span>
+            <span translate="no">E2E AES-256-GCM</span>
           </div>
         </div>
 
         <div class="hero-media">
           <img
             src="assets/screenshots/tone_hero_banner.jpg"
-            width="1280"
-            height="720"
+            width="2000"
+            height="1125"
             fetchpriority="high"
             decoding="async"
             alt="Tone Remote SIM bridging Tone Server at home and Tone Client on your daily Android over encrypted WebRTC"
@@ -291,8 +287,8 @@
         <div class="diagram-frame">
           <img
             src="assets/screenshots/tone_how_it_works.jpg"
-            width="1280"
-            height="720"
+            width="2000"
+            height="1125"
             loading="lazy"
             decoding="async"
             alt="Architecture diagram: Tone Server at home connected through E2E AES-256-GCM tunnel with Tailscale P2P, Cloudflare + TURN, Self-Hosted VPS, and Tone Relay MQTT to Tone Client"
@@ -302,13 +298,13 @@
         <div class="channel-picker">
           <div id="channelTabs" class="pill-tabs-wrap" role="tablist" aria-label="Transport channels">
             <div id="channelIndicator" class="pill-indicator" aria-hidden="true"></div>
-            <button class="pill-tab" role="tab" aria-selected="true" data-channel="tailscale" type="button">Tailscale P2P</button>
-            <button class="pill-tab" role="tab" aria-selected="false" data-channel="cloudflare" type="button">Cloudflare + TURN</button>
-            <button class="pill-tab" role="tab" aria-selected="false" data-channel="vps" type="button">Self-Hosted VPS</button>
-            <button class="pill-tab" role="tab" aria-selected="false" data-channel="mqtt" type="button">Tone Relay (MQTT)</button>
+            <button id="chTab-tailscale" class="pill-tab" role="tab" aria-selected="true" aria-controls="channelPanel" data-channel="tailscale" type="button" translate="no">Tailscale P2P</button>
+            <button id="chTab-cloudflare" class="pill-tab" role="tab" aria-selected="false" aria-controls="channelPanel" data-channel="cloudflare" type="button" translate="no">Cloudflare + TURN</button>
+            <button id="chTab-vps" class="pill-tab" role="tab" aria-selected="false" aria-controls="channelPanel" data-channel="vps" type="button">Self-Hosted <span translate="no">VPS</span></button>
+            <button id="chTab-mqtt" class="pill-tab" role="tab" aria-selected="false" aria-controls="channelPanel" data-channel="mqtt" type="button" translate="no">Tone Relay (MQTT)</button>
           </div>
 
-          <div id="channelPanel" class="channel-panel" role="tabpanel" aria-live="polite">
+          <div id="channelPanel" class="channel-panel" role="tabpanel" aria-labelledby="chTab-tailscale" aria-live="polite">
             <div>
               <h3><span data-ch-title>Tailscale P2P</span> <span class="tag" data-ch-badge>Primary · Lowest Latency</span></h3>
               <p class="section-sub" data-ch-desc>Direct private WireGuard tunnel between both phones with no intermediate server. Includes instant local VPN drop detection (≤ 2s) and fast direct HTTP OTA on port 8766.</p>
@@ -391,7 +387,7 @@
         </div>
 
         <div class="showcase-grid">
-          <div class="phone-stage">
+          <div id="showcasePanel" class="phone-stage" role="tabpanel" aria-labelledby="scrTab-call">
             <div class="phone-frame">
               <div class="phone-screen">
                 <img
@@ -408,25 +404,25 @@
           </div>
 
           <div id="screenTabs" class="screen-tabs" role="tablist" aria-label="App screens">
-            <button class="screen-tab" role="tab" aria-selected="true" type="button"
+            <button id="scrTab-call" class="screen-tab" role="tab" aria-selected="true" aria-controls="showcasePanel" type="button"
               data-src="assets/screenshots/tone_client_call.jpg"
               data-alt="Tone Client active call screen with live Tailscale P2P 38 ms latency, 0.0% packet loss, and audio route controls">
               <span class="screen-tab-title">Active Call &amp; Live Link Metrics</span>
               <span class="screen-tab-desc">Expandable latency, packet loss, bitrate, and active transport card (P2P vs TURN), plus Mute, Earpiece/Speaker/Bluetooth routing, Hold, and DTMF.</span>
             </button>
-            <button class="screen-tab" role="tab" aria-selected="false" type="button"
+            <button id="scrTab-dialer" class="screen-tab" role="tab" aria-selected="false" aria-controls="showcasePanel" type="button"
               data-src="assets/screenshots/tone_client_dialer.jpg"
               data-alt="Tone Client dialer with SIM 1 and SIM 2 selector and call history filters">
               <span class="screen-tab-title">Multi-SIM Dialer &amp; Call History</span>
               <span class="screen-tab-desc">Pick SIM 1–4 / eSIM on every outgoing call, run carrier USSD codes, filter missed calls, and sync contacts seamlessly.</span>
             </button>
-            <button class="screen-tab" role="tab" aria-selected="false" type="button"
+            <button id="scrTab-sms" class="screen-tab" role="tab" aria-selected="false" aria-controls="showcasePanel" type="button"
               data-src="assets/screenshots/tone_client_sms.jpg"
               data-alt="Tone Client SMS inbox showing banking verification code and dual SIM tabs">
               <span class="screen-tab-title">SMS Inbox &amp; 1-Tap 2FA/OTP Copy</span>
               <span class="screen-tab-desc">Supports multipart messages, alphanumeric bank senders, offline server queue, and instant one-tap verification code copy in notifications and threads.</span>
             </button>
-            <button class="screen-tab" role="tab" aria-selected="false" type="button"
+            <button id="scrTab-settings" class="screen-tab" role="tab" aria-selected="false" aria-controls="showcasePanel" type="button"
               data-src="assets/screenshots/tone_client_settings.jpg"
               data-alt="Tone Client settings showing Auto-Priority channel switcher for Tailscale, Cloudflare, Tone Relay, and VPS">
               <span class="screen-tab-title">Auto-Priority Channels &amp; Server Controls</span>

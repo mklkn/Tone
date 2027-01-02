@@ -314,4 +314,79 @@ class AuditRegressionTest {
         assertFalse(ctx.getString(R.string.notif_action_mute) in serverLabels)
         assertFalse(ctx.getString(R.string.notif_action_speaker) in serverLabels)
     }
+
+    @Test
+    @Config(sdk = [30])
+    fun callNotifications_api30OngoingKeepsHangupMuteAndSpeakerActions() {
+        val ctx = RuntimeEnvironment.getApplication()
+        val prefs = ClientPrefs(ctx)
+        val active = CallSnapshot(
+            callId = "c2",
+            number = "+79991234567",
+            contact = "Bob",
+            simSlot = 0,
+            state = "active",
+            direction = "outgoing",
+            connectedAtMs = System.currentTimeMillis() - 5_000L,
+            muted = false
+        )
+        val full = ClientNotifications.buildServiceNotification(
+            context = ctx,
+            prefs = prefs,
+            snap = active,
+            fallbackText = "Connected",
+            audioRoute = AudioRoute.EARPIECE,
+            isBluetoothAudio = false,
+            hasLocalAudio = true
+        )
+        val labels = full.actions.orEmpty().map { it.title.toString() }
+        assertEquals(
+            listOf(
+                ctx.getString(R.string.call_btn_hangup),
+                ctx.getString(R.string.notif_action_mute),
+                ctx.getString(R.string.notif_action_speaker)
+            ),
+            labels
+        )
+
+        val serverOnly = ClientNotifications.buildServiceNotification(
+            context = ctx,
+            prefs = prefs,
+            snap = active,
+            fallbackText = "Connected",
+            hasLocalAudio = false
+        )
+        assertEquals(
+            listOf(ctx.getString(R.string.call_btn_hangup)),
+            serverOnly.actions.orEmpty().map { it.title.toString() }
+        )
+    }
+
+    @Test
+    fun resolveNotificationAnswerAction_coversLockedMicAndTurnStates() {
+        assertEquals(
+            ClientLogic.NotificationAnswerAction.ANSWER_BLOCKED_SHOW_UI,
+            ClientLogic.resolveNotificationAnswerAction(isLocked = false, hasMicPerm = true, blockedNoTurn = true)
+        )
+        assertEquals(
+            ClientLogic.NotificationAnswerAction.ANSWER_BLOCKED_SHOW_UI,
+            ClientLogic.resolveNotificationAnswerAction(isLocked = true, hasMicPerm = false, blockedNoTurn = true)
+        )
+        assertEquals(
+            ClientLogic.NotificationAnswerAction.ANSWER_DIRECT,
+            ClientLogic.resolveNotificationAnswerAction(isLocked = false, hasMicPerm = true, blockedNoTurn = false)
+        )
+        assertEquals(
+            ClientLogic.NotificationAnswerAction.OPEN_UI_AUTO_ANSWER,
+            ClientLogic.resolveNotificationAnswerAction(isLocked = true, hasMicPerm = true, blockedNoTurn = false)
+        )
+        assertEquals(
+            ClientLogic.NotificationAnswerAction.OPEN_UI_ONLY,
+            ClientLogic.resolveNotificationAnswerAction(isLocked = false, hasMicPerm = false, blockedNoTurn = false)
+        )
+        assertEquals(
+            ClientLogic.NotificationAnswerAction.OPEN_UI_ONLY,
+            ClientLogic.resolveNotificationAnswerAction(isLocked = true, hasMicPerm = false, blockedNoTurn = false)
+        )
+    }
 }

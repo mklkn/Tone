@@ -174,10 +174,8 @@ internal object ClientNotifications {
                 return nb.build()
             }
 
-            val caller = Person.Builder()
-                .setName(callerName)
-                .setImportant(true)
-                .build()
+            // API 29-30: AndroidX NotificationCompat.CallStyle silently drops the 2nd custom action (Speaker),
+            // so build a standard call notification with explicit Hang Up + Mute + Audio Route actions.
             val builder = NotificationCompat.Builder(context, CHANNEL_ONGOING_CALL)
                 .setSmallIcon(R.drawable.ic_call)
                 .setContentTitle(callerName)
@@ -186,7 +184,6 @@ internal object ClientNotifications {
                 .setContentIntent(pi)
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
-                .setStyle(NotificationCompat.CallStyle.forOngoingCall(caller, hangupPi))
                 .setShowWhen(showChrono)
                 .apply {
                     if (showChrono) {
@@ -194,6 +191,7 @@ internal object ClientNotifications {
                         setUsesChronometer(true)
                     }
                 }
+                .addAction(R.drawable.ic_call_end, context.getString(R.string.call_btn_hangup), hangupPi)
             if (hasLocalAudio) {
                 builder.addAction(muteIcon, muteLabel, mutePi)
                 builder.addAction(routeIcon, routeLabel, routePi)

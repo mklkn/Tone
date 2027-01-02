@@ -149,6 +149,9 @@ internal class ClientCompatController(
     fun requestChargeCompatProbe(): Boolean =
         isServerOnline() && send("charge.compat_probe", JSONObject())
 
+    fun requestChargeCompatAutoTune(): Boolean =
+        isServerOnline() && send("charge.compat_autotune", JSONObject())
+
     fun applyChargeCompatProfile(profile: ChargeControlProfile): Boolean {
         if (!isServerOnline()) return false
         val norm = profile.normalized()

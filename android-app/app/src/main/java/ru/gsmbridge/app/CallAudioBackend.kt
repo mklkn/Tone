@@ -55,18 +55,24 @@ object RootHelper {
 
     private val dischargeTargets = listOf(
         ChargeTarget("/proc/mtk_battery_cmd/en_power_path", "/proc/mtk_battery_cmd/en_power_path", "1", "0"),
-        ChargeTarget("/proc/mtk_battery_cmd/current_cmd#discharge", "/proc/mtk_battery_cmd/current_cmd", "0 0", "1 1"),
         ChargeTarget("/sys/class/power_supply/battery/input_suspend", "/sys/class/power_supply/battery/input_suspend", "0", "1"),
         ChargeTarget("/sys/class/qcom-battery/input_suspend", "/sys/class/qcom-battery/input_suspend", "0", "1"),
         ChargeTarget("/sys/kernel/debug/google_charger/input_suspend", "/sys/kernel/debug/google_charger/input_suspend", "0", "1"),
+        ChargeTarget("/sys/devices/platform/soc/soc:google,charger/input_suspend", "/sys/devices/platform/soc/soc:google,charger/input_suspend", "0", "1"),
         ChargeTarget("/sys/class/power_supply/usb/input_suspend", "/sys/class/power_supply/usb/input_suspend", "0", "1"),
         ChargeTarget("/sys/class/power_supply/mtk-master-charger/input_suspend", "/sys/class/power_supply/mtk-master-charger/input_suspend", "0", "1"),
+        ChargeTarget("/sys/class/power_supply/mtk_charger_type/input_suspend", "/sys/class/power_supply/mtk_charger_type/input_suspend", "0", "1"),
         ChargeTarget("/sys/class/power_supply/main/input_suspend", "/sys/class/power_supply/main/input_suspend", "0", "1"),
         ChargeTarget("/sys/class/power_supply/main-charger/input_suspend", "/sys/class/power_supply/main-charger/input_suspend", "0", "1"),
         ChargeTarget("/sys/class/power_supply/dc/input_suspend", "/sys/class/power_supply/dc/input_suspend", "0", "1"),
         ChargeTarget("/sys/class/power_supply/wireless/input_suspend", "/sys/class/power_supply/wireless/input_suspend", "0", "1"),
         ChargeTarget("/sys/class/power_supply/qpnp-smbcharger/input_suspend", "/sys/class/power_supply/qpnp-smbcharger/input_suspend", "0", "1"),
+        ChargeTarget("/sys/class/power_supply/battery/battery_input_suspend", "/sys/class/power_supply/battery/battery_input_suspend", "0", "1"),
         ChargeTarget("/sys/class/power_supply/battery/batt_slate_mode", "/sys/class/power_supply/battery/batt_slate_mode", "0", "1"),
+        ChargeTarget("/sys/class/power_supply/battery/charger.0/stop_charging_enable", "/sys/class/power_supply/battery/charger.0/stop_charging_enable", "0", "1"),
+        // On some MediaTek kernels (e.g. begonia), current_cmd "1 1" acts as USB bypass (~0 mA) rather than true VBUS disconnect,
+        // so keep it behind en_power_path and real input_suspend nodes.
+        ChargeTarget("/proc/mtk_battery_cmd/current_cmd#discharge", "/proc/mtk_battery_cmd/current_cmd", "0 0", "1 1"),
         ChargeTarget("acc#discharge", path = null, enableValue = "-e", disableValue = "-d")
     )
 
@@ -77,6 +83,8 @@ object RootHelper {
         ChargeTarget("/sys/kernel/debug/google_charger/chg_suspend", "/sys/kernel/debug/google_charger/chg_suspend", "0", "1"),
         ChargeTarget("/sys/devices/platform/soc/soc:google,charger/charge_disable", "/sys/devices/platform/soc/soc:google,charger/charge_disable", "0", "1"),
         ChargeTarget("/sys/class/power_supply/mtk-master-charger/charging_enabled", "/sys/class/power_supply/mtk-master-charger/charging_enabled", "1", "0"),
+        ChargeTarget("/sys/class/power_supply/mtk_charger_type/charging_enabled", "/sys/class/power_supply/mtk_charger_type/charging_enabled", "1", "0"),
+        ChargeTarget("/sys/devices/platform/mt-battery/disable_charger", "/sys/devices/platform/mt-battery/disable_charger", "0", "1"),
         ChargeTarget("/proc/mtk_battery_cmd/current_cmd", "/proc/mtk_battery_cmd/current_cmd", "0 0", "0 1"),
         ChargeTarget("/sys/class/power_supply/battery/input_suspend", "/sys/class/power_supply/battery/input_suspend", "0", "1"),
         ChargeTarget("/sys/class/qcom-battery/charging_enabled", "/sys/class/qcom-battery/charging_enabled", "1", "0"),
@@ -86,6 +94,7 @@ object RootHelper {
         ChargeTarget("/sys/class/power_supply/battery/mmi_charging_enable", "/sys/class/power_supply/battery/mmi_charging_enable", "1", "0"),
         ChargeTarget("/sys/class/power_supply/battery/op_disable_charge", "/sys/class/power_supply/battery/op_disable_charge", "0", "1"),
         ChargeTarget("/sys/class/power_supply/battery/charge_disable", "/sys/class/power_supply/battery/charge_disable", "0", "1"),
+        ChargeTarget("/sys/class/power_supply/battery/stop_charging_enable", "/sys/class/power_supply/battery/stop_charging_enable", "0", "1"),
         ChargeTarget("/sys/class/power_supply/battery/night_charging", "/sys/class/power_supply/battery/night_charging", "0", "1"),
         ChargeTarget("/sys/class/power_supply/battery/charging_suspend", "/sys/class/power_supply/battery/charging_suspend", "0", "1"),
         ChargeTarget("/sys/class/power_supply/battery/store_mode", "/sys/class/power_supply/battery/store_mode", "0", "1"),
@@ -492,5 +501,70 @@ object RootHelper {
             availableNodes = nodes,
             probedAtMs = System.currentTimeMillis()
         )
+    }
+
+    /** Applies a single known charge target key without falling through to other nodes. */
+    fun applyChargeTarget(targetKey: String, enabled: Boolean): Boolean {
+        val target = (dischargeTargets + idleTargets).firstOrNull { it.key == targetKey } ?: return false
+        val script = "${buildTargetStep(target, enabled)}; echo 'FAIL'; exit 1"
+        val (code, out) = exec(script, 8)
+        return code == 0 && out.lineSequence().any { it.trim().startsWith("OK:") }
+    }
+
+    /**
+     * Benchmarks every writable charge-control node sequentially (clean restore -> write -> settle -> measure)
+     * and returns updated capabilities plus the strongest verified discharge (or cleanest bypass) profile.
+     * Always restores all charging nodes in `finally` even if cancelled mid-run.
+     */
+    suspend fun autoTuneChargeNodes(
+        context: Context,
+        profile: ChargeControlProfile,
+        delayFn: suspend (Long) -> Unit = { kotlinx.coroutines.delay(it) },
+        onProgress: (tested: Int, total: Int, nodeLabel: String) -> Unit = { _, _, _ -> }
+    ): Pair<ChargeCapabilities, ChargeControlProfile> {
+        val initialCaps = probeChargeCapabilities(context, profile, chargeLimitPaused = false)
+        val candidates = initialCaps.writableNodes().take(8)
+        if (candidates.isEmpty()) {
+            return initialCaps to ChargeCompatEngine.pickBestAutoTuneProfile(initialCaps.availableNodes, profile)
+        }
+        val testedById = LinkedHashMap<String, Pair<String, Int?>>()
+        try {
+            restoreAllChargingNodes()
+            delayFn(500L)
+            candidates.forEachIndexed { idx, node ->
+                onProgress(idx + 1, candidates.size, node.shortLabel())
+                restoreAllChargingNodes()
+                delayFn(400L)
+                val wrote = applyChargeTarget(node.id, enabled = false)
+                if (!wrote) {
+                    testedById[node.id] = "failed" to null
+                } else {
+                    delayFn(2_000L)
+                    var snap = readBatteryCurrentSnapshot(context, profile, chargeLimitPaused = true)
+                    if (snap.flow != CurrentFlow.DISCHARGING) {
+                        delayFn(1_800L)
+                        snap = readBatteryCurrentSnapshot(context, profile, chargeLimitPaused = true)
+                    }
+                    val outcome = ChargeCompatEngine.classifyAutoTuneOutcome(snap.flow, snap.normalizedMa)
+                    testedById[node.id] = outcome to snap.normalizedMa
+                }
+            }
+        } finally {
+            runCatching { restoreAllChargingNodes() }
+        }
+        val updatedNodes = initialCaps.availableNodes.map { node ->
+            val measured = testedById[node.id]
+            if (measured != null) {
+                node.copy(verifiedOutcome = measured.first, measuredMa = measured.second)
+            } else {
+                node
+            }
+        }
+        val updatedCaps = initialCaps.copy(
+            availableNodes = updatedNodes,
+            probedAtMs = System.currentTimeMillis()
+        )
+        val bestProfile = ChargeCompatEngine.pickBestAutoTuneProfile(updatedNodes, profile)
+        return updatedCaps to bestProfile
     }
 }

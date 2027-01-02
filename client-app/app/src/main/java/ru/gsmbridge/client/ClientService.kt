@@ -873,17 +873,18 @@ class ClientService : Service() {
     private fun handleNotificationCallAnswer() {
         val snap = callSnapshot
         if (snap.state != "ringing") return
-        if (isCallBlockedByToneRelay()) {
-            answerCurrent()
-            runCatching { startActivity(openCallIntent(this)) }
-            return
-        }
         val hasMicPerm = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         val isLocked = getSystemService(android.app.KeyguardManager::class.java)?.isKeyguardLocked == true
-        if (!isLocked && hasMicPerm) {
-            answerCurrent()
-        } else {
-            runCatching { startActivity(openCallIntent(this, autoAnswer = hasMicPerm)) }
+        when (ClientLogic.resolveNotificationAnswerAction(isLocked, hasMicPerm, isCallBlockedByToneRelay())) {
+            ClientLogic.NotificationAnswerAction.ANSWER_BLOCKED_SHOW_UI -> {
+                answerCurrent()
+                runCatching { startActivity(openCallIntent(this)) }
+            }
+            ClientLogic.NotificationAnswerAction.ANSWER_DIRECT -> answerCurrent()
+            ClientLogic.NotificationAnswerAction.OPEN_UI_AUTO_ANSWER ->
+                runCatching { startActivity(openCallIntent(this, autoAnswer = true)) }
+            ClientLogic.NotificationAnswerAction.OPEN_UI_ONLY ->
+                runCatching { startActivity(openCallIntent(this, autoAnswer = false)) }
         }
     }
 
@@ -2966,6 +2967,8 @@ class ClientService : Service() {
         compat.applyChargeCompatProfile(profile)
 
     fun resetChargeCompatProfile(): Boolean = compat.resetChargeCompatProfile()
+
+    fun requestChargeCompatAutoTune(): Boolean = compat.requestChargeCompatAutoTune()
 
     fun forceRestoreServerCharging(): Boolean = compat.forceRestoreServerCharging()
 

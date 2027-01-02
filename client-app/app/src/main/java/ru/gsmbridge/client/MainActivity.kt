@@ -90,7 +90,6 @@ class MainActivity : AppCompatActivity() {
     private var updatingCallAlertUi = false
     private var activeDialog: Dialog? = null
     private var activeHealthCheckSheet: HealthCheckSheet? = null
-    private var activeAudioCompatSheet: AudioCompatSheet? = null
     private var activeChargeCompatSheet: ChargeCompatSheet? = null
     private var logListener: ((String) -> Unit)? = null
     private val logLines = ArrayDeque<String>()
@@ -204,7 +203,7 @@ class MainActivity : AppCompatActivity() {
                     ClientService.consumeDiagSmsStatus()?.let { activeHealthCheckSheet?.onSmsReport(it) }
                 }
                 "audio_compat" -> {
-                    activeAudioCompatSheet?.updateLive()
+                    activeHealthCheckSheet?.updateAudioLive()
                     refreshAudioCompatAlertBanner()
                 }
                 "charge_compat" -> {
@@ -1650,35 +1649,13 @@ class MainActivity : AppCompatActivity() {
         }
         findViewById<MaterialButton>(R.id.btnDiagHealthCheck).apply {
             MotionTokens.attachPressSquash(this, 0.96f)
-            setOnClickListener { showConnectionHealthCheck() }
-        }
-        findViewById<MaterialButton>(R.id.btnDiagAudioCompat).apply {
-            MotionTokens.attachPressSquash(this, 0.96f)
-            setOnClickListener { showAudioCompatWizard() }
+            setOnClickListener { showConnectionHealthCheck(HealthCheckSheet.Tab.LINK) }
         }
         findViewById<View>(R.id.tvAudioCompatAlert)?.apply {
             MotionTokens.attachPressSquash(this, 0.97f)
-            setOnClickListener { showAudioCompatWizard() }
+            setOnClickListener { showConnectionHealthCheck(HealthCheckSheet.Tab.AUDIO) }
         }
         refreshAudioCompatAlertBanner()
-
-        findViewById<MaterialButton>(R.id.btnDiagSmsIncoming).apply {
-            MotionTokens.attachPressSquash(this, 0.96f)
-            setOnClickListener {
-                val slot = ClientLogic.resolveSelectedSim(prefs.defaultSimSlot, prefs.activeSimSlots)
-                val ok = ClientService.instance?.startDiagIncomingSms(
-                    simSlot = slot,
-                    address = getString(R.string.diag_sms_sender),
-                    body = getString(R.string.diag_sms_body)
-                ) == true
-                if (ok) {
-                    Toast.makeText(this@MainActivity, getString(R.string.toast_diag_sms_sent), Toast.LENGTH_SHORT).show()
-                } else {
-                    MotionTokens.shakeError(this)
-                    Toast.makeText(this@MainActivity, getString(R.string.toast_server_offline), Toast.LENGTH_SHORT).show()
-                }
-            }
-        }
 
         findViewById<View>(R.id.rowProfileSelector).setOnClickListener {
             profilesController.showProfilesSheet()
@@ -1841,7 +1818,7 @@ class MainActivity : AppCompatActivity() {
         runCatching { startActivity(Intent.createChooser(intent, getString(R.string.logs_share_chooser))) }
     }
 
-    private fun showConnectionHealthCheck() {
+    private fun showConnectionHealthCheck(initialTab: HealthCheckSheet.Tab = HealthCheckSheet.Tab.LINK) {
         activeHealthCheckSheet?.dismiss()
         val sheet = HealthCheckSheet(
             activity = this,
@@ -1849,21 +1826,10 @@ class MainActivity : AppCompatActivity() {
             onOpenSetupWizard = { startActivity(Intent(this, SetupActivity::class.java)) }
         )
         activeHealthCheckSheet = sheet
-        val dlg = sheet.show()
+        val dlg = sheet.show(initialTab)
         trackDialog(dlg) {
             sheet.markDismissed()
             if (activeHealthCheckSheet === sheet) activeHealthCheckSheet = null
-        }
-    }
-
-    private fun showAudioCompatWizard() {
-        activeAudioCompatSheet?.dismiss()
-        val sheet = AudioCompatSheet(activity = this, prefs = prefs)
-        activeAudioCompatSheet = sheet
-        val dlg = sheet.show()
-        trackDialog(dlg) {
-            sheet.markDismissed()
-            if (activeAudioCompatSheet === sheet) activeAudioCompatSheet = null
         }
     }
 
@@ -2466,8 +2432,6 @@ class MainActivity : AppCompatActivity() {
         pendingAuthCancelSignal = null
         activeHealthCheckSheet?.dismiss()
         activeHealthCheckSheet = null
-        activeAudioCompatSheet?.dismiss()
-        activeAudioCompatSheet = null
         activeChargeCompatSheet?.dismiss()
         activeChargeCompatSheet = null
         activeDialog?.dismiss()

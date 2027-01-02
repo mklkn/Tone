@@ -36,6 +36,9 @@ internal class ServerCompatController(
         val rawSnapshot: Any? = null
     )
 
+    @Volatile private var chargeAutoTuneRunning: Boolean = false
+    @Volatile private var chargeAutoTuneStatus: String = ""
+
     fun persistBatteryCalibrationIfLearned(reading: BatteryCurrentReading) {
         if (reading.detectedUnit != ChargeCompatConstants.UNIT_UNKNOWN &&
             reading.detectedUnit != config.detectedBatteryUnit
@@ -86,7 +89,9 @@ internal class ServerCompatController(
             detectedPolarity = reading.detectedPolarity,
             stallRecoveriesCount = chargeLimit.stallRecoveriesCount,
             lastError = chargeLimit.lastError,
-            detectedIssues = issues
+            detectedIssues = issues,
+            autoTuneRunning = chargeAutoTuneRunning,
+            autoTuneStatus = chargeAutoTuneStatus
         )
         return JSONObject().apply {
             caps?.let { put("capabilities", it.toJson()) }
@@ -222,6 +227,39 @@ internal class ServerCompatController(
             }
             "charge.compat_probe" -> {
                 probeChargeCompatAsync(applyIfNotExplicit = false, forceApplyRecommended = false)
+            }
+            "charge.compat_autotune" -> {
+                if (!chargeAutoTuneRunning) {
+                    chargeAutoTuneRunning = true
+                    chargeAutoTuneStatus = "scanning"
+                    sendChargeCompatState()
+                    scope.launch {
+                        try {
+                            val (caps, bestProfile) = RootHelper.autoTuneChargeNodes(
+                                context = context,
+                                profile = config.chargeControlProfile,
+                                onProgress = { tested, total, label ->
+                                    chargeAutoTuneStatus = "$tested/$total: $label"
+                                    sendChargeCompatState()
+                                }
+                            )
+                            config.chargeCapabilities = caps
+                            config.chargeControlProfile = bestProfile
+                            val b = readBatterySnapshot()
+                            chargeLimitProvider().onProfileChanged(b.pct, b.plugged, b.activelyCharging)
+                            emitLog("Charge compat auto-tune selected: ${bestProfile.shortSummary()}")
+                            chargeAutoTuneRunning = false
+                            chargeAutoTuneStatus = ""
+                            sendChargeCompatState(applied = true)
+                            sendPeer("phone.telemetry", buildTelemetry(b))
+                        } catch (t: Throwable) {
+                            emitLog("Charge compat auto-tune failed: ${t.message ?: t.javaClass.simpleName}")
+                            chargeAutoTuneRunning = false
+                            chargeAutoTuneStatus = ""
+                            sendChargeCompatState()
+                        }
+                    }
+                }
             }
             "charge.compat_set" -> {
                 val profileObj = p.optJSONObject("charge_profile")

@@ -46,9 +46,13 @@
 
     function moveIndicator(tab) {
       if (!channelIndicator || !tab) return;
-      channelIndicator.style.width = `${tab.offsetWidth}px`;
-      channelIndicator.style.height = `${tab.offsetHeight}px`;
-      channelIndicator.style.transform = `translate3d(${tab.offsetLeft}px, ${tab.offsetTop}px, 0)`;
+      const w = tab.offsetWidth;
+      const h = tab.offsetHeight;
+      const x = tab.offsetLeft;
+      const y = tab.offsetTop;
+      channelIndicator.style.width = `${w}px`;
+      channelIndicator.style.height = `${h}px`;
+      channelIndicator.style.transform = `translate3d(${x}px, ${y}px, 0)`;
       channelIndicator.style.opacity = "1";
     }
 
@@ -60,7 +64,10 @@
         const selected = t.dataset.channel === key;
         t.setAttribute("aria-selected", String(selected));
         t.tabIndex = selected ? 0 : -1;
-        if (selected) moveIndicator(t);
+        if (selected) {
+          if (t.id) channelPanel.setAttribute("aria-labelledby", t.id);
+          moveIndicator(t);
+        }
       });
 
       const applyContent = () => {
@@ -132,6 +139,7 @@
 
   // 3. Interactive 4-Screen App Showcase
   const screenTabsWrap = document.getElementById("screenTabs");
+  const showcasePanel = document.getElementById("showcasePanel");
   const phoneImg = document.getElementById("showcaseImg");
 
   if (screenTabsWrap && phoneImg) {
@@ -147,6 +155,7 @@
         t.setAttribute("aria-selected", String(active));
         t.tabIndex = active ? 0 : -1;
       });
+      if (showcasePanel && tab.id) showcasePanel.setAttribute("aria-labelledby", tab.id);
       if (phoneImg.getAttribute("src") === src) return;
       window.clearTimeout(imgTimer);
       if (!animate || reducedMotion) {
@@ -163,6 +172,7 @@
     }
 
     sTabs.forEach((tab, idx) => {
+      tab.tabIndex = idx === 0 ? 0 : -1;
       tab.addEventListener("click", () => selectScreen(tab, true));
       tab.addEventListener("keydown", (e) => {
         if (e.key === "ArrowDown" || e.key === "ArrowRight") {
@@ -175,6 +185,14 @@
           const prev = sTabs[(idx - 1 + sTabs.length) % sTabs.length];
           prev.focus();
           selectScreen(prev, true);
+        } else if (e.key === "Home") {
+          e.preventDefault();
+          sTabs[0].focus();
+          selectScreen(sTabs[0], true);
+        } else if (e.key === "End") {
+          e.preventDefault();
+          sTabs[sTabs.length - 1].focus();
+          selectScreen(sTabs[sTabs.length - 1], true);
         }
       });
     });

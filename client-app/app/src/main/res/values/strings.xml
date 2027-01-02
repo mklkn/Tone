@@ -349,8 +349,11 @@
     <string name="tone_relay_onboarding_note">Connected via Tone Relay! SMS and server control work now. For voice calls, add Cloudflare (free, 1 tap) or Tailscale below — Tone Server will be configured automatically.</string>
     <string name="toast_tone_relay_no_turn">Calls are disabled on Tone Relay without TURN — add TURN in settings or switch to Tailscale / Cloudflare / VPS</string>
     <string name="call_blocked_no_turn">Answer disabled: Tone Relay without TURN</string>
-    <string name="btn_diag_health_check">Check connection</string>
-    <string name="diag_health_title">Connection check</string>
+    <string name="btn_diag_health_check">Connection &amp; audio diagnostics</string>
+    <string name="diag_health_title">Connection &amp; audio diagnostics</string>
+    <string name="diag_health_subtitle">Channel health, SIM/SMS checks, and cross-device call audio tuning.</string>
+    <string name="diag_tab_link">Link</string>
+    <string name="diag_tab_audio">Audio</string>
     <string name="toast_switch_p2p_unreachable">Tailscale unreachable — staying on %1$s</string>
     <string name="toast_switch_rejected_no_tailscale">Tailscale is offline on server — staying on %1$s</string>
     <string name="toast_switch_rejected_generic">Could not switch to %1$s — staying on %2$s</string>
@@ -647,10 +650,7 @@
     <string name="err_profile_io">File error: %1$s</string>
     <string name="cd_profile_menu">Profile actions</string>
     <string name="cd_close">Close</string>
-    <string name="btn_diag_audio_compat">Audio compatibility &amp; tuning</string>
     <string name="audio_compat_alert_inline">Audio routing issue in last call — tap to fix</string>
-    <string name="audio_compat_title">Audio compatibility &amp; tuning</string>
-    <string name="audio_compat_subtitle">Adapts Tone Server and Client audio routing for any Android device pair.</string>
     <string name="audio_compat_banner_ok_title">Audio path looks healthy</string>
     <string name="audio_compat_banner_ok_body">No hard routing failures detected. If you notice silence, echo, or distortion, pick a symptom below.</string>
     <string name="audio_compat_banner_hard_title">Audio routing failure detected</string>
@@ -763,6 +763,9 @@
     <string name="charge_compat_flow_bypass">Bypass (0 mA)</string>
     <string name="charge_compat_btn_restore_now">Reset charger lock &amp; resume charging</string>
     <string name="charge_compat_btn_invert_sign">Invert current sign (+/-)</string>
+    <string name="charge_compat_btn_autotune">Auto-detect best charge mode</string>
+    <string name="charge_compat_btn_autotune_running">Auto-detecting (%1$s)…</string>
+    <string name="charge_compat_toast_autotune">Testing charge nodes on server (~15 s)…</string>
     <string name="charge_compat_nodes_count_fmt">%1$d writable nodes · %2$s / %3$s</string>
     <string name="charge_compat_active_node_fmt">Active node: %1$s · %2$s</string>
     <string name="charge_compat_writable_nodes_fmt">Available nodes: %1$s</string>

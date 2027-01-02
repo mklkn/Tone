@@ -182,7 +182,8 @@ data class ChargeNodeInfo(
     val path: String = "",
     val writable: Boolean = false,
     val currentRawValue: String = "",
-    val verifiedOutcome: String = "unknown"
+    val verifiedOutcome: String = "unknown",
+    val measuredMa: Int? = null
 ) {
     fun shortLabel(): String = id.substringAfterLast('/').ifBlank { id }
 
@@ -193,6 +194,7 @@ data class ChargeNodeInfo(
         put("writable", writable)
         put("current_raw_value", currentRawValue.take(24))
         put("verified_outcome", verifiedOutcome)
+        if (measuredMa != null) put("measured_ma", measuredMa)
     }
 
     companion object {
@@ -206,7 +208,8 @@ data class ChargeNodeInfo(
                 path = obj.optString("path", ""),
                 writable = obj.optBoolean("writable", false),
                 currentRawValue = obj.optString("current_raw_value", ""),
-                verifiedOutcome = obj.optString("verified_outcome", "unknown")
+                verifiedOutcome = obj.optString("verified_outcome", "unknown"),
+                measuredMa = if (obj.has("measured_ma") && !obj.isNull("measured_ma")) obj.optInt("measured_ma") else null
             )
         }
     }
@@ -289,7 +292,9 @@ data class ChargeDiagState(
     val detectedPolarity: String = ChargeCompatConstants.POLARITY_UNKNOWN,
     val stallRecoveriesCount: Int = 0,
     val lastError: String = "",
-    val detectedIssues: List<String> = emptyList()
+    val detectedIssues: List<String> = emptyList(),
+    val autoTuneRunning: Boolean = false,
+    val autoTuneStatus: String = ""
 ) {
     fun hasHardIssue(): Boolean = detectedIssues.any { it in ChargeCompatConstants.HARD_ISSUES }
 
@@ -308,6 +313,8 @@ data class ChargeDiagState(
         put("stall_recoveries", stallRecoveriesCount)
         put("last_error", lastError.take(120))
         put("detected_issues", JSONArray(detectedIssues))
+        if (autoTuneRunning) put("autotune_running", true)
+        if (autoTuneStatus.isNotBlank()) put("autotune_status", autoTuneStatus.take(96))
     }
 
     companion object {
@@ -335,7 +342,9 @@ data class ChargeDiagState(
                 detectedPolarity = obj.optString("detected_polarity", ChargeCompatConstants.POLARITY_UNKNOWN),
                 stallRecoveriesCount = obj.optInt("stall_recoveries", 0),
                 lastError = obj.optString("last_error", ""),
-                detectedIssues = issues
+                detectedIssues = issues,
+                autoTuneRunning = obj.optBoolean("autotune_running", false),
+                autoTuneStatus = obj.optString("autotune_status", "")
             )
         }
     }
@@ -452,6 +461,46 @@ object ChargeCompatEngine {
         // If battery is actively discharging while paused == null, that is mid-discharge recovery, not a stall.
         if (paused == null && flow == CurrentFlow.DISCHARGING) return false
         return consecutiveStallTicks >= 2
+    }
+
+    fun classifyAutoTuneOutcome(flow: CurrentFlow, normalizedMa: Int?): String = when {
+        flow == CurrentFlow.DISCHARGING || (normalizedMa != null && normalizedMa <= -ACTIVE_FLOW_THRESHOLD_MA) -> "discharge"
+        flow == CurrentFlow.IDLE_BYPASS || (normalizedMa != null && normalizedMa in (-ACTIVE_FLOW_THRESHOLD_MA + 1)..STALL_MAX_CHARGE_MA) -> "bypass"
+        flow == CurrentFlow.CHARGING -> "ineffective"
+        else -> "unknown"
+    }
+
+    /** Picks the strongest verified discharge node, or cleanest USB bypass node, preserving user % limits and sensor overrides. */
+    fun pickBestAutoTuneProfile(
+        nodes: List<ChargeNodeInfo>,
+        current: ChargeControlProfile
+    ): ChargeControlProfile {
+        val base = current.normalized()
+        val bestDischarge = nodes
+            .filter { it.writable && it.verifiedOutcome == "discharge" }
+            .minByOrNull { it.measuredMa ?: -ACTIVE_FLOW_THRESHOLD_MA }
+        if (bestDischarge != null) {
+            return base.copy(
+                strategy = ChargeCompatConstants.STRATEGY_DISCHARGE,
+                preferredNodeId = bestDischarge.id,
+                autoAdapted = true
+            ).normalized()
+        }
+        val bestBypass = nodes
+            .filter { it.writable && it.verifiedOutcome == "bypass" }
+            .minByOrNull { abs(it.measuredMa ?: 999) }
+        if (bestBypass != null) {
+            return base.copy(
+                strategy = ChargeCompatConstants.STRATEGY_BYPASS,
+                preferredNodeId = bestBypass.id,
+                autoAdapted = true
+            ).normalized()
+        }
+        return base.copy(
+            strategy = ChargeCompatConstants.STRATEGY_AUTO,
+            preferredNodeId = "",
+            autoAdapted = true
+        ).normalized()
     }
 
     fun recommendInitialProfile(caps: ChargeCapabilities): ChargeControlProfile {

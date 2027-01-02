@@ -910,4 +910,110 @@ class AudioAndChargeCompatTest {
         assertFalse(exclusiveCtrl.exclusiveBusy)
         assertEquals(0, setChargingCalls)
     }
+
+    @Test
+    fun redmi100PercentFloatAndVbusCutRegressions() = runBlocking {
+        // 1. Screen-off standby discharge (-25 mA) with VBUS disconnected (plugged=false or statusDischarging=true)
+        //    must classify as DISCHARGING, never IDLE_BYPASS.
+        assertEquals(
+            CurrentFlow.DISCHARGING,
+            ChargeCompatEngine.classifyCurrentFlow(
+                normalizedMa = -25,
+                statusDischarging = true,
+                statusCharging = false
+            )
+        )
+
+        // 2. At 100% full battery, when mtk_charger resets en_power_path -> 1, Li-ion CV float current is +1..+4 mA
+        //    (not >= +40 mA). Controller must re-apply the discharge node via keep-alive instead of surrendering to "idle"!
+        var powerPathDisabled = false // kernel reset it back to 1!
+        var reapplyCount = 0
+        val float100Ctrl = ChargeLimitController(
+            isEnabled = { true },
+            setEnabledConfig = {},
+            initialPaused = true,
+            initialMode = "discharge",
+            initialLastTarget = "/proc/mtk_battery_cmd/en_power_path",
+            setCharging = { enabled, _, pref, mode ->
+                if (!enabled && mode == ChargeControlMode.DISCHARGE) {
+                    reapplyCount++
+                    powerPathDisabled = true
+                } else if (enabled) {
+                    powerPathDisabled = false
+                }
+                true to (pref ?: "/proc/mtk_battery_cmd/en_power_path")
+            },
+            isDischargingNow = { powerPathDisabled },
+            currentReadingProvider = {
+                if (powerPathDisabled) (-210 to CurrentFlow.DISCHARGING)
+                else (+4 to CurrentFlow.IDLE_BYPASS) // +4 mA float at 100% battery!
+            },
+            delayFn = {}
+        )
+        // Tick after kernel reset (+4 mA, plugged=true at 100%): must re-apply discharge node, NOT surrender to idle!
+        float100Ctrl.check(batteryPct = 100, plugged = !powerPathDisabled, activelyCharging = true)
+        assertTrue("Expected keep-alive re-apply at 100% +4 mA float, got reapplyCount=$reapplyCount", reapplyCount >= 1)
+        assertTrue("Expected power path to be re-disabled", powerPathDisabled)
+        assertEquals("discharge", float100Ctrl.mode)
+
+        // 3. Compound MTK switch (current_cmd 0 1 + en_power_path 0) beats single en_power_path even if single
+        //    measured a slightly larger transient wake spike (-566 mA vs -490 mA), so charger_routine_thread stays locked.
+        val compoundVsSingle = listOf(
+            ChargeNodeInfo("/proc/mtk_battery_cmd/en_power_path", ChargeCompatConstants.KIND_DISCHARGE, writable = true, verifiedOutcome = "discharge", measuredMa = -566, vbusCut = true),
+            ChargeNodeInfo("/proc/mtk_battery_cmd/mtk_power_path", ChargeCompatConstants.KIND_DISCHARGE, writable = true, verifiedOutcome = "discharge", measuredMa = -490, vbusCut = true)
+        )
+        val pickedCompound = ChargeCompatEngine.pickBestAutoTuneProfile(compoundVsSingle, ChargeControlProfile())
+        assertEquals("/proc/mtk_battery_cmd/mtk_power_path", pickedCompound.preferredNodeId)
+        assertEquals(ChargeCompatConstants.STRATEGY_DISCHARGE, pickedCompound.strategy)
+
+        // 4. onProfileChanged refreshes plugged=true via batteryStateProvider AFTER restoreAllCharging settles,
+        //    so a stale pre-restore plugged=false from VBUS cut never leaves 100% battery un-paused!
+        var livePlugged = false
+        var activeDisNode: String? = null
+        val postAutoTuneCtrl = ChargeLimitController(
+            isEnabled = { true },
+            setEnabledConfig = {},
+            initialPaused = true,
+            initialMode = "discharge",
+            initialLastTarget = "/proc/mtk_battery_cmd/en_power_path",
+            setCharging = { enabled, _, pref, mode ->
+                if (!enabled && mode == ChargeControlMode.DISCHARGE) {
+                    activeDisNode = pref ?: "/proc/mtk_battery_cmd/mtk_power_path"
+                    livePlugged = false
+                }
+                true to (activeDisNode ?: "/proc/mtk_battery_cmd/mtk_power_path")
+            },
+            isDischargingNow = { activeDisNode != null },
+            restoreAllCharging = {
+                activeDisNode = null
+                livePlugged = true
+                true to "restored"
+            },
+            profileProvider = { pickedCompound },
+            batteryStateProvider = { Triple(100, livePlugged, false) },
+            delayFn = {}
+        )
+        postAutoTuneCtrl.onProfileChanged(batteryPct = 100, plugged = false, activelyCharging = false)
+        assertEquals(true, postAutoTuneCtrl.paused)
+        assertEquals("discharge", postAutoTuneCtrl.mode)
+        assertEquals("/proc/mtk_battery_cmd/mtk_power_path", postAutoTuneCtrl.lastTarget)
+
+        // 5. adoptVerifiedTarget keeps auto-tune's live discharging node engaged without toggling VBUS back on.
+        var extraWrites = 0
+        val adoptCtrl = ChargeLimitController(
+            isEnabled = { true },
+            setEnabledConfig = {},
+            setCharging = { _, _, _, _ ->
+                extraWrites++
+                true to "/proc/mtk_battery_cmd/mtk_power_path"
+            },
+            isDischargingNow = { true },
+            delayFn = {}
+        )
+        adoptCtrl.adoptVerifiedTarget("/proc/mtk_battery_cmd/mtk_power_path", "discharge")
+        assertEquals(0, extraWrites)
+        assertEquals(true, adoptCtrl.paused)
+        assertEquals("discharge", adoptCtrl.mode)
+        assertEquals("/proc/mtk_battery_cmd/mtk_power_path", adoptCtrl.lastTarget)
+    }
 }

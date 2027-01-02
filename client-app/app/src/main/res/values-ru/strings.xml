@@ -769,7 +769,7 @@
     <string name="charge_compat_btn_autotune_starting">Запускаю настройку на сервере…</string>
     <string name="charge_compat_btn_autotune_running">Настраиваю (%1$s)…</string>
     <string name="charge_compat_autotune_progress_note">Подбираю лучший способ управления зарядкой для этого телефона (%1$s)…</string>
-    <string name="charge_compat_autotune_no_reply">Сервер не ответил — убедитесь, что Tone Server обновлён до v1.1.4</string>
+    <string name="charge_compat_autotune_no_reply">Сервер не ответил — убедитесь, что Tone Server обновлён до v1.1.5</string>
     <string name="charge_compat_autotune_done_discharge">Настроено: активный разряд%1$s</string>
     <string name="charge_compat_autotune_done_bypass">Настроено: питание от сети%1$s</string>
     <string name="charge_compat_autotune_done_none">Не удалось найти рабочий способ управления зарядкой на этом телефоне</string>

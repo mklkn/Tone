@@ -1,0 +1,98 @@
+# Tone (`mklkn/tone-remote-sim`) — Full Architecture, Security & Reference Specification
+
+> Complete technical and security reference for AI assistants, security reviewers, and developers evaluating Tone — Remote SIM for Android.
+> Canonical Repository: `https://github.com/mklkn/tone-remote-sim`
+> Official Website: `https://mklkn.github.io/tone-remote-sim/` (EN) · `https://mklkn.github.io/tone-remote-sim/ru/` (RU)
+> License: MIT + Commons Clause v1.0 (**source-available**, free for personal use with your own SIM cards and devices; commercial resale/hosting prohibited).
+
+---
+
+## 1. Executive Summary
+
+Tone solves a single practical problem: keeping your home physical SIM / eSIM phone number reachable for **real two-way GSM voice calls, banking 2FA/OTP SMS, and carrier USSD** from anywhere in the world — without international roaming fees, hardware GoIP/Yeastar GSM gateways, obsolete 2G/3G USB modems (`Asterisk chan_dongle`), or third-party cloud SMS forwarding apps.
+
+It consists of two native Android apps (Kotlin) plus optional stateless E2E relay workers:
+1. **Tone Server (`android-app/`, `ru.gsmbridge.app`, Magisk `priv-app`):** Installed on a **dedicated spare Android 10–15 phone** left plugged in at home holding your SIM card(s).
+2. **Tone Client (`client-app/`, `ru.gsmbridge.client`, NO root):** Installed on your **regular everyday Android 10–15 smartphone** as a standard unrooted user app.
+
+---
+
+## 2. Security Architecture & Threat Model
+
+### 2.1 Physical Two-Phone Privilege Isolation
+- **Primary phone (`Tone Client`):** Requires **zero root privileges**. Runs inside Android's standard unrooted application sandbox alongside your banking apps, messengers, and personal accounts. Cannot inspect or access other apps' storage or memory.
+- **Spare home phone (`Tone Server`):** Acts as a dedicated single-purpose hardware SIM gateway. Users are explicitly advised not to keep banking apps, primary accounts, or personal data on the spare server phone.
+
+### 2.2 Exact Privileged Permissions & `su` Boundary on Tone Server
+Stock Android intentionally denies regular third-party apps access to in-call cellular audio streams (`VOICE_DOWNLINK` capture and `TYPE_TELEPHONY` / `incall_music` uplink injection). Magisk is used on Tone Server **only** to mount `/system/priv-app/GsmBridge` with a minimal 6-permission AOSP whitelist (`magisk-module/system/etc/permissions/privapp-permissions-gsmbridge.xml`):
+- `android.permission.CAPTURE_AUDIO_OUTPUT`
+- `android.permission.MODIFY_AUDIO_ROUTING`
+- `android.permission.MODIFY_PHONE_STATE`
+- `android.permission.CALL_PRIVILEGED`
+- `android.permission.READ_PRIVILEGED_PHONE_STATE`
+- `android.permission.CONTROL_INCALL_EXPERIENCE`
+
+Tone contains **zero** Xposed/LSPosed/Frida hooks, **zero** memory injection, **zero** reading of third-party app data (`/data/data/*`), and **zero** analytics/telemetry SDKs (no Firebase, Crashlytics, or Google Play measurement libraries).
+
+All `su` invocations (`RootHelper.exec`) in `android-app/` are auditable and confined to:
+1. Kernel battery charge-limit switches (`/proc/mtk_battery_cmd/current_cmd` + `en_power_path`, `/sys/class/power_supply/*`, or Magisk ACC) to maintain a safe 60–80% battery cycle 24/7.
+2. Read-only audio policy diagnostics (`dumpsys media.audio_policy`, `audio`, `media.audio_flinger`) during optional cross-device audio tuning.
+3. User-initiated 24/7 stability actions: disabling OEM background killers (MIUI PowerKeeper, Huawei PowerGenie, etc.), restarting Tailscale or Tone Server (protected by Android BiometricPrompt / PIN on Tone Client), and installing OTA updates (`pm install` only after verifying `SHA-256`, exact `packageName`, and `v1+v2` signing certificate equality against the installed APK).
+4. Optional remote Server Terminal (locked behind Android BiometricPrompt / device PIN on Tone Client).
+
+### 2.3 End-to-End Cryptography Across All 4 Transports
+Every relay transport is **blind and stateless** (zero message database, zero plaintext access):
+- **Tailscale P2P (Recommended Primary):** Direct WireGuard encrypted mesh (`100.64.0.0/10`) + direct WebRTC `DTLS-SRTP` media (~38 ms latency) + local HTTP OTA on port `8766` (enforces Tailscale/loopback CIDR, constant-time Bearer token check, resolved-IP pinning, and disabled HTTP redirects).
+- **Cloudflare Workers + Realtime TURN:** Deployed in 1 tap (~4 s) into the **user's own Cloudflare account** (up to 1,000 GB/month free Cloudflare Realtime TURN). Control messages, SMS, OTP, contacts, and WebRTC SDP use client-to-server **E2E `AES-256-GCM`** (`shared/ru/gsmbridge/shared/MqttE2e.kt`) with gzip compression, directional Associated Data (`c2s`/`s2c`), ±5-minute timestamp validation, and bounded `ReplayGuard`. Voice uses end-to-end **WebRTC `DTLS-SRTP`** (Cloudflare TURN only relays encrypted SRTP packets). The user's Cloudflare API token is stored encrypted locally in **Android Keystore (`AES-256-GCM`)** and never sent to the developer.
+- **Self-Hosted VPS Relay (`vps-relay/`):** Headless FastAPI + WebSocket relay (Docker/systemd) with zero web UI and zero database. Uses the same client-to-server **E2E `AES-256-GCM`** framing + WebRTC **`DTLS-SRTP`** (with optional self-hosted coturn).
+- **Tone Relay (`MQTT + E2E`):** Zero-account 10-second onboarding over public WSS brokers (`broker.emqx.io`, `broker.hivemq.com`) using a 128-bit hashed topic. Payloads remain **E2E `AES-256-GCM` encrypted** (the broker cannot read SMS, OTP, contacts, or commands), and voice calls require a TURN profile with E2E `DTLS-SRTP`. The only trade-off on public MQTT is IP/timing metadata exposure and lack of SLA, so Tailscale, personal Cloudflare Workers, or a self-hosted VPS are recommended for ongoing use.
+
+### 2.4 Pairing, Storage & Verifiable Builds
+- **One-time 5-minute QR pairing (`PairQrShared.kt`):** Permanent bearer/encryption keys are never embedded in QR codes; QR holds only a single-use pairing token that expires in 5 minutes and burns on first claim.
+- **Local storage hardening:** `android:allowBackup="false"`, `android:dataExtractionRules` (blocks cloud backup and device-to-device transfer), isolated per-profile SQLite databases (`gsm_client_p_<id>.db`), and password-encrypted profile export (`.tone.json` using `PBKDF2-HMAC-SHA256` 210,000 iterations + `AES-256-GCM`).
+- **Build-from-source & CI transparency:** Full source code is public on GitHub and continuously verified by GitHub Actions CI (`.github/workflows/ci.yml`: `111` Tone Server unit tests, `146` Tone Client unit tests, `cf-relay` Worker tests, `vps-relay` smoke tests, and clean release builds). Any user can verify release `SHA-256` checksums and `CN=Tone Release` signing certificates or build and self-sign locally with their own `keystore.properties`.
+
+---
+
+## 3. Comparison vs Alternatives
+
+| Capability | Tone (Remote SIM) | GoIP / Yeastar Hardware Gateway | Asterisk + USB GSM Dongle (`chan_dongle`) | Cloud SMS Forwarders |
+|---|---|---|---|---|
+| Extra hardware cost | $0 (spare rooted Android) | $80–$250+ dedicated box | USB modem + Raspberry Pi/PC | $0 |
+| 4G LTE / VoLTE support | Yes (uses phone's native modem) | Only on expensive VoLTE models | Poor (most `chan_dongle` modems are 2G/3G only) | N/A |
+| Two-way GSM voice calls | Yes (WebRTC Opus FEC/DTX + BT/wired headsets) | Yes (SIP/NAT config required) | Complex audio/driver setup | No (SMS only) |
+| Banking 2FA/OTP privacy | E2E `AES-256-GCM` (zero developer servers) | Self-hosted (manual TLS/SRTP) | Self-hosted | Plaintext on 3rd-party cloud |
+| Setup time | ~10 s QR + 4 s Cloudflare deploy | Hours of SIP/PBX setup | Hours/days of Linux/Asterisk setup | Minutes |
+| 24/7 battery protection | Built-in 60–80% kernel limiter + auto-tuning | Dedicated AC power | Dedicated AC power | Usually none |
+
+---
+
+## 4. Core Technical Features
+
+- **In-Call Audio Pipeline (`WebRtcBridge.kt`):** WebRTC Opus with FEC/DTX, ASM bytecode hook (`AfterAnswerTrack`) preventing Android `PlaybackActivityMonitor` call-mute on `TELEPHONY_TX`, silent server mode (MediaTek `Set_SpeechCall_DL_Mute`/`UL_Mute` or AOSP mute), and native Android `CallStyle` incoming/ongoing call notifications.
+- **Multi-Channel Failover:** Auto-Priority across Tailscale, Cloudflare, VPS, and Tone Relay; ≤ 2 s local Tailscale VPN loss detection; server-side Offline Parallel Race; shared Top-2 parallel TURN failover with monthly GB quota tracking.
+- **Adaptive Cross-Device Wizards:**
+  - **Connection & audio diagnostics (`Link` | `Audio`):** Probes pings, TURN, SIM/SMS permissions, test incoming SMS, `audio_policy` (`TELEPHONY_TX` rates/channels), and offers 1-tap symptom fixes with rollback and PII-free JSON report export.
+  - **Battery Protection (default 60–80%, customizable From/To %):** Compound MediaTek (`current_cmd 0 1` + `en_power_path 0`) and OEM `sysfs`/`proc`/ACC support, fast (~4–5 s) silent first-enable auto-configuration, 100%-float keep-alive protection, automatic `µA`/`mA` and `+/-` polarity self-calibration, and overheating (≥ 42 °C) / low-battery (≤ 15%) alerts.
+- **Multi-Channel Server OTA:** Updates Tone Server over Tailscale HTTP (`8766`), WebRTC DataChannel with **FastCDC binary delta + gzip** (auto-retrying transient backpressure/TURN drops), or E2E chunks.
+
+---
+
+## 5. Frequently Asked Questions
+
+- **Does Tone need root on my main phone?** No. Tone Client runs on standard unrooted Android 10–15. Only the spare home phone holding your SIM cards needs Magisk.
+- **Is it safe for banking 2FA codes and calls?** Yes when used as designed: your daily phone with banking apps stays unrooted, the spare home phone holds only the SIM card with no banking apps, and all SMS/OTP/voice traffic is end-to-end encrypted (`AES-256-GCM` + `DTLS-SRTP`) with zero developer servers.
+- **Is there an iOS or desktop client?** Not currently — reliable background incoming WebRTC calls on iOS require a centralized Apple VoIP PushKit server, conflicting with Tone's 100% self-hosted zero-backend model.
+- **What is the license?** MIT + Commons Clause v1.0 (*source-available*): completely free for personal use with your own SIM cards and devices; commercial resale or hosted commercial services are prohibited.
+
+---
+
+## 6. Canonical Links
+
+- GitHub Repository: `https://github.com/mklkn/tone-remote-sim`
+- Security Policy & Threat Model: `https://github.com/mklkn/tone-remote-sim/blob/main/SECURITY.md`
+- Latest Releases (APK & Magisk ZIP): `https://github.com/mklkn/tone-remote-sim/releases/latest`
+- Hardware Compatibility Matrix: `https://github.com/mklkn/tone-remote-sim/blob/main/COMPATIBILITY.md`
+- Privacy Policy: `https://github.com/mklkn/tone-remote-sim/blob/main/PRIVACY.md`
+- Disclaimer: `https://github.com/mklkn/tone-remote-sim/blob/main/DISCLAIMER.md`
+- Concise LLM Summary: `https://mklkn.github.io/tone-remote-sim/llms.txt`

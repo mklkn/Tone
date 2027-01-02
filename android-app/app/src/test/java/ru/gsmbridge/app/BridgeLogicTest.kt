@@ -141,10 +141,14 @@ class BridgeLogicTest {
             enabled = false,
             mode = ChargeControlMode.DISCHARGE
         )
+        val comboKey = "/proc/mtk_battery_cmd/mtk_power_path"
         val enPowerPathKey = "/proc/mtk_battery_cmd/en_power_path"
         val mtkKey = "/proc/mtk_battery_cmd/current_cmd#discharge"
+        assertTrue(disableScript.contains("OK:$comboKey"))
+        assertTrue(disableScript.contains("echo '0 1' > '/proc/mtk_battery_cmd/current_cmd' 2>/dev/null && echo '0' > '$enPowerPathKey' 2>/dev/null"))
         assertTrue(disableScript.contains("echo '0' > '$enPowerPathKey'"))
         assertTrue(disableScript.contains("OK:$enPowerPathKey"))
+        assertTrue(disableScript.indexOf("OK:$comboKey") < disableScript.indexOf("OK:$enPowerPathKey"))
         assertTrue(disableScript.indexOf("OK:$enPowerPathKey") < disableScript.indexOf("OK:$mtkKey"))
         assertTrue(disableScript.contains("echo '1 1' > '/proc/mtk_battery_cmd/current_cmd'"))
         assertTrue(disableScript.contains("OK:$mtkKey"))
@@ -155,7 +159,7 @@ class BridgeLogicTest {
         assertTrue(disableScript.contains("echo '1' > '/sys/class/power_supply/battery/batt_slate_mode'"))
         assertTrue(disableScript.contains("prioritize_batt_idle_mode=false"))
         assertTrue(disableScript.contains("OK:acc#discharge"))
-        assertFalse(disableScript.contains("echo '0 1' > '/proc/mtk_battery_cmd/current_cmd'"))
+        assertFalse(disableScript.contains("OK:/proc/mtk_battery_cmd/current_cmd'"))
         assertTrue(
             disableScript.indexOf("OK:/sys/class/power_supply/battery/input_suspend") <
                 disableScript.indexOf("OK:$mtkKey")

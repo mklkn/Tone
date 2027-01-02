@@ -46,6 +46,10 @@ jobs:
              assets/screenshots/tone_client_call.jpg \
              assets/screenshots/tone_client_sms.jpg \
              assets/screenshots/tone_client_settings.jpg \
+             assets/screenshots/tone_client_dialer.webp \
+             assets/screenshots/tone_client_call.webp \
+             assets/screenshots/tone_client_sms.webp \
+             assets/screenshots/tone_client_settings.webp \
              _site/assets/screenshots/
 
       - name: Setup Pages

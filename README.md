@@ -6,7 +6,8 @@
 
 **EN English &nbsp;|&nbsp; 🇷🇺 [Русский](README_RU.md) &nbsp;|&nbsp; 🌐 [Website](https://mklkn.github.io/tone-remote-sim/)**
 
-![Version](https://img.shields.io/badge/release-v1.1.4-0D7E3C)
+![Version](https://img.shields.io/badge/release-v1.1.5-0D7E3C)
+[![CI](https://github.com/mklkn/tone-remote-sim/actions/workflows/ci.yml/badge.svg)](https://github.com/mklkn/tone-remote-sim/actions/workflows/ci.yml)
 ![License](https://img.shields.io/badge/license-Source--Available%20(MIT%20%2B%20Commons%20Clause)-182031)
 ![Server](https://img.shields.io/badge/Tone%20Server-Android%2010%2B%20(Magisk)-182031)
 ![Client](https://img.shields.io/badge/Tone%20Client-Android%2010%E2%80%9315-182031)
@@ -18,7 +19,7 @@
 ---
 
 > [!IMPORTANT]
-> **Source-available — free for personal use with your own SIM cards and devices only** ([MIT + Commons Clause v1.0](LICENSE)). See [Disclaimer](DISCLAIMER.md) · [Privacy Policy](PRIVACY.md) · [Contributing](CONTRIBUTING.md) · [Third-Party Notices](THIRD_PARTY_NOTICES.md).
+> **Source-available — free for personal use with your own SIM cards and devices only** ([MIT + Commons Clause v1.0](LICENSE)). See [Security Policy](SECURITY.md) · [Disclaimer](DISCLAIMER.md) · [Privacy Policy](PRIVACY.md) · [Contributing](CONTRIBUTING.md) · [Third-Party Notices](THIRD_PARTY_NOTICES.md).
 
 **Tone** turns a spare rooted Android phone (**Tone Server**, Magisk priv-app) into your personal self-hosted Remote SIM server for your own SIM cards, and your everyday unrooted Android phone (**Tone Client**) into a full-featured handset for GSM calls, banking 2FA/OTP SMS, USSD, contacts, and call history from anywhere in the world — with zero roaming charges and zero cloud middlemen.
 
@@ -30,6 +31,15 @@
 - **10-second setup & 1-tap Cloudflare deploy** — scan 1 one-time QR code for instant E2E SMS & controls, or deploy a personal Cloudflare Worker + 1,000 GB/mo free Realtime TURN right from Tone Client (~4s).
 - **Silent 24/7 home server & battery protection** — hardware/AOSP mute keeps the home phone silent during calls, while customizable charge limits (default `60–80%`) protect plugged-in batteries from swelling.
 - **End-to-end encrypted & multi-channel failover** — `AES-256-GCM` E2E encryption across 4 transports (**Tailscale P2P**, **Cloudflare Workers + TURN**, **Self-Hosted VPS**, **Tone Relay MQTT**) with automatic priority switching.
+
+| Capability | Tone (Remote SIM) | GoIP / Yeastar Box | Asterisk + `chan_dongle` USB Modem | Cloud SMS Forwarders |
+|---|---|---|---|---|
+| **Extra hardware** | $0 (spare rooted Android) | $80–$250+ hardware gateway | USB modem + PC / Raspberry Pi | $0 |
+| **4G LTE / VoLTE** | ✅ Native phone modem | ⚠️ Expensive VoLTE models only | ❌ Mostly obsolete 2G/3G dongles | N/A |
+| **Two-way GSM voice** | ✅ WebRTC Opus + BT headset | ✅ Manual SIP / NAT config | ⚠️ Complex audio & driver setup | ❌ SMS only |
+| **Banking 2FA privacy** | ✅ E2E `AES-256-GCM` (0 cloud) | ✅ Self-hosted (manual TLS) | ✅ Self-hosted | ❌ Plaintext on 3rd-party cloud |
+| **Setup time** | ~10 s QR + 4 s Cloudflare | Hours of PBX / SIP setup | Hours / days of Linux setup | Minutes |
+| **24/7 battery guard** | ✅ Built-in 60–80% limiter | N/A (AC-powered) | N/A (AC-powered) | ❌ Usually none |
 
 ### How It Works
 
@@ -63,9 +73,9 @@
 - **5-minute one-time QR pairing:** permanent keys are never embedded inside QR codes.
 - **Unified Diagnostics & Adaptive Compatibility (any Android pair):**
   - **Connection & audio diagnostics (`Link` | `Audio`):** unified 2-tab sheet combining live transport/TURN/latency/SIM/SMS health checks + test incoming SMS with cross-device audio tuning (`audio_policy` / `TELEPHONY_TX` probe, symptom fixes with 1-tap rollback, and echo test);
-  - **Customizable Charge Limit (default 60–80%, custom From/To %):** protects 24/7 plugged-in server batteries from swelling; discovers OEM kernel nodes (MediaTek, Qualcomm GKI, Pixel Tensor, Samsung OneUI, OnePlus/OPPO, Huawei), includes 1-tap **Auto-detect** node benchmarking, keep-alive re-enforcement & 2-strike auto-rotation, `µA`/`mA` & `+/-` self-calibration, and stall recovery.
+  - **Battery Protection (default 60–80%, customizable From/To %):** protects 24/7 plugged-in server batteries from swelling; supports compound MediaTek power-path lock (`current_cmd 0 1` + `en_power_path 0`) and OEM kernel nodes (Qualcomm GKI, Pixel Tensor, Samsung OneUI, OnePlus/OPPO, Huawei, Magisk ACC), runs fast (~4–5s) silent first-enable auto-configuration with live winner adoption, guards 100%-float drift via keep-alive & 2-strike auto-rotation, and self-calibrates `µA`/`mA` & `+/-` polarity.
 - **24/7 unattended server management:** first-run setup wizard, one-tap OEM background killer disable (MIUI PowerKeeper, Huawei PowerGenie, ColorOS/OPlus, Vivo ABE, Samsung Adaptive Battery), low-battery (≤ 15%), overheat (≥ 42 °C), and offline (> 5 min) alerts, biometric/PIN-protected Server Terminal, and client/server log viewer.
-- **Multi-channel OTA & isolated profiles (`.tone.json`):** built-in **GitHub Releases** auto-updater (`.apk` and Magisk `.zip`) plus manual server OTA over any active channel (Tailscale HTTP `8766`, WebRTC DataChannel with **FastCDC binary delta + gzip**, or E2E chunks) verified by `SHA-256` and signing cert (`v1+v2`), plus multiple isolated profiles with encrypted export/import.
+- **Multi-channel OTA & isolated profiles (`.tone.json`):** built-in **GitHub Releases** auto-updater (`.apk` and Magisk `.zip`) plus manual server OTA over any active channel (Tailscale HTTP `8766`, backpressure-tuned WebRTC DataChannel with **FastCDC binary delta + gzip** and automatic TURN retry, or E2E chunks) verified by `SHA-256` and signing cert (`v1+v2`), plus multiple isolated profiles with encrypted export/import.
 - **UI & navigation:** Dark, Light, and System Auto themes, RU/EN language switcher, and floating adaptive-pill navigation bar.
 
 ---
@@ -113,7 +123,7 @@ See the full community hardware list in **[COMPATIBILITY.md](COMPATIBILITY.md)**
 - `Tone Server` uses `minSdk = 29`, `targetSdk = 29`, `compileSdk = 34` to avoid Android 14/15 background-start restrictions on `phoneCall|microphone` foreground services while keeping exact behavior on Android 10 / MIUI 12.
 - Modern APIs (`POST_NOTIFICATIONS`, `READ_PHONE_NUMBERS`, `SmsManager.createForSubscriptionId`, `ConnectivityManager`, `5G`) are handled conditionally by API level.
 - **Automatic ROM & chipset detection:** `MIUI/HyperOS`, `OneUI`, `EMUI/MagicOS`, `ColorOS/OxygenOS`, `OriginOS/Funtouch`, `AOSP`; MediaTek HAL `DL_Mute`/`UL_Mute` defaults to on only on MediaTek.
-- **Adaptive Compatibility Wizards:** open **Tone Client → Settings → Diagnostics → Connection & audio diagnostics** (`Audio` tab) or **Charge limit compatibility** (with 1-tap **Auto-detect**) to probe `audio_policy` and kernel charge nodes, switch methods by symptom with 1-tap rollback, and export a PII-free JSON report.
+- **Adaptive Compatibility Wizards:** open **Tone Client → Settings → Diagnostics → Connection & audio diagnostics** (`Audio` tab) or **Battery protection** (with fast **Auto-configure charging**) to probe `audio_policy` and kernel charge nodes, switch methods by symptom with 1-tap rollback, and export a PII-free JSON report.
 - *Disclaimer:* server operation on live Android 11–15 and non-MediaTek hardware needs community field testing; some OEM ROMs restrict `VOICE_DOWNLINK` capture or `TYPE_TELEPHONY` output.
 
 </details>
@@ -183,7 +193,18 @@ Run `cd cf-relay && npx wrangler deploy` + `npx wrangler secret put PHONE_TOKEN`
 
 ### Security Model
 
-- **AES-256-GCM E2E encryption** (Cloudflare, VPS & Tone Relay) with gzip compression, directional AAD (`c2s`/`s2c`), ±5-minute timestamp validation, and `ReplayGuard`. Relays are blind and stateless — they never see plaintext SMS, OTPs, contacts, or SDP.
+> Full threat model, exact Magisk `priv-app` / `su` permission inventory, and build verification instructions: **[SECURITY.md](SECURITY.md)**.
+
+```mermaid
+flowchart LR
+  S["Tone Server (Dedicated Spare Phone)<br/>Holds SIMs only · No personal/banking apps<br/>Magisk priv-app for call audio + battery guard"]
+  R["Blind Stateless Relay / Tunnel<br/>Tailscale WireGuard · Cloudflare · VPS · MQTT<br/>Zero plaintext access (E2E AES-256-GCM + DTLS-SRTP)"]
+  C["Tone Client (Your Daily Phone)<br/>0 Root · Standard Android Sandbox<br/>Safe alongside banking & personal apps"]
+  S <-->|"E2E AES-256-GCM + WebRTC DTLS-SRTP"| R <-->|"E2E AES-256-GCM + WebRTC DTLS-SRTP"| C
+```
+
+- **Two-phone privilege isolation:** **Tone Client** on your everyday phone requires **zero root** and runs inside the standard Android 10–15 sandbox. **Tone Server** runs on a dedicated spare home phone with no banking or personal apps; Magisk is used solely for AOSP `priv-app` telephony audio routing (`CAPTURE_AUDIO_OUTPUT`, `MODIFY_AUDIO_ROUTING`) and kernel battery charge protection — zero Xposed/Frida hooks, zero reading of other apps, and zero analytics/telemetry SDKs.
+- **Mandatory AES-256-GCM E2E encryption & WebRTC DTLS-SRTP** across **all** relay modes (Cloudflare, VPS, and Tone Relay MQTT) with gzip compression, directional AAD (`c2s`/`s2c`), ±5-minute timestamp validation, and `ReplayGuard`. Relays and TURN servers are blind and stateless — they never see plaintext SMS, OTPs, contacts, SDP, or voice audio.
 - **One-time 5-minute QR pairing:** permanent keys are never placed inside QR codes and are consumed on first claim.
 - **Hardened multi-channel OTA:** Tailscale HTTP (`8766`) enforces Tailscale/loopback CIDR, constant-time Bearer auth, resolved-IP pinning, and disabled redirects; relay OTA uses encrypted WebRTC DTLS/SCTP or E2E chunks. Every path verifies `SHA-256`, `packageName`, and `v1+v2` signing cert match.
 - **Biometric / PIN protection:** guards Server Terminal, Tailscale restart, and Tone Server reboot.
@@ -224,6 +245,7 @@ To sign release builds, create a gitignored `keystore.properties` in the repo ro
 | `assets/` | Vector icons (`assets/icons/`) & screenshots (`assets/screenshots/`) |
 | `docs/` | [Redmi Note 8 Pro flashing guide (RU)](docs/EXAMPLE_REDMI_NOTE8PRO_RU.md) |
 | `COMPATIBILITY.md` | Community device compatibility matrix & JSON report guide |
+| `SECURITY.md` | Security policy, two-phone threat model, exact `priv-app`/`su` scope & build verification |
 | `LICENSE` · `DISCLAIMER.md` · `PRIVACY.md` · `CONTRIBUTING.md` · `THIRD_PARTY_NOTICES.md` | [MIT + Commons Clause v1.0](LICENSE) (source-available) & legal docs |
 
 </details>

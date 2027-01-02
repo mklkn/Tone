@@ -13,6 +13,7 @@
   <link rel="alternate" hreflang="en" href="https://mklkn.github.io/tone-remote-sim/" />
   <link rel="alternate" hreflang="ru" href="https://mklkn.github.io/tone-remote-sim/ru/" />
   <link rel="alternate" hreflang="x-default" href="https://mklkn.github.io/tone-remote-sim/" />
+  <link rel="alternate" type="text/plain" title="LLM Context" href="../llms.txt" />
   <link rel="icon" type="image/svg+xml" href="../assets/icons/tone_client_logo.svg" />
   <link rel="icon" type="image/png" sizes="32x32" href="../assets/icons/favicon-32.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="../assets/icons/apple-touch-icon.png" />
@@ -50,7 +51,7 @@
         "alternateName": ["Tone Remote SIM", "Tone GSM Bridge"],
         "applicationCategory": "CommunicationApplication",
         "operatingSystem": "Android 10, Android 11, Android 12, Android 13, Android 14, Android 15",
-        "softwareVersion": "1.1.4",
+        "softwareVersion": "1.1.5",
         "inLanguage": "ru",
         "url": "https://mklkn.github.io/tone-remote-sim/ru/",
         "downloadUrl": "https://github.com/mklkn/tone-remote-sim/releases/latest",
@@ -77,7 +78,7 @@
             "@type": "HowToStep",
             "position": 1,
             "name": "Установите Tone Server на запасной телефон с Magisk",
-            "text": "Скачайте tone-server-privapp-v1.1.4.zip из GitHub Releases, прошейте через Magisk → Модули, перезагрузите и пройдите мастер настройки."
+            "text": "Скачайте tone-server-privapp-v1.1.5.zip из GitHub Releases, прошейте через Magisk → Модули, перезагрузите и пройдите мастер настройки."
           },
           {
             "@type": "HowToStep",
@@ -134,6 +135,14 @@
             "acceptedAnswer": {
               "@type": "Answer",
               "text": "Redmi Note 8 Pro (MediaTek, Android 10) проверен в боевых условиях. Для Samsung, Pixel, OnePlus и Android 11–15 встроены адаптивные мастера совместимости звука и зарядки с автоподбором методов и откатом в 1 клик."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Безопасно ли принимать банковские 2FA-коды и звонки, если на сервере стоит Magisk?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Да. Tone разделяет привилегии между двумя разными телефонами: ваш основной смартфон с банками и личными аккаунтами остаётся полностью без root в стандартной песочнице Android, а Magisk используется только на отдельном запасном телефоне-шлюзе дома без личных приложений. Все 4 канала (включая Cloudflare, VPS и MQTT) используют сквозное шифрование AES-256-GCM и WebRTC DTLS-SRTP для голоса, без серверов разработчика и телеметрии, с открытым кодом, публичным CI и моделью угроз в SECURITY.md."
             }
           },
           {
@@ -225,7 +234,7 @@
         <div class="hero-head">
           <div class="eyebrow">
             <span class="eyebrow-dot" aria-hidden="true"></span>
-            <span>v1.1.4 · Source-Available · Бесплатно</span>
+            <span>v1.1.5 · Source-Available · Бесплатно</span>
           </div>
           <h1>Звонки и SMS с домашней SIM из любой точки мира</h1>
           <p class="hero-lead">
@@ -238,7 +247,7 @@
                 <polyline points="7 10 12 15 17 10"></polyline>
                 <line x1="12" y1="15" x2="12" y2="3"></line>
               </svg>
-              Скачать v1.1.4
+              Скачать v1.1.5
             </a>
             <a class="btn btn-secondary" href="https://github.com/mklkn/tone-remote-sim/blob/main/README_RU.md" target="_blank" rel="noopener">
               Исходный код на GitHub
@@ -421,41 +430,64 @@
           <div id="showcasePanel" class="phone-stage" role="tabpanel" aria-labelledby="scrTab-call">
             <div class="phone-frame">
               <div class="phone-screen">
-                <img
-                  id="showcaseImg"
-                  src="../assets/screenshots/tone_client_call.jpg"
-                  width="980"
-                  height="1990"
-                  loading="lazy"
-                  decoding="async"
-                  alt="Tone Client — экран активного звонка с метриками Tailscale P2P 38 мс"
-                />
+                <picture class="showcase-shot is-active" data-screen="call" aria-hidden="false">
+                  <source type="image/webp" srcset="../assets/screenshots/tone_client_call.webp" />
+                  <img
+                    src="../assets/screenshots/tone_client_call.jpg"
+                    width="828"
+                    height="1682"
+                    decoding="async"
+                    alt="Tone Client — экран активного звонка с задержкой 38 мс, 0.0% потерь и кнопками звука"
+                  />
+                </picture>
+                <picture class="showcase-shot" data-screen="dialer" aria-hidden="true">
+                  <source type="image/webp" data-srcset="../assets/screenshots/tone_client_dialer.webp" />
+                  <img
+                    data-src="../assets/screenshots/tone_client_dialer.jpg"
+                    width="828"
+                    height="1682"
+                    decoding="async"
+                    alt="Tone Client — номеронабиратель с выбором SIM 1 и SIM 2 и историей вызовов"
+                  />
+                </picture>
+                <picture class="showcase-shot" data-screen="sms" aria-hidden="true">
+                  <source type="image/webp" data-srcset="../assets/screenshots/tone_client_sms.webp" />
+                  <img
+                    data-src="../assets/screenshots/tone_client_sms.jpg"
+                    width="828"
+                    height="1682"
+                    decoding="async"
+                    alt="Tone Client — входящие SMS с банковским кодом подтверждения и вкладками SIM"
+                  />
+                </picture>
+                <picture class="showcase-shot" data-screen="settings" aria-hidden="true">
+                  <source type="image/webp" data-srcset="../assets/screenshots/tone_client_settings.webp" />
+                  <img
+                    data-src="../assets/screenshots/tone_client_settings.jpg"
+                    width="828"
+                    height="1682"
+                    decoding="async"
+                    alt="Tone Client — настройки автоприоритета каналов Tailscale, Cloudflare, Tone Relay и VPS"
+                  />
+                </picture>
               </div>
             </div>
           </div>
 
           <div id="screenTabs" class="screen-tabs" role="tablist" aria-label="Экраны приложения">
-            <button id="scrTab-call" class="screen-tab" role="tab" aria-selected="true" aria-controls="showcasePanel" type="button"
-              data-src="../assets/screenshots/tone_client_call.jpg"
-              data-alt="Tone Client — экран активного звонка с задержкой 38 мс, 0.0% потерь и кнопками звука">
+            <button id="scrTab-call" class="screen-tab" role="tab" aria-selected="true" aria-controls="showcasePanel" type="button" data-target="call">
               <span class="screen-tab-title">Активный звонок и живые метрики</span>
               <span class="screen-tab-desc">Раскрываемая карточка задержки, потерь, битрейта и канала (P2P / TURN), плюс Mute, Трубка/Динамик/Bluetooth, Hold и DTMF.</span>
             </button>
-            <button id="scrTab-dialer" class="screen-tab" role="tab" aria-selected="false" aria-controls="showcasePanel" type="button"
-              data-src="../assets/screenshots/tone_client_dialer.jpg"
-              data-alt="Tone Client — номеронабиратель с выбором SIM 1 и SIM 2 и историей вызовов">
+            <button id="scrTab-dialer" class="screen-tab" role="tab" aria-selected="false" aria-controls="showcasePanel" type="button" data-target="dialer">
               <span class="screen-tab-title">Номеронабиратель Dual-SIM и история</span>
               <span class="screen-tab-desc">Выбор нужной SIM для каждого исходящего звонка, USSD-запросы, фильтры по SIM и пропущенным, а также синхронизация контактов.</span>
             </button>
-            <button id="scrTab-sms" class="screen-tab" role="tab" aria-selected="false" aria-controls="showcasePanel" type="button"
-              data-src="../assets/screenshots/tone_client_sms.jpg"
-              data-alt="Tone Client — входящие SMS с банковским кодом подтверждения и вкладками SIM">
+            <button id="scrTab-sms" class="screen-tab" role="tab" aria-selected="false" aria-controls="showcasePanel" type="button" data-target="sms">
               <span class="screen-tab-title">SMS и копирование 2FA-кодов в 1 клик</span>
               <span class="screen-tab-desc">Длинные составные SMS, буквенные отправители банков, оффлайн-очередь на сервере и кнопка «Копировать код» в уведомлении и чате.</span>
             </button>
-            <button id="scrTab-settings" class="screen-tab" role="tab" aria-selected="false" aria-controls="showcasePanel" type="button"
-              data-src="../assets/screenshots/tone_client_settings.jpg"
-              data-alt="Tone Client — настройки автоприоритета каналов Tailscale, Cloudflare, Tone Relay и VPS">
+            <button id="scrTab-settings" class="screen-tab" role="tab" aria-selected="false" aria-controls="showcasePanel" type="button" data-target="settings">
               <span class="screen-tab-title">Автоприоритет каналов и управление сервером</span>
               <span class="screen-tab-desc">Перетаскивание приоритета каналов, общий Топ-2 TURN, лимит заряда 60–80% и адаптивные мастера совместимости звука и батареи.</span>
             </button>
@@ -569,7 +601,7 @@
           <article class="step-card">
             <span class="step-num">1</span>
             <h3>Установите Tone Server (Magisk)</h3>
-            <p>Скачайте <span class="mono">tone-server-privapp-v1.1.4.zip</span> из GitHub Releases, прошейте через Magisk → Модули, перезагрузите и проверьте зелёный статус «Аудио звонков: готово».</p>
+            <p>Скачайте <span class="mono">tone-server-privapp-v1.1.5.zip</span> из GitHub Releases, прошейте через Magisk → Модули, перезагрузите и проверьте зелёный статус «Аудио звонков: готово».</p>
           </article>
           <article class="step-card">
             <span class="step-num">2</span>
@@ -624,7 +656,7 @@
 - Краткая спецификация для ИИ-агентов: https://mklkn.github.io/tone-remote-sim/llms.txt
 - Таблица совместимости устройств: https://github.com/mklkn/tone-remote-sim/blob/main/COMPATIBILITY.md
 - Как устроен Tone:
-  1. Запасной домашний Android (Android 10-15, arm64) = Tone Server: в нём стоит SIM-карта, он лежит дома на зарядке, ему нужен Root + Magisk, чтобы tone-server-privapp-v1.1.4.zip установился как системное приложение (для передачи звука звонков).
+  1. Запасной домашний Android (Android 10-15, arm64) = Tone Server: в нём стоит SIM-карта, он лежит дома на зарядке, ему нужен Root + Magisk, чтобы tone-server-privapp-v1.1.5.zip установился как системное приложение (для передачи звука звонков).
   2. Основной повседневный Android (Android 10-15, arm64) = Tone Client: ставится как обычное приложение tone-client.apk — ROOT НЕ НУЖЕН.
 
 СТРОГИЕ ПРАВИЛА ОБЩЕНИЯ:
@@ -646,7 +678,7 @@
 - Этап 2 (Tone Client на основном телефоне без root): скачать и установить tone-client.apk, пройти мастер разрешений (микрофон, уведомления, Bluetooth, работа без ограничений батареи).
 - Этап 3 (привязка за 10 секунд): отсканировать одноразовый 5-минутный QR-код с Tone Server (связь сразу поднимется через Tone Relay MQTT) и проверить приём SMS.
 - Этап 4 (голосовой канал, если нужны звонки): настроить Cloudflare Workers + Realtime TURN (1 касание в Tone Client, ~4 сек, без ПК) ИЛИ поставить Tailscale на оба телефона и подключить P2P.
-- Этап 5 (проверка и автонастройка): открыть Tone Client -> Настройки -> Диагностика -> «Диагностика связи и звука» (вкладка «Связь» — проверка пингов, TURN и тестовое входящее SMS; вкладка «Звук» — эхо-тест и подбор метода в 1 касание с откатом, если не слышно собеседника или есть эхо). Если ограничение заряда ведёт себя странно или заряжается выше 80%, открыть «Совместимость зарядки» и нажать «Автоподбор узла зарядки».</pre>
+- Этап 5 (проверка и автонастройка): открыть Tone Client -> Настройки -> Диагностика -> «Диагностика связи и звука» (вкладка «Связь» — проверка пингов, TURN и тестовое входящее SMS; вкладка «Звук» — эхо-тест и подбор метода в 1 касание с откатом, если не слышно собеседника или есть эхо). Защита батареи (60-80%) настраивается в фоне автоматически при первом включении; для ручной проверки или смены порогов открыть «Защита батареи» и нажать «Настроить автоматически».</pre>
           </details>
         </div>
 
@@ -660,14 +692,49 @@
       </div>
     </section>
 
-    <!-- Privacy & Fair Use (PRIVACY.md + DISCLAIMER.md) -->
+    <!-- Security, Privacy & Fair Use (SECURITY.md + PRIVACY.md + DISCLAIMER.md) -->
     <section id="privacy" class="section" data-reveal>
       <div class="container">
         <div class="section-head">
-          <span class="section-kicker">ПРИВАТНОСТЬ И ПРАВИЛА</span>
-          <h2>Ваши SIM, ваши устройства, ноль серверов разработчика</h2>
-          <p class="section-sub">Прозрачные потоки данных без скрытой телеметрии и понятные границы личного использования.</p>
+          <span class="section-kicker">БЕЗОПАСНОСТЬ, ПРИВАТНОСТЬ И ПРАВИЛА</span>
+          <h2>Изоляция на двух телефонах, E2E и ноль серверов разработчика</h2>
+          <p class="section-sub">Ваш основной смартфон остаётся без root, все каналы защищены сквозным шифрованием, а исходный код открыт для проверки.</p>
         </div>
+
+        <article class="trust-isolation">
+          <div class="trust-card-head">
+            <div class="trust-card-title-wrap">
+              <div class="card-icon" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+                  <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+                </svg>
+              </div>
+              <h3>Почему root нужен только на отдельном запасном телефоне</h3>
+            </div>
+            <span class="tag">Открытый код · Публичный CI</span>
+          </div>
+          <div class="trust-isolation-grid">
+            <div class="isolation-box">
+              <div class="isolation-box-head">
+                <h4>Основной телефон (Tone Client)</h4>
+                <span class="tag">0 Root · Песочница</span>
+              </div>
+              <p>Работает в стандартной песочнице Android 10–15 без root рядом с вашими банками и мессенджерами. Не может выйти за пределы песочницы или читать данные других приложений.</p>
+            </div>
+            <div class="isolation-box">
+              <div class="isolation-box-head">
+                <h4>Запасной телефон дома (Tone Server)</h4>
+                <span class="tag tag-warn">Отдельный SIM-шлюз</span>
+              </div>
+              <p>Хранит только ваши SIM-карты — без банков и личных аккаунтов. Magisk выдаёт только системные права <span class="mono">priv-app</span> для звука звонков и лимита батареи — без Xposed/Frida и без доступа к чужим приложениям.</p>
+            </div>
+          </div>
+          <div class="trust-links" style="margin-top: 16px;">
+            <a href="https://github.com/mklkn/tone-remote-sim/blob/main/SECURITY.md" target="_blank" rel="noopener">Читать модель угроз (SECURITY.md) →</a>
+            <a href="https://github.com/mklkn/tone-remote-sim/actions" target="_blank" rel="noopener">Сборки CI и 257+ автотестов →</a>
+          </div>
+        </article>
 
         <div class="grid-2">
           <article class="trust-card">
@@ -783,6 +850,16 @@
 
           <details class="faq-item">
             <summary>
+              <span>Безопасно ли принимать банковские 2FA-коды и звонки, если на сервере стоит Magisk?</span>
+              <svg class="faq-chevron" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+            </summary>
+            <div class="faq-body">
+              <p>Да. Tone разделяет привилегии на два разных физических телефона: ваш основной смартфон с банками остаётся <strong>полностью без root</strong> в стандартной песочнице Android, а Magisk работает только на запасном домашнем SIM-телефоне без личных приложений. Все 4 канала шифруются сквозным <span class="mono">AES-256-GCM</span> (голос — <span class="mono">DTLS-SRTP</span>, даже через TURN), без серверов разработчика и телеметрии; полная модель угроз описана в <a href="https://github.com/mklkn/tone-remote-sim/blob/main/SECURITY.md" target="_blank" rel="noopener">SECURITY.md</a>.</p>
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>
               <span>Есть ли Tone Client для iPhone (iOS) или ПК?</span>
               <svg class="faq-chevron" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
             </summary>
@@ -804,6 +881,7 @@
         <a href="https://github.com/mklkn/tone-remote-sim" target="_blank" rel="noopener">GitHub</a>
         <a href="https://github.com/mklkn/tone-remote-sim/releases/latest" target="_blank" rel="noopener">Релизы</a>
         <a href="https://github.com/mklkn/tone-remote-sim/blob/main/COMPATIBILITY.md" target="_blank" rel="noopener">Совместимость</a>
+        <a href="https://github.com/mklkn/tone-remote-sim/blob/main/SECURITY.md" target="_blank" rel="noopener">Безопасность</a>
         <a href="https://github.com/mklkn/tone-remote-sim/blob/main/PRIVACY.md" target="_blank" rel="noopener">Приватность</a>
         <a href="https://github.com/mklkn/tone-remote-sim/blob/main/DISCLAIMER.md" target="_blank" rel="noopener">Дисклеймер</a>
         <a href="https://github.com/mklkn/tone-remote-sim/blob/main/DONATE.md" target="_blank" rel="noopener">Поддержать</a>

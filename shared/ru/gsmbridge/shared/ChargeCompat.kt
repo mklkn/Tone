@@ -362,6 +362,7 @@ data class ChargeCompatCandidate(
 
 object ChargeCompatEngine {
     const val ACTIVE_FLOW_THRESHOLD_MA = 40
+    const val LOW_POWER_DISCHARGE_THRESHOLD_MA = 10
     const val STALL_MAX_CHARGE_MA = 25
 
     /**
@@ -432,9 +433,12 @@ object ChargeCompatEngine {
     fun classifyCurrentFlow(
         normalizedMa: Int?,
         statusDischarging: Boolean,
-        statusCharging: Boolean
+        statusCharging: Boolean,
+        plugged: Boolean? = null
     ): CurrentFlow = when {
         normalizedMa != null && normalizedMa <= -ACTIVE_FLOW_THRESHOLD_MA -> CurrentFlow.DISCHARGING
+        normalizedMa != null && normalizedMa <= -LOW_POWER_DISCHARGE_THRESHOLD_MA &&
+            (statusDischarging || plugged == false) -> CurrentFlow.DISCHARGING
         normalizedMa != null && normalizedMa >= ACTIVE_FLOW_THRESHOLD_MA -> CurrentFlow.CHARGING
         normalizedMa != null -> CurrentFlow.IDLE_BYPASS
         statusDischarging -> CurrentFlow.DISCHARGING
@@ -490,7 +494,12 @@ object ChargeCompatEngine {
     ): ChargeControlProfile {
         val base = current.normalized()
         val verifiedDischarge = nodes.filter { it.writable && it.verifiedOutcome == "discharge" }
-        val bestVbusCut = verifiedDischarge
+        // Compound MTK switches (current_cmd 0 1 + en_power_path 0) lock cmd_discharging=1 in mtk_charger.c
+        // so charger_routine_thread never resets en_power_path back to 1 after 10-60s.
+        val bestCompoundVbusCut = verifiedDischarge
+            .filter { it.vbusCut && it.id.endsWith("/mtk_power_path") }
+            .minByOrNull { it.measuredMa ?: -ACTIVE_FLOW_THRESHOLD_MA }
+        val bestVbusCut = bestCompoundVbusCut ?: verifiedDischarge
             .filter { it.vbusCut }
             .minByOrNull { it.measuredMa ?: -ACTIVE_FLOW_THRESHOLD_MA }
         val bestNonCmdDischarge = verifiedDischarge

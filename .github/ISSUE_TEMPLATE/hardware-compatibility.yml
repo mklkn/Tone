@@ -31,7 +31,7 @@ body:
     id: tone_version
     attributes:
       label: Tone version
-      placeholder: "e.g. v1.1.4 (Server + Client)"
+      placeholder: "e.g. v1.1.5 (Server + Client)"
     validations:
       required: true
 

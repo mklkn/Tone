@@ -527,7 +527,12 @@ class BridgeService : Service() {
                 RootHelper.setChargingEnabled(enabled, skip, pref, mode)
             },
             isDischargingNow = {
-                RootHelper.isDischargingNow(this, chargeLimitPaused = chargeLimit.isPauseOrProbing, profile = config.chargeControlProfile)
+                RootHelper.isDischargingNow(
+                    this,
+                    chargeLimitPaused = chargeLimit.isPauseOrProbing,
+                    profile = config.chargeControlProfile,
+                    vbusWasPlugged = true
+                )
             },
             restoreAllCharging = { RootHelper.restoreAllChargingNodes() },
             profileProvider = { config.chargeControlProfile },
@@ -539,6 +544,10 @@ class BridgeService : Service() {
                 )
                 compat.persistBatteryCalibrationIfLearned(r)
                 r.normalizedMa to r.flow
+            },
+            batteryStateProvider = {
+                val b = readBatteryInfo()
+                Triple(b.pct, b.plugged, b.activelyCharging)
             },
             onLog = { emitLog(it) }
         )

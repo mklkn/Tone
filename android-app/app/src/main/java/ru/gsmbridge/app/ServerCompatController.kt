@@ -60,16 +60,22 @@ internal class ServerCompatController(
         if (isPeerOnline()) sendPeer("phone.telemetry", buildTelemetry(null))
         scope.launch {
             try {
-                val (caps, bestProfile) = chargeLimitProvider().withExclusiveControl {
+                val preBat = readBatterySnapshot()
+                val curLimits = config.chargeControlProfile.normalized()
+                val shouldKeepWinner = config.chargeLimitEnabled && preBat.pct >= curLimits.upperLimitPct
+                val tuneRes = chargeLimitProvider().withExclusiveControl {
                     RootHelper.autoTuneChargeNodes(
                         context = context,
                         profile = config.chargeControlProfile,
+                        keepWinnerApplied = shouldKeepWinner,
                         onProgress = { tested, total, label ->
                             chargeAutoTuneStatus = "$tested/$total: $label"
                             sendChargeCompatState()
                         }
                     )
                 }
+                val caps = tuneRes.capabilities
+                val bestProfile = tuneRes.bestProfile
                 config.chargeCapabilities = caps
                 config.chargeControlProfile = bestProfile
                 config.chargeAutoTuned = true
@@ -81,7 +87,16 @@ internal class ServerCompatController(
                     "done|none||"
                 }
                 val b = readBatterySnapshot()
-                chargeLimitProvider().onProfileChanged(b.pct, b.plugged, b.activelyCharging)
+                if (tuneRes.winnerKeptEngaged && bestProfile.preferredNodeId.isNotBlank()) {
+                    chargeLimitProvider().adoptVerifiedTarget(bestProfile.preferredNodeId, tuneRes.winnerOutcome)
+                } else {
+                    chargeLimitProvider().onProfileChanged(
+                        batteryPct = b.pct,
+                        plugged = b.plugged || preBat.plugged,
+                        activelyCharging = b.activelyCharging,
+                        alreadyRestored = true
+                    )
+                }
                 emitLog("Charge compat auto-tune (${if (silentBackground) "auto" else "manual"}) selected: ${bestProfile.shortSummary()} ($resultTag)")
                 chargeAutoTuneRunning = false
                 chargeAutoTuneStatus = resultTag

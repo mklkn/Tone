@@ -769,7 +769,7 @@
     <string name="charge_compat_btn_autotune_starting">Starting automatic setup…</string>
     <string name="charge_compat_btn_autotune_running">Configuring (%1$s)…</string>
     <string name="charge_compat_autotune_progress_note">Finding the best charging method for this phone (%1$s)…</string>
-    <string name="charge_compat_autotune_no_reply">Server did not respond — make sure Tone Server is updated to v1.1.4</string>
+    <string name="charge_compat_autotune_no_reply">Server did not respond — make sure Tone Server is updated to v1.1.5</string>
     <string name="charge_compat_autotune_done_discharge">Configured: active discharge%1$s</string>
     <string name="charge_compat_autotune_done_bypass">Configured: USB power only%1$s</string>
     <string name="charge_compat_autotune_done_none">Automatic setup could not find a supported charging control on this phone</string>

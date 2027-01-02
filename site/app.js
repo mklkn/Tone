@@ -142,62 +142,140 @@
     }
   }
 
-  // 3. Interactive 4-Screen App Showcase
+  // 3. Interactive 4-Screen App Showcase (pre-stacked + pre-decoded WebP for 0 ms tab switches)
   const screenTabsWrap = document.getElementById("screenTabs");
   const showcasePanel = document.getElementById("showcasePanel");
-  const phoneImg = document.getElementById("showcaseImg");
+  const showcaseSection = document.getElementById("showcase");
 
-  if (screenTabsWrap && phoneImg) {
+  if (screenTabsWrap && showcasePanel) {
     const sTabs = Array.from(screenTabsWrap.querySelectorAll('[role="tab"]'));
-    let imgTimer = 0;
+    const shots = Array.from(showcasePanel.querySelectorAll(".showcase-shot[data-screen]"));
+    const shotMap = new Map(shots.map((el) => [el.dataset.screen, el]));
+    let prewarmed = false;
+    let switchSeq = 0;
 
-    function selectScreen(tab, animate) {
-      const src = tab.dataset.src;
-      const alt = tab.dataset.alt || "";
-      if (!src) return;
+    function hydrateShot(shot) {
+      if (!shot) return Promise.resolve();
+      const source = shot.querySelector("source[data-srcset]");
+      if (source && source.dataset.srcset) {
+        source.srcset = source.dataset.srcset;
+        source.removeAttribute("data-srcset");
+      }
+      const img = shot.querySelector("img");
+      if (!img) return Promise.resolve();
+      if (img.dataset.src) {
+        img.src = img.dataset.src;
+        img.removeAttribute("data-src");
+      }
+      if (img.complete && img.naturalWidth > 0) {
+        return typeof img.decode === "function" ? img.decode().catch(() => {}) : Promise.resolve();
+      }
+      return new Promise((resolve) => {
+        const done = () => {
+          if (typeof img.decode === "function") {
+            img.decode().catch(() => {}).finally(resolve);
+          } else {
+            resolve();
+          }
+        };
+        img.addEventListener("load", done, { once: true });
+        img.addEventListener("error", resolve, { once: true });
+      });
+    }
+
+    function prewarmAllShots() {
+      if (prewarmed) return;
+      prewarmed = true;
+      shots.forEach((shot) => {
+        hydrateShot(shot);
+      });
+    }
+
+    // Prewarm well before user reaches #showcase, plus idle fallback & pointer/focus intent
+    if (showcaseSection && "IntersectionObserver" in window) {
+      const prewarmIo = new IntersectionObserver(
+        (entries) => {
+          if (entries.some((e) => e.isIntersecting)) {
+            prewarmAllShots();
+            prewarmIo.disconnect();
+          }
+        },
+        { rootMargin: "700px 0px" }
+      );
+      prewarmIo.observe(showcaseSection);
+    }
+
+    const scheduleIdlePrewarm = () => {
+      if ("requestIdleCallback" in window) {
+        window.requestIdleCallback(prewarmAllShots, { timeout: 2200 });
+      } else {
+        window.setTimeout(prewarmAllShots, 900);
+      }
+    };
+    if (document.readyState === "complete") {
+      scheduleIdlePrewarm();
+    } else {
+      window.addEventListener("load", scheduleIdlePrewarm, { once: true });
+    }
+
+    screenTabsWrap.addEventListener("pointerenter", prewarmAllShots, { once: true, passive: true });
+    screenTabsWrap.addEventListener("focusin", prewarmAllShots, { once: true });
+
+    function activateShot(targetKey) {
+      shots.forEach((shot) => {
+        const active = shot.dataset.screen === targetKey;
+        shot.classList.toggle("is-active", active);
+        shot.setAttribute("aria-hidden", String(!active));
+      });
+    }
+
+    function selectScreen(tab) {
+      const key = tab.dataset.target;
+      const targetShot = key ? shotMap.get(key) : null;
+      if (!targetShot) return;
+
       sTabs.forEach((t) => {
         const active = t === tab;
         t.setAttribute("aria-selected", String(active));
         t.tabIndex = active ? 0 : -1;
       });
-      if (showcasePanel && tab.id) showcasePanel.setAttribute("aria-labelledby", tab.id);
-      if (phoneImg.getAttribute("src") === src) return;
-      window.clearTimeout(imgTimer);
-      if (!animate || reducedMotion) {
-        phoneImg.src = src;
-        phoneImg.alt = alt;
+      if (tab.id) showcasePanel.setAttribute("aria-labelledby", tab.id);
+      if (targetShot.classList.contains("is-active")) return;
+
+      prewarmAllShots();
+      const seq = ++switchSeq;
+      const img = targetShot.querySelector("img");
+      if (img && img.complete && img.naturalWidth > 0) {
+        activateShot(key);
         return;
       }
-      phoneImg.classList.add("is-switching");
-      imgTimer = window.setTimeout(() => {
-        phoneImg.src = src;
-        phoneImg.alt = alt;
-        phoneImg.classList.remove("is-switching");
-      }, 110);
+      hydrateShot(targetShot).then(() => {
+        if (seq === switchSeq) activateShot(key);
+      });
     }
 
     sTabs.forEach((tab, idx) => {
       tab.tabIndex = idx === 0 ? 0 : -1;
-      tab.addEventListener("click", () => selectScreen(tab, true));
+      tab.addEventListener("click", () => selectScreen(tab));
       tab.addEventListener("keydown", (e) => {
         if (e.key === "ArrowDown" || e.key === "ArrowRight") {
           e.preventDefault();
           const next = sTabs[(idx + 1) % sTabs.length];
           next.focus();
-          selectScreen(next, true);
+          selectScreen(next);
         } else if (e.key === "ArrowUp" || e.key === "ArrowLeft") {
           e.preventDefault();
           const prev = sTabs[(idx - 1 + sTabs.length) % sTabs.length];
           prev.focus();
-          selectScreen(prev, true);
+          selectScreen(prev);
         } else if (e.key === "Home") {
           e.preventDefault();
           sTabs[0].focus();
-          selectScreen(sTabs[0], true);
+          selectScreen(sTabs[0]);
         } else if (e.key === "End") {
           e.preventDefault();
           sTabs[sTabs.length - 1].focus();
-          selectScreen(sTabs[sTabs.length - 1], true);
+          selectScreen(sTabs[sTabs.length - 1]);
         }
       });
     });

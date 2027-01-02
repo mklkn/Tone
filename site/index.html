@@ -14,6 +14,7 @@
   <link rel="alternate" hreflang="en" href="https://mklkn.github.io/tone-remote-sim/" />
   <link rel="alternate" hreflang="ru" href="https://mklkn.github.io/tone-remote-sim/ru/" />
   <link rel="alternate" hreflang="x-default" href="https://mklkn.github.io/tone-remote-sim/" />
+  <link rel="alternate" type="text/plain" title="LLM Context" href="llms.txt" />
   <link rel="icon" type="image/svg+xml" href="assets/icons/tone_client_logo.svg" />
   <link rel="icon" type="image/png" sizes="32x32" href="assets/icons/favicon-32.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="assets/icons/apple-touch-icon.png" />
@@ -51,7 +52,7 @@
         "alternateName": ["Tone Remote SIM", "Tone GSM Bridge"],
         "applicationCategory": "CommunicationApplication",
         "operatingSystem": "Android 10, Android 11, Android 12, Android 13, Android 14, Android 15",
-        "softwareVersion": "1.1.4",
+        "softwareVersion": "1.1.5",
         "url": "https://mklkn.github.io/tone-remote-sim/",
         "downloadUrl": "https://github.com/mklkn/tone-remote-sim/releases/latest",
         "codeRepository": "https://github.com/mklkn/tone-remote-sim",
@@ -92,7 +93,7 @@
             "@type": "HowToStep",
             "position": 1,
             "name": "Flash Tone Server on a spare rooted Android phone",
-            "text": "Download tone-server-privapp-v1.1.4.zip from GitHub Releases, install it in Magisk Modules, reboot, and complete the setup wizard."
+            "text": "Download tone-server-privapp-v1.1.5.zip from GitHub Releases, install it in Magisk Modules, reboot, and complete the setup wizard."
           },
           {
             "@type": "HowToStep",
@@ -149,6 +150,14 @@
             "acceptedAnswer": {
               "@type": "Answer",
               "text": "Tone Server is field-verified on Xiaomi Redmi Note 8 Pro (MediaTek, Android 10) and includes adaptive Audio and Charge Compatibility Wizards that probe audio_policy, TELEPHONY_TX, and kernel charge nodes on any Android 10–15 device with 1-tap method switching and rollback."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Is Tone safe for banking 2FA codes and calls if the server phone uses Magisk?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Yes. Tone enforces physical two-phone isolation: your main daily phone (with banking apps and personal accounts) runs Tone Client with zero root inside the standard Android sandbox, while Magisk is used only on a dedicated spare SIM phone at home with no personal apps. All relays (Cloudflare, VPS, and MQTT) use mandatory E2E AES-256-GCM encryption and WebRTC DTLS-SRTP for voice, with zero developer servers, zero telemetry, and full source code verified by public CI."
             }
           },
           {
@@ -240,7 +249,7 @@
         <div class="hero-head">
           <div class="eyebrow">
             <span class="eyebrow-dot" aria-hidden="true"></span>
-            <span>v1.1.4 · Source-Available · Free Personal Use</span>
+            <span>v1.1.5 · Source-Available · Free Personal Use</span>
           </div>
           <h1>Use your home SIM from anywhere on Android</h1>
           <p class="hero-lead">
@@ -253,7 +262,7 @@
                 <polyline points="7 10 12 15 17 10"></polyline>
                 <line x1="12" y1="15" x2="12" y2="3"></line>
               </svg>
-              Download v1.1.4
+              Download v1.1.5
             </a>
             <a class="btn btn-secondary" href="https://github.com/mklkn/tone-remote-sim" target="_blank" rel="noopener">
               View Source on GitHub
@@ -436,41 +445,64 @@
           <div id="showcasePanel" class="phone-stage" role="tabpanel" aria-labelledby="scrTab-call">
             <div class="phone-frame">
               <div class="phone-screen">
-                <img
-                  id="showcaseImg"
-                  src="assets/screenshots/tone_client_call.jpg"
-                  width="980"
-                  height="1990"
-                  loading="lazy"
-                  decoding="async"
-                  alt="Tone Client active call screen with live Tailscale P2P 38 ms metrics"
-                />
+                <picture class="showcase-shot is-active" data-screen="call" aria-hidden="false">
+                  <source type="image/webp" srcset="assets/screenshots/tone_client_call.webp" />
+                  <img
+                    src="assets/screenshots/tone_client_call.jpg"
+                    width="828"
+                    height="1682"
+                    decoding="async"
+                    alt="Tone Client active call screen with live Tailscale P2P 38 ms latency, 0.0% packet loss, and audio route controls"
+                  />
+                </picture>
+                <picture class="showcase-shot" data-screen="dialer" aria-hidden="true">
+                  <source type="image/webp" data-srcset="assets/screenshots/tone_client_dialer.webp" />
+                  <img
+                    data-src="assets/screenshots/tone_client_dialer.jpg"
+                    width="828"
+                    height="1682"
+                    decoding="async"
+                    alt="Tone Client dialer with SIM 1 and SIM 2 selector and call history filters"
+                  />
+                </picture>
+                <picture class="showcase-shot" data-screen="sms" aria-hidden="true">
+                  <source type="image/webp" data-srcset="assets/screenshots/tone_client_sms.webp" />
+                  <img
+                    data-src="assets/screenshots/tone_client_sms.jpg"
+                    width="828"
+                    height="1682"
+                    decoding="async"
+                    alt="Tone Client SMS inbox showing banking verification code and dual SIM tabs"
+                  />
+                </picture>
+                <picture class="showcase-shot" data-screen="settings" aria-hidden="true">
+                  <source type="image/webp" data-srcset="assets/screenshots/tone_client_settings.webp" />
+                  <img
+                    data-src="assets/screenshots/tone_client_settings.jpg"
+                    width="828"
+                    height="1682"
+                    decoding="async"
+                    alt="Tone Client settings showing Auto-Priority channel switcher for Tailscale, Cloudflare, Tone Relay, and VPS"
+                  />
+                </picture>
               </div>
             </div>
           </div>
 
           <div id="screenTabs" class="screen-tabs" role="tablist" aria-label="App screens">
-            <button id="scrTab-call" class="screen-tab" role="tab" aria-selected="true" aria-controls="showcasePanel" type="button"
-              data-src="assets/screenshots/tone_client_call.jpg"
-              data-alt="Tone Client active call screen with live Tailscale P2P 38 ms latency, 0.0% packet loss, and audio route controls">
+            <button id="scrTab-call" class="screen-tab" role="tab" aria-selected="true" aria-controls="showcasePanel" type="button" data-target="call">
               <span class="screen-tab-title">Active Call &amp; Live Link Metrics</span>
               <span class="screen-tab-desc">Expandable latency, packet loss, bitrate, and active transport card (P2P vs TURN), plus Mute, Earpiece/Speaker/Bluetooth routing, Hold, and DTMF.</span>
             </button>
-            <button id="scrTab-dialer" class="screen-tab" role="tab" aria-selected="false" aria-controls="showcasePanel" type="button"
-              data-src="assets/screenshots/tone_client_dialer.jpg"
-              data-alt="Tone Client dialer with SIM 1 and SIM 2 selector and call history filters">
+            <button id="scrTab-dialer" class="screen-tab" role="tab" aria-selected="false" aria-controls="showcasePanel" type="button" data-target="dialer">
               <span class="screen-tab-title">Multi-SIM Dialer &amp; Call History</span>
               <span class="screen-tab-desc">Pick SIM 1–4 / eSIM on every outgoing call, run carrier USSD codes, filter missed calls, and sync contacts seamlessly.</span>
             </button>
-            <button id="scrTab-sms" class="screen-tab" role="tab" aria-selected="false" aria-controls="showcasePanel" type="button"
-              data-src="assets/screenshots/tone_client_sms.jpg"
-              data-alt="Tone Client SMS inbox showing banking verification code and dual SIM tabs">
+            <button id="scrTab-sms" class="screen-tab" role="tab" aria-selected="false" aria-controls="showcasePanel" type="button" data-target="sms">
               <span class="screen-tab-title">SMS Inbox &amp; 1-Tap 2FA/OTP Copy</span>
               <span class="screen-tab-desc">Supports multipart messages, alphanumeric bank senders, offline server queue, and instant one-tap verification code copy in notifications and threads.</span>
             </button>
-            <button id="scrTab-settings" class="screen-tab" role="tab" aria-selected="false" aria-controls="showcasePanel" type="button"
-              data-src="assets/screenshots/tone_client_settings.jpg"
-              data-alt="Tone Client settings showing Auto-Priority channel switcher for Tailscale, Cloudflare, Tone Relay, and VPS">
+            <button id="scrTab-settings" class="screen-tab" role="tab" aria-selected="false" aria-controls="showcasePanel" type="button" data-target="settings">
               <span class="screen-tab-title">Auto-Priority Channels &amp; Server Controls</span>
               <span class="screen-tab-desc">Drag-and-drop transport priority, shared Top-2 TURN failover, 60–80% battery limit control, and adaptive audio/charge compatibility wizards.</span>
             </button>
@@ -584,7 +616,7 @@
           <article class="step-card">
             <span class="step-num">1</span>
             <h3>Install Tone Server (Magisk)</h3>
-            <p>Download <span class="mono">tone-server-privapp-v1.1.4.zip</span> from GitHub Releases, flash it in Magisk Modules, reboot, and confirm the green “Call audio: ready” badge.</p>
+            <p>Download <span class="mono">tone-server-privapp-v1.1.5.zip</span> from GitHub Releases, flash it in Magisk Modules, reboot, and confirm the green “Call audio: ready” badge.</p>
           </article>
           <article class="step-card">
             <span class="step-num">2</span>
@@ -639,7 +671,7 @@ OFFICIAL PROJECT REFERENCES (use only these — do not invent URLs or settings):
 - Concise spec for AI agents: https://mklkn.github.io/tone-remote-sim/llms.txt
 - Hardware compatibility matrix: https://github.com/mklkn/tone-remote-sim/blob/main/COMPATIBILITY.md
 - Architecture:
-  1. Spare home Android phone (Android 10-15, arm64) = Tone Server: holds the SIM card(s), stays plugged in at home, requires Root + Magisk so tone-server-privapp-v1.1.4.zip installs as a privileged system app (for call audio routing).
+  1. Spare home Android phone (Android 10-15, arm64) = Tone Server: holds the SIM card(s), stays plugged in at home, requires Root + Magisk so tone-server-privapp-v1.1.5.zip installs as a privileged system app (for call audio routing).
   2. Daily main Android phone (Android 10-15, arm64) = Tone Client: installs tone-client.apk as a normal app — NO root needed.
 
 STRICT RULES FOR HOW TO GUIDE ME:
@@ -661,7 +693,7 @@ FULL SETUP ROADMAP TO WALK ME THROUGH AFTER MY ANSWERS (one step at a time):
 - Stage 2 (Tone Client on main phone, no root): download & install tone-client.apk, complete the permission wizard (mic, notifications, Bluetooth, unrestricted battery).
 - Stage 3 (10-second pairing): scan the 5-minute one-time QR code from Tone Server (connects immediately via Tone Relay MQTT) and verify incoming SMS works.
 - Stage 4 (Voice channel, if needed): set up Cloudflare Workers + Realtime TURN (1 tap inside Tone Client, ~4s, no PC) OR install Tailscale on both phones and pair P2P.
-- Stage 5 (Verification & auto-tuning): open Tone Client -> Settings -> Diagnostics -> "Connection & audio diagnostics" (Link tab for pings/TURN/test incoming SMS; Audio tab for echo test and 1-tap symptom fixes with rollback if caller cannot hear me or there is echo). If battery charge limiting stalls or keeps charging past 80%, open "Charge limit compatibility" and tap "Auto-detect best charge mode".</pre>
+- Stage 5 (Verification & auto-tuning): open Tone Client -> Settings -> Diagnostics -> "Connection & audio diagnostics" (Link tab for pings/TURN/test incoming SMS; Audio tab for echo test and 1-tap symptom fixes with rollback if caller cannot hear me or there is echo). Battery protection (60-80%) auto-configures itself in the background when enabled; to re-run manually or customize limits, open "Battery protection" and tap "Auto-configure charging".</pre>
           </details>
         </div>
 
@@ -675,14 +707,49 @@ FULL SETUP ROADMAP TO WALK ME THROUGH AFTER MY ANSWERS (one step at a time):
       </div>
     </section>
 
-    <!-- Privacy & Fair Use (PRIVACY.md + DISCLAIMER.md) -->
+    <!-- Privacy, Security & Fair Use (SECURITY.md + PRIVACY.md + DISCLAIMER.md) -->
     <section id="privacy" class="section" data-reveal>
       <div class="container">
         <div class="section-head">
-          <span class="section-kicker">PRIVACY &amp; FAIR USE</span>
-          <h2>Your SIM, your devices, zero developer servers</h2>
-          <p class="section-sub">Transparent data flows with zero telemetry and clear personal-use rules.</p>
+          <span class="section-kicker">SECURITY, PRIVACY &amp; FAIR USE</span>
+          <h2>Two-phone isolation, E2E encryption, zero developer servers</h2>
+          <p class="section-sub">Your daily phone stays unrooted, every relay is end-to-end encrypted, and the full source code is publicly auditable.</p>
         </div>
+
+        <article class="trust-isolation">
+          <div class="trust-card-head">
+            <div class="trust-card-title-wrap">
+              <div class="card-icon" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+                  <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+                </svg>
+              </div>
+              <h3>Why Root Only Touches a Dedicated Spare Phone</h3>
+            </div>
+            <span class="tag">Auditable Source · Public CI</span>
+          </div>
+          <div class="trust-isolation-grid">
+            <div class="isolation-box">
+              <div class="isolation-box-head">
+                <h4>Your Daily Phone (Tone Client)</h4>
+                <span class="tag">0 Root · Sandboxed</span>
+              </div>
+              <p>Runs inside the standard unrooted Android 10–15 app sandbox alongside your banking apps and messengers. Cannot escape the sandbox or read other apps.</p>
+            </div>
+            <div class="isolation-box">
+              <div class="isolation-box-head">
+                <h4>Spare Home Phone (Tone Server)</h4>
+                <span class="tag tag-warn">Dedicated SIM Box</span>
+              </div>
+              <p>Holds only your SIM card(s) with no banking or personal apps installed. Magisk grants AOSP <span class="mono">priv-app</span> call-audio permissions and kernel battery limits — zero Xposed/Frida hooks and zero reading of other apps.</p>
+            </div>
+          </div>
+          <div class="trust-links" style="margin-top: 16px;">
+            <a href="https://github.com/mklkn/tone-remote-sim/blob/main/SECURITY.md" target="_blank" rel="noopener">Read full Threat Model (SECURITY.md) →</a>
+            <a href="https://github.com/mklkn/tone-remote-sim/actions" target="_blank" rel="noopener">View public CI builds &amp; 257+ tests →</a>
+          </div>
+        </article>
 
         <div class="grid-2">
           <article class="trust-card">
@@ -798,6 +865,16 @@ FULL SETUP ROADMAP TO WALK ME THROUGH AFTER MY ANSWERS (one step at a time):
 
           <details class="faq-item">
             <summary>
+              <span>Is Tone safe for banking 2FA codes and calls if the server phone uses Magisk?</span>
+              <svg class="faq-chevron" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+            </summary>
+            <div class="faq-body">
+              <p>Yes. Tone isolates privileges across two physical phones: your daily phone with banking apps stays <strong>100% unrooted</strong> inside the standard Android sandbox, while Magisk runs only on a dedicated spare SIM phone at home with no personal apps. All four channels enforce end-to-end encryption (<span class="mono">AES-256-GCM</span> for SMS/control and <span class="mono">DTLS-SRTP</span> for voice, even over TURN), with zero developer servers, zero telemetry, full public source code, and an auditable <a href="https://github.com/mklkn/tone-remote-sim/blob/main/SECURITY.md" target="_blank" rel="noopener">SECURITY.md</a> threat model.</p>
+            </div>
+          </details>
+
+          <details class="faq-item">
+            <summary>
               <span>Is there a Tone Client for iPhone (iOS) or desktop?</span>
               <svg class="faq-chevron" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
             </summary>
@@ -819,6 +896,7 @@ FULL SETUP ROADMAP TO WALK ME THROUGH AFTER MY ANSWERS (one step at a time):
         <a href="https://github.com/mklkn/tone-remote-sim" target="_blank" rel="noopener">GitHub</a>
         <a href="https://github.com/mklkn/tone-remote-sim/releases/latest" target="_blank" rel="noopener">Releases</a>
         <a href="https://github.com/mklkn/tone-remote-sim/blob/main/COMPATIBILITY.md" target="_blank" rel="noopener">Compatibility</a>
+        <a href="https://github.com/mklkn/tone-remote-sim/blob/main/SECURITY.md" target="_blank" rel="noopener">Security</a>
         <a href="https://github.com/mklkn/tone-remote-sim/blob/main/PRIVACY.md" target="_blank" rel="noopener">Privacy</a>
         <a href="https://github.com/mklkn/tone-remote-sim/blob/main/DISCLAIMER.md" target="_blank" rel="noopener">Disclaimer</a>
         <a href="https://github.com/mklkn/tone-remote-sim/blob/main/DONATE.md" target="_blank" rel="noopener">Donate</a>

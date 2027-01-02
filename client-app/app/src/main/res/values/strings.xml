@@ -764,7 +764,13 @@
     <string name="charge_compat_btn_restore_now">Reset charger lock &amp; resume charging</string>
     <string name="charge_compat_btn_invert_sign">Invert current sign (+/-)</string>
     <string name="charge_compat_btn_autotune">Auto-detect best charge mode</string>
+    <string name="charge_compat_btn_autotune_starting">Starting auto-detect on server…</string>
     <string name="charge_compat_btn_autotune_running">Auto-detecting (%1$s)…</string>
+    <string name="charge_compat_autotune_progress_note">Testing kernel charger nodes on server: %1$s</string>
+    <string name="charge_compat_autotune_no_reply">Server did not respond — make sure Tone Server is updated to v1.1.4</string>
+    <string name="charge_compat_autotune_done_discharge">Done: selected %1$s — discharge%2$s</string>
+    <string name="charge_compat_autotune_done_bypass">Done: discharge unavailable, selected %1$s — USB bypass%2$s</string>
+    <string name="charge_compat_autotune_done_none">Auto-detect found no effective charge node on this kernel</string>
     <string name="charge_compat_toast_autotune">Testing charge nodes on server (~15 s)…</string>
     <string name="charge_compat_nodes_count_fmt">%1$d writable nodes · %2$s / %3$s</string>
     <string name="charge_compat_active_node_fmt">Active node: %1$s · %2$s</string>

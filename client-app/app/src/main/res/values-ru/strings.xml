@@ -764,7 +764,13 @@
     <string name="charge_compat_btn_restore_now">Снять блок зарядки и продолжить</string>
     <string name="charge_compat_btn_invert_sign">Инвертировать знак тока (+/-)</string>
     <string name="charge_compat_btn_autotune">Автоподбор узла зарядки</string>
+    <string name="charge_compat_btn_autotune_starting">Запуск автоподбора на сервере…</string>
     <string name="charge_compat_btn_autotune_running">Автоподбор (%1$s)…</string>
+    <string name="charge_compat_autotune_progress_note">Проверяю узлы зарядки на сервере: %1$s</string>
+    <string name="charge_compat_autotune_no_reply">Сервер не ответил — убедитесь, что Tone Server обновлён до v1.1.4</string>
+    <string name="charge_compat_autotune_done_discharge">Готово: выбран %1$s — разряд%2$s</string>
+    <string name="charge_compat_autotune_done_bypass">Готово: разряд недоступен, выбран %1$s — обход USB%2$s</string>
+    <string name="charge_compat_autotune_done_none">Автоподбор не нашёл рабочий узел зарядки на этом ядре</string>
     <string name="charge_compat_toast_autotune">Тестирую узлы зарядки на сервере (~15 с)…</string>
     <string name="charge_compat_nodes_count_fmt">Доступно узлов: %1$d · %2$s / %3$s</string>
     <string name="charge_compat_active_node_fmt">Активный узел: %1$s · %2$s</string>

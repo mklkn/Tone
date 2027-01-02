@@ -170,7 +170,7 @@
       </nav>
       <div class="header-actions">
         <a class="lang-link" href="../" hreflang="en" lang="en" aria-label="Switch to English">EN</a>
-        <button id="themeToggle" class="icon-btn" type="button" aria-label="Переключить тему оформления" aria-pressed="false">
+        <button id="themeToggle" class="icon-btn desktop-theme-btn" type="button" data-theme-toggle aria-label="Переключить тему оформления" aria-pressed="false">
           <svg data-icon-sun width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="12" cy="12" r="4"></circle>
             <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
@@ -203,6 +203,18 @@
         <a href="#privacy">Приватность</a>
         <a href="#faq">FAQ</a>
       </div>
+      <div class="mobile-nav-footer">
+        <button class="mobile-theme-btn" type="button" data-theme-toggle aria-label="Переключить тему оформления" aria-pressed="false" data-label-to-light="Светлая тема" data-label-to-dark="Тёмная тема">
+          <svg data-icon-sun width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+          </svg>
+          <svg data-icon-moon style="display:none" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+          </svg>
+          <span data-theme-label>Светлая тема</span>
+        </button>
+      </div>
     </nav>
   </header>
 
@@ -213,7 +225,7 @@
         <div class="hero-head">
           <div class="eyebrow">
             <span class="eyebrow-dot" aria-hidden="true"></span>
-            <span>v1.1.4 · Открытый код (Source-Available) · Бесплатно для себя</span>
+            <span>v1.1.4 · Source-Available · Бесплатно</span>
           </div>
           <h1>Звонки и SMS с домашней SIM из любой точки мира</h1>
           <p class="hero-lead">
@@ -640,7 +652,7 @@
 
         <div class="compat-callout">
           <p><strong>Запустили на другом Android-сервере?</strong> Посмотрите проверенные модели или отправьте обезличенный JSON-отчёт за 2 минуты.</p>
-          <div class="header-actions">
+          <div class="compat-actions">
             <a class="btn btn-secondary btn-sm" href="https://github.com/mklkn/tone-remote-sim/blob/main/COMPATIBILITY.md" target="_blank" rel="noopener">Таблица совместимости</a>
             <a class="btn btn-primary btn-sm" href="https://github.com/mklkn/tone-remote-sim/issues/new?template=hardware-compatibility.yml" target="_blank" rel="noopener">Отправить отчёт</a>
           </div>

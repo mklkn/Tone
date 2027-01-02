@@ -2690,8 +2690,8 @@ class BridgeService : Service() {
                 }
             }
             "audio.compat_get", "audio.compat_probe", "audio.compat_set", "audio.compat_reset",
-            "charge.compat_get", "charge.compat_probe", "charge.compat_set", "charge.compat_reset",
-            "charge.compat_restore_now" -> {
+            "charge.compat_get", "charge.compat_probe", "charge.compat_autotune",
+            "charge.compat_set", "charge.compat_reset", "charge.compat_restore_now" -> {
                 compat.handleCommand(type, p)
             }
             "call.preconnect_cancel" -> {

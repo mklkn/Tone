@@ -5,6 +5,8 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.os.Handler
+import android.os.Looper
 import android.text.Editable
 import android.text.InputFilter
 import android.text.InputType
@@ -41,6 +43,17 @@ internal class ChargeCompatSheet(
     private var manualExpanded = false
     private var limitsDirty = false
     private var updatingLimitInputs = false
+    private var autoTuneAwaitStart = false
+    private var wasAutoTuning = false
+    private var autoTuneTimeoutNotice: String? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val autoTuneTimeoutTask = Runnable {
+        if (!dismissed && autoTuneAwaitStart) {
+            autoTuneAwaitStart = false
+            autoTuneTimeoutNotice = activity.getString(R.string.charge_compat_autotune_no_reply)
+            updateLive()
+        }
+    }
     private val symptomTiles = LinkedHashMap<String, CompatSheetUi.SymptomTile>()
 
     private lateinit var rootView: LinearLayout
@@ -56,6 +69,7 @@ internal class ChargeCompatSheet(
     private lateinit var tvProfileSummary: TextView
     private lateinit var tvNodesSummary: TextView
     private lateinit var btnAutoTune: MaterialButton
+    private lateinit var tvAutoTuneNote: TextView
     private lateinit var btnRollback: MaterialButton
 
     fun show(): BottomSheetDialog {
@@ -355,7 +369,7 @@ internal class ChargeCompatSheet(
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 (46 * d).toInt()
-            ).apply { bottomMargin = (14 * d).toInt() }
+            ).apply { bottomMargin = (8 * d).toInt() }
             MotionTokens.attachPressSquash(this, 0.97f)
             setOnClickListener {
                 if (!ClientService.phoneOnline) {
@@ -364,6 +378,13 @@ internal class ChargeCompatSheet(
                     return@setOnClickListener
                 }
                 val ok = ClientService.instance?.requestChargeCompatAutoTune() == true
+                if (ok) {
+                    autoTuneAwaitStart = true
+                    autoTuneTimeoutNotice = null
+                    mainHandler.removeCallbacks(autoTuneTimeoutTask)
+                    mainHandler.postDelayed(autoTuneTimeoutTask, 8_000L)
+                    updateLive()
+                }
                 Toast.makeText(
                     activity,
                     activity.getString(if (ok) R.string.charge_compat_toast_autotune else R.string.toast_server_offline),
@@ -372,6 +393,25 @@ internal class ChargeCompatSheet(
             }
         }
         root.addView(btnAutoTune)
+
+        tvAutoTuneNote = TextView(activity).apply {
+            textSize = 12f
+            fontFeatureSettings = "tnum"
+            setLineSpacing(0f, 1.3f)
+            setTextColor(onSurfaceMuted)
+            setPadding((12 * d).toInt(), (9 * d).toInt(), (12 * d).toInt(), (9 * d).toInt())
+            background = GradientDrawable().apply {
+                setColor(ContextCompat.getColor(activity, R.color.surface_high))
+                setStroke((1 * d).toInt().coerceAtLeast(1), outlineColor)
+                cornerRadius = 12 * d
+            }
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = (14 * d).toInt() }
+        }
+        root.addView(tvAutoTuneNote)
 
         CompatSheetUi.addSymptomGrid(
             activity = activity,
@@ -439,12 +479,14 @@ internal class ChargeCompatSheet(
 
     fun dismiss() {
         dismissed = true
+        mainHandler.removeCallbacks(autoTuneTimeoutTask)
         runCatching { dialog?.dismiss() }
         dialog = null
     }
 
     fun markDismissed() {
         dismissed = true
+        mainHandler.removeCallbacks(autoTuneTimeoutTask)
         dialog = null
     }
 
@@ -595,15 +637,30 @@ internal class ChargeCompatSheet(
         val rawPart = st?.rawCurrentValue?.let { " · raw=$it" }.orEmpty()
         tvProfileSummary.text = "${cur.shortSummary()}\nActive node: $activeNode$rawPart"
         val autoTuning = st?.autoTuneRunning == true
-        btnAutoTune.isEnabled = ClientService.phoneOnline && !autoTuning
-        btnAutoTune.alpha = if (btnAutoTune.isEnabled) 1f else 0.6f
-        btnAutoTune.text = if (autoTuning) {
-            activity.getString(
+        val rawTuneStatus = st?.autoTuneStatus.orEmpty()
+        if (autoTuning) {
+            autoTuneAwaitStart = false
+            autoTuneTimeoutNotice = null
+            wasAutoTuning = true
+            mainHandler.removeCallbacks(autoTuneTimeoutTask)
+        } else if (rawTuneStatus.startsWith("done|") && (wasAutoTuning || autoTuneAwaitStart)) {
+            autoTuneAwaitStart = false
+            wasAutoTuning = false
+            autoTuneTimeoutNotice = null
+            mainHandler.removeCallbacks(autoTuneTimeoutTask)
+            Toast.makeText(activity, formatAutoTuneResult(rawTuneStatus), Toast.LENGTH_LONG).show()
+        }
+
+        val busyTuning = autoTuning || autoTuneAwaitStart
+        btnAutoTune.isEnabled = ClientService.phoneOnline && !busyTuning
+        btnAutoTune.alpha = if (btnAutoTune.isEnabled) 1f else 0.65f
+        btnAutoTune.text = when {
+            autoTuning -> activity.getString(
                 R.string.charge_compat_btn_autotune_running,
-                st?.autoTuneStatus?.ifBlank { "…" } ?: "…"
+                rawTuneStatus.ifBlank { "…" }
             )
-        } else {
-            activity.getString(R.string.charge_compat_btn_autotune)
+            autoTuneAwaitStart -> activity.getString(R.string.charge_compat_btn_autotune_starting)
+            else -> activity.getString(R.string.charge_compat_btn_autotune)
         }
 
         val writableLabels = caps?.writableNodes()?.joinToString(", ") { node ->
@@ -620,6 +677,27 @@ internal class ChargeCompatSheet(
             activity.getString(R.string.charge_compat_writable_nodes_fmt, writableLabels)
         } else {
             activity.getString(R.string.charge_compat_no_nodes_found)
+        }
+
+        val noteText = when {
+            autoTuning -> activity.getString(R.string.charge_compat_autotune_progress_note, rawTuneStatus.ifBlank { "…" })
+            autoTuneAwaitStart -> activity.getString(R.string.charge_compat_btn_autotune_starting)
+            !autoTuneTimeoutNotice.isNullOrBlank() -> autoTuneTimeoutNotice
+            rawTuneStatus.startsWith("done|") -> {
+                val head = formatAutoTuneResult(rawTuneStatus)
+                if (writableLabels.isNotBlank()) "$head\n$writableLabels" else head
+            }
+            else -> null
+        }
+        if (noteText != null) {
+            tvAutoTuneNote.visibility = View.VISIBLE
+            tvAutoTuneNote.text = noteText
+            val isWarn = !autoTuneTimeoutNotice.isNullOrBlank() || rawTuneStatus.startsWith("done|none") || rawTuneStatus.startsWith("done|error")
+            tvAutoTuneNote.setTextColor(
+                ContextCompat.getColor(activity, if (isWarn) R.color.sim2 else R.color.on_surface)
+            )
+        } else {
+            tvAutoTuneNote.visibility = View.GONE
         }
 
         val sym = selectedSymptom
@@ -810,6 +888,19 @@ internal class ChargeCompatSheet(
         ChargeCompatConstants.REASON_POLARITY_INVERTED,
         ChargeCompatConstants.REASON_POLARITY_NORMAL -> activity.getString(R.string.charge_compat_detail_polarity)
         else -> activity.getString(R.string.charge_compat_detail_generic)
+    }
+
+    private fun formatAutoTuneResult(rawStatus: String): String {
+        val parts = rawStatus.split('|')
+        val outcome = parts.getOrNull(1).orEmpty()
+        val node = parts.getOrNull(2).orEmpty().ifBlank { "auto" }
+        val ma = parts.getOrNull(3).orEmpty()
+        val maSuffix = if (ma.isNotBlank()) " ($ma mA)" else ""
+        return when (outcome) {
+            "discharge" -> activity.getString(R.string.charge_compat_autotune_done_discharge, node, maSuffix)
+            "bypass" -> activity.getString(R.string.charge_compat_autotune_done_bypass, node, maSuffix)
+            else -> activity.getString(R.string.charge_compat_autotune_done_none)
+        }
     }
 
     private fun copyAnonymizedReport() {

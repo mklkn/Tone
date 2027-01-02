@@ -817,5 +817,66 @@ class AudioAndChargeCompatTest {
         val idxCurrentCmdDis = disScript.indexOf("current_cmd#discharge")
         assertTrue(idxPowerPath in 0 until idxInputSuspend)
         assertTrue(idxInputSuspend in 0 until idxCurrentCmdDis)
+
+        // 5. Phone stuck at 100% in idle bypass (-1 mA) cleanly restores & upgrades idle->discharge!
+        var restoreAt100 = 0
+        val stuck100Ctrl = ChargeLimitController(
+            isEnabled = { true },
+            setEnabledConfig = {},
+            initialPaused = true,
+            initialMode = "idle",
+            initialLastTarget = "current_cmd",
+            setCharging = { enabled, skip, pref, mode ->
+                if (!enabled && mode == ChargeControlMode.DISCHARGE) {
+                    val chosen = if (pref != null && pref !in skip) pref else "en_power_path"
+                    true to chosen
+                } else {
+                    true to (pref ?: "current_cmd")
+                }
+            },
+            isDischargingNow = { true },
+            restoreAllCharging = {
+                restoreAt100++
+                true to "restored"
+            },
+            currentReadingProvider = { -1 to CurrentFlow.IDLE_BYPASS },
+            delayFn = {}
+        )
+        stuck100Ctrl.check(batteryPct = 100, plugged = true, activelyCharging = false)
+        assertEquals(1, restoreAt100)
+        assertEquals("discharge", stuck100Ctrl.mode)
+        assertEquals("en_power_path", stuck100Ctrl.lastTarget)
+
+        // 6. Stale preferredNodeId that only holds bypass falls through to next discharge node (en_power_path) before IDLE.
+        var activeStaleNode: String? = null
+        val stalePrefCtrl = ChargeLimitController(
+            isEnabled = { true },
+            setEnabledConfig = {},
+            setCharging = { enabled, skip, pref, mode ->
+                if (!enabled && mode == ChargeControlMode.DISCHARGE) {
+                    val chosen = when {
+                        pref != null && pref !in skip -> pref
+                        "en_power_path" !in skip -> "en_power_path"
+                        else -> return@ChargeLimitController false to "none"
+                    }
+                    activeStaleNode = chosen
+                    true to chosen
+                } else {
+                    true to (pref ?: "current_cmd")
+                }
+            },
+            isDischargingNow = { activeStaleNode == "en_power_path" },
+            profileProvider = { ChargeControlProfile(strategy = ChargeCompatConstants.STRATEGY_AUTO, preferredNodeId = "current_cmd#discharge") },
+            delayFn = {}
+        )
+        stalePrefCtrl.check(batteryPct = 100, plugged = true, activelyCharging = true)
+        assertEquals("discharge", stalePrefCtrl.mode)
+        assertEquals("en_power_path", stalePrefCtrl.lastTarget)
+
+        // 7. Physical VBUS disconnect during autotune classifies as "discharge" even before fuel gauge settles.
+        assertEquals(
+            "discharge",
+            ChargeCompatEngine.classifyAutoTuneOutcome(CurrentFlow.IDLE_BYPASS, 0, vbusDisconnected = true)
+        )
     }
 }

@@ -179,6 +179,17 @@ class ChargeLimitController(
         if (!enabled && !wasPaused) {
             mode = ""
         }
+        if (enabled && (wasPaused || lastTarget != null)) {
+            val allFn = restoreAllCharging
+            if (allFn != null) {
+                runCatching { allFn.invoke() }
+                paused = false
+                mode = ""
+                lastTarget = null
+                save()
+                delayFn(350L)
+            }
+        }
         checkLocked(batteryPct, plugged, activelyCharging, prevModeOverride = if (!enabled) prevMode else null)
         if (enabled) {
             if (unsupported) {
@@ -461,7 +472,11 @@ class ChargeLimitController(
             if (profile.strategy != ChargeCompatConstants.STRATEGY_BYPASS) {
                 // Prefer true VBUS input-suspend (discharge upper -> lower while plugged), verified via current_now/status.
                 val prefDis = preferredForPause ?: (if (mode == "discharge") lastTarget else null)
-                val disTarget = tryVerifiedDischarge(prefDis)
+                var disTarget = tryVerifiedDischarge(prefDis)
+                if (disTarget == null && prefDis != null) {
+                    // If a stale preferred node didn't discharge, try the next available discharge node before falling back to bypass.
+                    disTarget = tryVerifiedDischarge(null)
+                }
                 if (disTarget != null) {
                     paused = true
                     mode = "discharge"
@@ -496,10 +511,16 @@ class ChargeLimitController(
             }
         } else if (paused == true && mode == "idle" && batteryPct > lowerLimit && !effectiveActivelyCharging) {
             if (profile.strategy != ChargeCompatConstants.STRATEGY_BYPASS &&
-                plugged && batteryPct in (lowerLimit + 5)..upperLimit && ineffectiveDischargeTargets.isEmpty() && !idleUpgradeAttempted
+                plugged && batteryPct >= lowerLimit + 5 && ineffectiveDischargeTargets.isEmpty() && !idleUpgradeAttempted
             ) {
                 idleUpgradeAttempted = true
+                val allFn = restoreAllCharging
+                if (allFn != null) {
+                    runCatching { allFn.invoke() }
+                    delayFn(350L)
+                }
                 val disTarget = tryVerifiedDischarge(preferredFromProfile)
+                    ?: if (preferredFromProfile != null) tryVerifiedDischarge(null) else null
                 if (disTarget != null) {
                     mode = "discharge"
                     restoreControlMode = ChargeControlMode.DISCHARGE
@@ -507,6 +528,11 @@ class ChargeLimitController(
                     save()
                     onLog("Charge limit upgraded idle->discharge: $batteryPct% ($disTarget)")
                     return
+                }
+                // Re-engage idle node if discharge upgrade wasn't supported after clean restore.
+                if (allFn != null) {
+                    val (reIdleOk, reIdleTarget) = setCharging(false, ineffectiveChargeTargets, lastTarget, ChargeControlMode.IDLE)
+                    if (reIdleOk) lastTarget = reIdleTarget
                 }
             }
             // Some kernels (e.g. MediaTek) drain the battery even on an IDLE sysfs node — report honest discharge mode

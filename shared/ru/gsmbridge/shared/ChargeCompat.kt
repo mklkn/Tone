@@ -463,8 +463,12 @@ object ChargeCompatEngine {
         return consecutiveStallTicks >= 2
     }
 
-    fun classifyAutoTuneOutcome(flow: CurrentFlow, normalizedMa: Int?): String = when {
-        flow == CurrentFlow.DISCHARGING || (normalizedMa != null && normalizedMa <= -ACTIVE_FLOW_THRESHOLD_MA) -> "discharge"
+    fun classifyAutoTuneOutcome(
+        flow: CurrentFlow,
+        normalizedMa: Int?,
+        vbusDisconnected: Boolean = false
+    ): String = when {
+        flow == CurrentFlow.DISCHARGING || (normalizedMa != null && normalizedMa <= -ACTIVE_FLOW_THRESHOLD_MA) || vbusDisconnected -> "discharge"
         flow == CurrentFlow.IDLE_BYPASS || (normalizedMa != null && normalizedMa in (-ACTIVE_FLOW_THRESHOLD_MA + 1)..STALL_MAX_CHARGE_MA) -> "bypass"
         flow == CurrentFlow.CHARGING -> "ineffective"
         else -> "unknown"

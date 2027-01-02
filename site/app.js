@@ -2,8 +2,8 @@
   const root = document.documentElement;
   const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-  // 1. Theme toggle (dark-first brand default, persisted in localStorage)
-  const themeBtn = document.getElementById("themeToggle");
+  // 1. Theme toggle (dark-first brand default, synced across desktop header & mobile menu)
+  const themeBtns = Array.from(document.querySelectorAll("[data-theme-toggle]"));
   const metaTheme = document.querySelector('meta[name="theme-color"]');
   const savedTheme = (() => {
     try { return localStorage.getItem("tone-theme"); } catch { return null; }
@@ -12,24 +12,29 @@
   function applyTheme(theme) {
     root.setAttribute("data-theme", theme);
     if (metaTheme) metaTheme.setAttribute("content", theme === "light" ? "#f4f7fa" : "#0c131d");
-    if (themeBtn) {
-      const isLight = theme === "light";
-      themeBtn.setAttribute("aria-pressed", String(isLight));
-      const moon = themeBtn.querySelector("[data-icon-moon]");
-      const sun = themeBtn.querySelector("[data-icon-sun]");
+    const isLight = theme === "light";
+    themeBtns.forEach((btn) => {
+      btn.setAttribute("aria-pressed", String(isLight));
+      const moon = btn.querySelector("[data-icon-moon]");
+      const sun = btn.querySelector("[data-icon-sun]");
+      const label = btn.querySelector("[data-theme-label]");
       if (moon) moon.style.display = isLight ? "block" : "none";
       if (sun) sun.style.display = isLight ? "none" : "block";
-    }
+      if (label) {
+        const nextText = isLight ? btn.dataset.labelToDark : btn.dataset.labelToLight;
+        if (nextText) label.textContent = nextText;
+      }
+    });
   }
 
   applyTheme(savedTheme === "light" ? "light" : "dark");
-  if (themeBtn) {
-    themeBtn.addEventListener("click", () => {
+  themeBtns.forEach((btn) => {
+    btn.addEventListener("click", () => {
       const next = root.getAttribute("data-theme") === "light" ? "dark" : "light";
       applyTheme(next);
       try { localStorage.setItem("tone-theme", next); } catch { /* ignore */ }
     });
-  }
+  });
 
   // 2. Interactive 4-Channel Sliding-Pill Switcher
   const channelTabsWrap = document.getElementById("channelTabs");

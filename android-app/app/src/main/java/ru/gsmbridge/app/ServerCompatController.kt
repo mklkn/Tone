@@ -245,17 +245,24 @@ internal class ServerCompatController(
                             )
                             config.chargeCapabilities = caps
                             config.chargeControlProfile = bestProfile
+                            val bestNode = caps.availableNodes.firstOrNull { it.id == bestProfile.preferredNodeId }
+                            val resultTag = if (bestNode != null) {
+                                val maStr = bestNode.measuredMa?.let { m -> if (m > 0) "+$m" else "$m" } ?: ""
+                                "done|${bestNode.verifiedOutcome}|${bestNode.shortLabel()}|$maStr"
+                            } else {
+                                "done|none||"
+                            }
                             val b = readBatterySnapshot()
                             chargeLimitProvider().onProfileChanged(b.pct, b.plugged, b.activelyCharging)
-                            emitLog("Charge compat auto-tune selected: ${bestProfile.shortSummary()}")
+                            emitLog("Charge compat auto-tune selected: ${bestProfile.shortSummary()} ($resultTag)")
                             chargeAutoTuneRunning = false
-                            chargeAutoTuneStatus = ""
+                            chargeAutoTuneStatus = resultTag
                             sendChargeCompatState(applied = true)
                             sendPeer("phone.telemetry", buildTelemetry(b))
                         } catch (t: Throwable) {
                             emitLog("Charge compat auto-tune failed: ${t.message ?: t.javaClass.simpleName}")
                             chargeAutoTuneRunning = false
-                            chargeAutoTuneStatus = ""
+                            chargeAutoTuneStatus = "done|error||"
                             sendChargeCompatState()
                         }
                     }

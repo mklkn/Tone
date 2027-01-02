@@ -27,7 +27,8 @@ data class BatteryCurrentReading(
     val detectedUnit: String,
     val detectedPolarity: String,
     val source: String,
-    val learnedPolarity: String = ChargeCompatConstants.POLARITY_UNKNOWN
+    val learnedPolarity: String = ChargeCompatConstants.POLARITY_UNKNOWN,
+    val plugged: Boolean? = null
 )
 
 object RootHelper {
@@ -417,7 +418,8 @@ object RootHelper {
             detectedUnit = observedCurrentUnit,
             detectedPolarity = detectedPolarity(),
             source = source,
-            learnedPolarity = learnedPolarity()
+            learnedPolarity = learnedPolarity(),
+            plugged = plugged
         )
     }
 
@@ -522,7 +524,11 @@ object RootHelper {
         delayFn: suspend (Long) -> Unit = { kotlinx.coroutines.delay(it) },
         onProgress: (tested: Int, total: Int, nodeLabel: String) -> Unit = { _, _, _ -> }
     ): Pair<ChargeCapabilities, ChargeControlProfile> {
-        val initialCaps = probeChargeCapabilities(context, profile, chargeLimitPaused = false)
+        val evalProfile = profile.copy(
+            currentUnitScale = ChargeCompatConstants.UNIT_AUTO,
+            currentPolarity = ChargeCompatConstants.POLARITY_AUTO
+        )
+        val initialCaps = probeChargeCapabilities(context, evalProfile, chargeLimitPaused = false)
         val candidates = initialCaps.writableNodes().take(8)
         if (candidates.isEmpty()) {
             return initialCaps to ChargeCompatEngine.pickBestAutoTuneProfile(initialCaps.availableNodes, profile)
@@ -531,6 +537,7 @@ object RootHelper {
         try {
             restoreAllChargingNodes()
             delayFn(500L)
+            val baselinePlugged = readBatteryCurrentSnapshot(context, evalProfile, chargeLimitPaused = false).plugged
             candidates.forEachIndexed { idx, node ->
                 onProgress(idx + 1, candidates.size, node.shortLabel())
                 restoreAllChargingNodes()
@@ -540,12 +547,13 @@ object RootHelper {
                     testedById[node.id] = "failed" to null
                 } else {
                     delayFn(2_000L)
-                    var snap = readBatteryCurrentSnapshot(context, profile, chargeLimitPaused = true)
+                    var snap = readBatteryCurrentSnapshot(context, evalProfile, chargeLimitPaused = true)
                     if (snap.flow != CurrentFlow.DISCHARGING) {
                         delayFn(1_800L)
-                        snap = readBatteryCurrentSnapshot(context, profile, chargeLimitPaused = true)
+                        snap = readBatteryCurrentSnapshot(context, evalProfile, chargeLimitPaused = true)
                     }
-                    val outcome = ChargeCompatEngine.classifyAutoTuneOutcome(snap.flow, snap.normalizedMa)
+                    val vbusCut = baselinePlugged == true && snap.plugged == false
+                    val outcome = ChargeCompatEngine.classifyAutoTuneOutcome(snap.flow, snap.normalizedMa, vbusDisconnected = vbusCut)
                     testedById[node.id] = outcome to snap.normalizedMa
                 }
             }
@@ -564,7 +572,7 @@ object RootHelper {
             availableNodes = updatedNodes,
             probedAtMs = System.currentTimeMillis()
         )
-        val bestProfile = ChargeCompatEngine.pickBestAutoTuneProfile(updatedNodes, profile)
+        val bestProfile = ChargeCompatEngine.pickBestAutoTuneProfile(updatedNodes, evalProfile)
         return updatedCaps to bestProfile
     }
 }

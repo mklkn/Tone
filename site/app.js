@@ -215,4 +215,58 @@
     );
     revealEls.forEach((el) => io.observe(el));
   }
+
+  // 5. One-click copy for AI-agent setup prompt (with clipboard fallback & live-region status)
+  const copyPromptBtn = document.getElementById("copyAgentPrompt");
+  const promptTextEl = document.getElementById("agentPromptText");
+  const copyStatusEl = document.getElementById("copyPromptStatus");
+
+  if (copyPromptBtn && promptTextEl) {
+    let resetTimer = 0;
+    const labelEl = copyPromptBtn.querySelector("[data-copy-label]");
+    const iconCopy = copyPromptBtn.querySelector("[data-icon-copy]");
+    const iconCheck = copyPromptBtn.querySelector("[data-icon-check]");
+    const defaultLabel = labelEl ? labelEl.textContent : copyPromptBtn.textContent;
+    const copiedLabel = copyPromptBtn.dataset.copiedLabel || "Copied!";
+
+    async function copyText(text) {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+        return;
+      }
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      document.body.removeChild(ta);
+    }
+
+    copyPromptBtn.addEventListener("click", async () => {
+      const text = (promptTextEl.textContent || "").trim();
+      if (!text) return;
+      try {
+        await copyText(text);
+        copyPromptBtn.setAttribute("data-copied", "true");
+        if (labelEl) labelEl.textContent = copiedLabel;
+        if (iconCopy) iconCopy.style.display = "none";
+        if (iconCheck) iconCheck.style.display = "block";
+        if (copyStatusEl) copyStatusEl.textContent = copiedLabel;
+        window.clearTimeout(resetTimer);
+        resetTimer = window.setTimeout(() => {
+          copyPromptBtn.removeAttribute("data-copied");
+          if (labelEl) labelEl.textContent = defaultLabel;
+          if (iconCopy) iconCopy.style.display = "block";
+          if (iconCheck) iconCheck.style.display = "none";
+          if (copyStatusEl) copyStatusEl.textContent = "";
+        }, 2600);
+      } catch {
+        const preview = copyPromptBtn.closest(".agent-callout")?.querySelector(".prompt-preview");
+        if (preview) preview.open = true;
+      }
+    });
+  }
 })();

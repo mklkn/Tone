@@ -7,6 +7,7 @@
   <meta name="description" content="Turn a spare rooted Android phone into a silent 24/7 Remote SIM server. Make GSM voice calls over WebRTC, receive banking 2FA SMS/OTP, and run USSD anywhere with E2E AES-256-GCM encryption and zero roaming fees." />
   <meta name="keywords" content="remote SIM Android, self-hosted GSM gateway, Android SMS forwarder OTP, WebRTC GSM bridge, GoIP alternative, Asterisk GSM alternative, Magisk remote SIM, banking 2FA roaming" />
   <meta name="robots" content="index, follow, max-image-preview:large" />
+  <meta name="google-site-verification" content="0V4aG_I6co_P_j61KlkUPoMVJYo2BtU3mkxKqtWEAGE" />
   <meta name="theme-color" content="#0c131d" />
 
   <link rel="canonical" href="https://mklkn.github.io/tone-remote-sim/" />
@@ -160,7 +161,7 @@
   <header class="site-header">
     <div class="container header-inner">
       <a class="brand" href="./" aria-label="Tone Remote SIM Home">
-        <img src="assets/icons/tone_client_logo.svg" width="28" height="28" alt="" />
+        <img src="assets/icons/tone_client_logo.svg" width="36" height="36" alt="" />
         <span translate="no">Tone</span>
       </a>
       <nav class="nav-links" aria-label="Primary navigation">
@@ -552,12 +553,141 @@
           </article>
         </div>
 
+        <div class="agent-callout">
+          <div class="agent-callout-top">
+            <div class="agent-callout-copy">
+              <div class="agent-callout-icon" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="4 17 10 11 4 5"></polyline>
+                  <line x1="12" y1="19" x2="20" y2="19"></line>
+                </svg>
+              </div>
+              <div>
+                <h3>New to this? Set up Tone with an AI agent</h3>
+                <p>Copy this ready-made setup prompt and paste it into any AI agent (ChatGPT, Claude, Gemini, Cursor, Codex, etc.). It will ask about your phones and walk you through every step from scratch in plain language.</p>
+              </div>
+            </div>
+            <button id="copyAgentPrompt" class="btn btn-primary agent-copy-btn" type="button" data-copied-label="Copied! Paste into your AI agent">
+              <svg data-icon-copy width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+              </svg>
+              <svg data-icon-check style="display:none" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="20 6 9 17 4 12"></polyline>
+              </svg>
+              <span data-copy-label>Copy AI agent setup prompt</span>
+            </button>
+            <span id="copyPromptStatus" class="sr-only" aria-live="polite"></span>
+          </div>
+
+          <details class="prompt-preview">
+            <summary>
+              <span>Preview prompt text</span>
+              <svg class="faq-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+            </summary>
+            <pre id="agentPromptText" class="prompt-code">You are my personal step-by-step setup assistant for Tone (Remote SIM for Android).
+Assume I am a complete beginner with zero prior knowledge of root, Magisk, WebRTC, Tailscale, Cloudflare, or ADB.
+
+OFFICIAL PROJECT REFERENCES (use only these — do not invent URLs or settings):
+- GitHub repo: https://github.com/mklkn/tone-remote-sim
+- Latest releases: https://github.com/mklkn/tone-remote-sim/releases/latest
+- Concise spec for AI agents: https://mklkn.github.io/tone-remote-sim/llms.txt
+- Hardware compatibility matrix: https://github.com/mklkn/tone-remote-sim/blob/main/COMPATIBILITY.md
+- Architecture:
+  1. Spare home Android phone (Android 10-15, arm64) = Tone Server: holds the SIM card(s), stays plugged in at home, requires Root + Magisk so tone-server-privapp-v1.1.4.zip installs as a privileged system app (for call audio routing).
+  2. Daily main Android phone (Android 10-15, arm64) = Tone Client: installs tone-client.apk as a normal app — NO root needed.
+
+STRICT RULES FOR HOW TO GUIDE ME:
+1. Plain language: explain any technical term simply in one short sentence when it first appears.
+2. ONE step per message: give me only the next concrete action, tell me what I should see on screen, and wait for my reply before moving on.
+3. If you have web access, check https://mklkn.github.io/tone-remote-sim/llms.txt and the latest GitHub release tag first so file names are up to date.
+4. If you are a local coding/terminal AI agent with ADB access, ask for my permission before running any command and explain what each command does first.
+5. Security & privacy: NEVER ask me to paste private encryption keys, Cloudflare API tokens, passwords, or real banking OTP codes into this chat. Remind me that Tone is strictly for personal use with my own SIM cards and devices.
+
+START NOW — greet me briefly and ask these 4 simple questions before giving any steps:
+1. What are the exact models and Android versions of my spare phone (for the SIM card at home) and my main daily phone?
+2. Does the spare phone already have Root / Magisk installed? (If not, do I have a Windows/Mac/Linux PC and a USB cable?)
+3. Do I only need SMS / banking 2FA codes, or two-way GSM voice calls too?
+4. For voice calls anywhere, would I prefer the easiest 1-tap Cloudflare Workers + free 1,000 GB/month TURN setup inside the app, Tailscale VPN (P2P), or my own VPS?
+
+FULL SETUP ROADMAP TO WALK ME THROUGH AFTER MY ANSWERS (one step at a time):
+- Stage 0 (only if spare phone has no root): guide bootloader unlock + Magisk safely for my exact phone model, warning to back up data first.
+- Stage 1 (Tone Server on spare phone): download tone-server-privapp-*.zip from Releases, install in Magisk -> Modules -> reboot, finish the Setup Wizard, confirm the green "Call audio: ready" status, disable OEM battery killers, and turn on "Charge to 80%" (60-80%) for 24/7 battery safety.
+- Stage 2 (Tone Client on main phone, no root): download & install tone-client.apk, complete the permission wizard (mic, notifications, Bluetooth, unrestricted battery).
+- Stage 3 (10-second pairing): scan the 5-minute one-time QR code from Tone Server (connects immediately via Tone Relay MQTT) and verify incoming SMS works.
+- Stage 4 (Voice channel, if needed): set up Cloudflare Workers + Realtime TURN (1 tap inside Tone Client, ~4s, no PC) OR install Tailscale on both phones and pair P2P.
+- Stage 5 (Verification & auto-tuning): open Tone Client -> Settings -> Diagnostics -> "Connection & audio diagnostics" (Link tab for pings/TURN/test incoming SMS; Audio tab for echo test and 1-tap symptom fixes with rollback if caller cannot hear me or there is echo). If battery charge limiting stalls or keeps charging past 80%, open "Charge limit compatibility" and tap "Auto-detect best charge mode".</pre>
+          </details>
+        </div>
+
         <div class="compat-callout">
           <p><strong>Tested on another Android server?</strong> Check verified devices or submit your PII-free compatibility JSON in 2 minutes.</p>
           <div class="header-actions">
             <a class="btn btn-secondary btn-sm" href="https://github.com/mklkn/tone-remote-sim/blob/main/COMPATIBILITY.md" target="_blank" rel="noopener">Compatibility Matrix</a>
             <a class="btn btn-primary btn-sm" href="https://github.com/mklkn/tone-remote-sim/issues/new?template=hardware-compatibility.yml" target="_blank" rel="noopener">Submit Device Report</a>
           </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Privacy & Fair Use (PRIVACY.md + DISCLAIMER.md) -->
+    <section id="privacy" class="section" data-reveal>
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker">PRIVACY &amp; FAIR USE</span>
+          <h2>Your SIM, your devices, zero developer servers</h2>
+          <p class="section-sub">Transparent data flows with zero telemetry and clear personal-use rules.</p>
+        </div>
+
+        <div class="grid-2">
+          <article class="trust-card">
+            <div class="trust-card-head">
+              <div class="trust-card-title-wrap">
+                <div class="card-icon" aria-hidden="true">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+                  </svg>
+                </div>
+                <h3>Zero Servers &amp; Zero Telemetry</h3>
+              </div>
+              <span class="tag" translate="no">GDPR · 152-FZ</span>
+            </div>
+            <ul class="trust-list">
+              <li>100% self-hosted: the developer operates no backend and collects zero SMS, OTPs, calls, contacts, crash logs, or analytics.</li>
+              <li>Payloads use E2E <span class="mono" translate="no">AES-256-GCM</span> and voice uses <span class="mono" translate="no">DTLS-SRTP</span> — Cloudflare, VPS, and MQTT relays never see plaintext.</li>
+              <li>Your Cloudflare API token is encrypted locally on your phone only; GitHub update checks can be disabled anytime in Settings.</li>
+              <li>Optional compatibility JSON reports include hardware flags only (zero PII) and are copied only when you tap Copy.</li>
+            </ul>
+            <div class="trust-links">
+              <a href="https://github.com/mklkn/tone-remote-sim/blob/main/PRIVACY.md" target="_blank" rel="noopener">Read full PRIVACY.md →</a>
+            </div>
+          </article>
+
+          <article class="trust-card">
+            <div class="trust-card-head">
+              <div class="trust-card-title-wrap">
+                <div class="card-icon" aria-hidden="true">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <circle cx="12" cy="12" r="10"></circle>
+                    <line x1="12" y1="16" x2="12" y2="12"></line>
+                    <line x1="12" y1="8" x2="12.01" y2="8"></line>
+                  </svg>
+                </div>
+                <h3>Personal Use Only</h3>
+              </div>
+              <span class="tag tag-warn" translate="no">MIT + Commons Clause</span>
+            </div>
+            <ul class="trust-list trust-list-rules">
+              <li>Intended strictly for personal use with your own SIM cards and your own Android devices.</li>
+              <li>Prohibited: installing on someone else’s phone without consent, intercepting third-party SMS/calls, bulk calling/messaging, or SIM boxing.</li>
+              <li>Full source code is public and free for personal use; commercial resale or hosted commercial services are prohibited.</li>
+              <li>You are responsible for complying with local laws and your carrier’s terms; software is provided “as is”.</li>
+            </ul>
+            <div class="trust-links">
+              <a href="https://github.com/mklkn/tone-remote-sim/blob/main/DISCLAIMER.md" target="_blank" rel="noopener">Read DISCLAIMER.md →</a>
+              <a href="https://github.com/mklkn/tone-remote-sim/blob/main/LICENSE" target="_blank" rel="noopener">LICENSE →</a>
+            </div>
+          </article>
         </div>
       </div>
     </section>
@@ -635,6 +765,7 @@
         <a href="https://github.com/mklkn/tone-remote-sim/releases/latest" target="_blank" rel="noopener">Releases</a>
         <a href="https://github.com/mklkn/tone-remote-sim/blob/main/COMPATIBILITY.md" target="_blank" rel="noopener">Compatibility</a>
         <a href="https://github.com/mklkn/tone-remote-sim/blob/main/PRIVACY.md" target="_blank" rel="noopener">Privacy</a>
+        <a href="https://github.com/mklkn/tone-remote-sim/blob/main/DISCLAIMER.md" target="_blank" rel="noopener">Disclaimer</a>
         <a href="https://github.com/mklkn/tone-remote-sim/blob/main/DONATE.md" target="_blank" rel="noopener">Donate</a>
         <a href="llms.txt">llms.txt</a>
         <a href="ru/" hreflang="ru" lang="ru">Русский</a>

@@ -146,7 +146,7 @@
   <header class="site-header">
     <div class="container header-inner">
       <a class="brand" href="./" aria-label="Tone — Удалённая SIM">
-        <img src="../assets/icons/tone_client_logo.svg" width="28" height="28" alt="" />
+        <img src="../assets/icons/tone_client_logo.svg" width="36" height="36" alt="" />
         <span translate="no">Tone</span>
       </a>
       <nav class="nav-links" aria-label="Основная навигация">
@@ -538,12 +538,141 @@
           </article>
         </div>
 
+        <div class="agent-callout">
+          <div class="agent-callout-top">
+            <div class="agent-callout-copy">
+              <div class="agent-callout-icon" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <polyline points="4 17 10 11 4 5"></polyline>
+                  <line x1="12" y1="19" x2="20" y2="19"></line>
+                </svg>
+              </div>
+              <div>
+                <h3>Нужна помощь с установкой? Настройте с ИИ-агентом</h3>
+                <p>Скопируйте готовую инструкцию и вставьте её в чат с любым ИИ-агентом (ChatGPT, Claude, Gemini, Cursor, Codex и др.). Агент спросит модели ваших телефонов и проведёт шаг за шагом с нуля, простым языком.</p>
+              </div>
+            </div>
+            <button id="copyAgentPrompt" class="btn btn-primary agent-copy-btn" type="button" data-copied-label="Скопировано! Вставьте в чат с ИИ-агентом">
+              <svg data-icon-copy width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+              </svg>
+              <svg data-icon-check style="display:none" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="20 6 9 17 4 12"></polyline>
+              </svg>
+              <span data-copy-label>Скопировать инструкцию для ИИ-агента</span>
+            </button>
+            <span id="copyPromptStatus" class="sr-only" aria-live="polite"></span>
+          </div>
+
+          <details class="prompt-preview">
+            <summary>
+              <span>Показать текст инструкции</span>
+              <svg class="faq-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>
+            </summary>
+            <pre id="agentPromptText" class="prompt-code">Ты мой личный пошаговый помощник по установке и настройке Tone (удалённой SIM для Android).
+Считай, что я полный новичок и вообще не разбираюсь в root, Magisk, WebRTC, Tailscale, Cloudflare или ADB.
+
+ОФИЦИАЛЬНЫЕ ИСТОЧНИКИ ПРОЕКТА (опирайся только на них, не выдумывай ссылки и пункты меню):
+- Репозиторий GitHub: https://github.com/mklkn/tone-remote-sim
+- Последние релизы: https://github.com/mklkn/tone-remote-sim/releases/latest
+- Краткая спецификация для ИИ-агентов: https://mklkn.github.io/tone-remote-sim/llms.txt
+- Таблица совместимости устройств: https://github.com/mklkn/tone-remote-sim/blob/main/COMPATIBILITY.md
+- Как устроен Tone:
+  1. Запасной домашний Android (Android 10-15, arm64) = Tone Server: в нём стоит SIM-карта, он лежит дома на зарядке, ему нужен Root + Magisk, чтобы tone-server-privapp-v1.1.4.zip установился как системное приложение (для передачи звука звонков).
+  2. Основной повседневный Android (Android 10-15, arm64) = Tone Client: ставится как обычное приложение tone-client.apk — ROOT НЕ НУЖЕН.
+
+СТРОГИЕ ПРАВИЛА ОБЩЕНИЯ:
+1. Простой язык: если встречается технический термин, объясняй его простыми словами в одном коротком предложении.
+2. СТРОГО ОДИН шаг за сообщение: давай только одно конкретное действие, пиши, что я должен увидеть на экране, и жди моего ответа, прежде чем идти дальше.
+3. Если у тебя есть доступ в интернет, сначала сверься с https://mklkn.github.io/tone-remote-sim/llms.txt и последним релизом на GitHub, чтобы названия файлов были актуальными.
+4. Если ты локальный ИИ-агент с доступом к терминалу/ADB, перед запуском любой команды спрашивай разрешение и объясняй, что она делает.
+5. Безопасность: НИКОГДА не проси меня присылать в чат секретные ключи, API-токены Cloudflare, пароли или настоящие банковские коды из SMS. Напомни, что Tone предназначен только для личного использования со своими SIM-картами и устройствами.
+
+НАЧНИ ПРЯМО СЕЙЧАС — коротко поприветствуй меня и задай 4 простых вопроса, прежде чем давать шаги:
+1. Какие точные модели и версии Android у запасного телефона (куда поставим SIM дома) и у основного телефона?
+2. Установлен ли уже Root / Magisk на запасном телефоне? (Если нет — есть ли под рукой ПК и USB-кабель?)
+3. Нужны только SMS / банковские 2FA-коды, или обычные голосовые GSM-звонки тоже?
+4. Если нужны звонки в любой точке мира, что выбрать: самый простой вариант в 1 касание (Cloudflare Workers + до 1 000 ГБ/мес бесплатного TURN прямо в приложении), Tailscale VPN (P2P) или свой VPS?
+
+ПЛАН НАСТРОЙКИ ПОСЛЕ МОИХ ОТВЕТОВ (проводи строго по одному шагу):
+- Этап 0 (только если на запасном телефоне ещё нет root): безопасно помоги с разблокировкой загрузчика и установкой Magisk под мою точную модель, сначала предупредив про резервную копию данных.
+- Этап 1 (Tone Server на запасном телефоне): скачать tone-server-privapp-*.zip из Releases, прошить через Magisk -> Модули -> перезагрузка, пройти мастер настройки, убедиться в зелёном статусе «Аудио звонков: готово», отключить OEM-оптимизатор батареи и включить «Зарядка до 80%» (60-80%) для защиты аккумулятора 24/7.
+- Этап 2 (Tone Client на основном телефоне без root): скачать и установить tone-client.apk, пройти мастер разрешений (микрофон, уведомления, Bluetooth, работа без ограничений батареи).
+- Этап 3 (привязка за 10 секунд): отсканировать одноразовый 5-минутный QR-код с Tone Server (связь сразу поднимется через Tone Relay MQTT) и проверить приём SMS.
+- Этап 4 (голосовой канал, если нужны звонки): настроить Cloudflare Workers + Realtime TURN (1 касание в Tone Client, ~4 сек, без ПК) ИЛИ поставить Tailscale на оба телефона и подключить P2P.
+- Этап 5 (проверка и автонастройка): открыть Tone Client -> Настройки -> Диагностика -> «Диагностика связи и звука» (вкладка «Связь» — проверка пингов, TURN и тестовое входящее SMS; вкладка «Звук» — эхо-тест и подбор метода в 1 касание с откатом, если не слышно собеседника или есть эхо). Если ограничение заряда ведёт себя странно или заряжается выше 80%, открыть «Совместимость зарядки» и нажать «Автоподбор узла зарядки».</pre>
+          </details>
+        </div>
+
         <div class="compat-callout">
           <p><strong>Запустили на другом Android-сервере?</strong> Посмотрите проверенные модели или отправьте обезличенный JSON-отчёт за 2 минуты.</p>
           <div class="header-actions">
             <a class="btn btn-secondary btn-sm" href="https://github.com/mklkn/tone-remote-sim/blob/main/COMPATIBILITY.md" target="_blank" rel="noopener">Таблица совместимости</a>
             <a class="btn btn-primary btn-sm" href="https://github.com/mklkn/tone-remote-sim/issues/new?template=hardware-compatibility.yml" target="_blank" rel="noopener">Отправить отчёт</a>
           </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Privacy & Fair Use (PRIVACY.md + DISCLAIMER.md) -->
+    <section id="privacy" class="section" data-reveal>
+      <div class="container">
+        <div class="section-head">
+          <span class="section-kicker">ПРИВАТНОСТЬ И ПРАВИЛА</span>
+          <h2>Ваши SIM, ваши устройства, ноль серверов разработчика</h2>
+          <p class="section-sub">Прозрачные потоки данных без скрытой телеметрии и понятные границы личного использования.</p>
+        </div>
+
+        <div class="grid-2">
+          <article class="trust-card">
+            <div class="trust-card-head">
+              <div class="trust-card-title-wrap">
+                <div class="card-icon" aria-hidden="true">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+                  </svg>
+                </div>
+                <h3>0 серверов и 0 телеметрии</h3>
+              </div>
+              <span class="tag" translate="no">152-ФЗ · GDPR</span>
+            </div>
+            <ul class="trust-list">
+              <li>100% self-hosted: разработчик не держит серверов и не получает SMS, коды 2FA, звонки, контакты, логи сбоев или аналитику.</li>
+              <li>Полезные данные шифруются сквозным <span class="mono" translate="no">AES-256-GCM</span>, голос — <span class="mono" translate="no">DTLS-SRTP</span>; Cloudflare, VPS и MQTT никогда не видят открытый текст.</li>
+              <li>API-токен Cloudflare шифруется и хранится только локально на телефоне; проверку обновлений на GitHub можно отключить в настройках.</li>
+              <li>Отчёты совместимости (JSON) содержат только параметры железа без персональных данных и копируются исключительно по вашему нажатию.</li>
+            </ul>
+            <div class="trust-links">
+              <a href="https://github.com/mklkn/tone-remote-sim/blob/main/PRIVACY.md" target="_blank" rel="noopener">Читать полный PRIVACY.md →</a>
+            </div>
+          </article>
+
+          <article class="trust-card">
+            <div class="trust-card-head">
+              <div class="trust-card-title-wrap">
+                <div class="card-icon" aria-hidden="true">
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <circle cx="12" cy="12" r="10"></circle>
+                    <line x1="12" y1="16" x2="12" y2="12"></line>
+                    <line x1="12" y1="8" x2="12.01" y2="8"></line>
+                  </svg>
+                </div>
+                <h3>Только личное использование</h3>
+              </div>
+              <span class="tag tag-warn" translate="no">MIT + Commons Clause</span>
+            </div>
+            <ul class="trust-list trust-list-rules">
+              <li>Tone предназначен строго для личного использования со своими SIM-картами и своими устройствами.</li>
+              <li>Запрещено: установка на чужой телефон без ведома владельца, перехват чужих SMS и звонков, массовые рассылки и продажа доступа (SIM-боксы).</li>
+              <li>Исходный код полностью открыт и бесплатен для личного использования; коммерческая перепродажа и платный хостинг запрещены.</li>
+              <li>Вы самостоятельно отвечаете за соблюдение законов и условий оператора; программа предоставляется «как есть».</li>
+            </ul>
+            <div class="trust-links">
+              <a href="https://github.com/mklkn/tone-remote-sim/blob/main/DISCLAIMER.md" target="_blank" rel="noopener">Читать DISCLAIMER.md →</a>
+              <a href="https://github.com/mklkn/tone-remote-sim/blob/main/LICENSE" target="_blank" rel="noopener">LICENSE →</a>
+            </div>
+          </article>
         </div>
       </div>
     </section>
@@ -621,6 +750,7 @@
         <a href="https://github.com/mklkn/tone-remote-sim/releases/latest" target="_blank" rel="noopener">Релизы</a>
         <a href="https://github.com/mklkn/tone-remote-sim/blob/main/COMPATIBILITY.md" target="_blank" rel="noopener">Совместимость</a>
         <a href="https://github.com/mklkn/tone-remote-sim/blob/main/PRIVACY.md" target="_blank" rel="noopener">Приватность</a>
+        <a href="https://github.com/mklkn/tone-remote-sim/blob/main/DISCLAIMER.md" target="_blank" rel="noopener">Дисклеймер</a>
         <a href="https://github.com/mklkn/tone-remote-sim/blob/main/DONATE.md" target="_blank" rel="noopener">Поддержать</a>
         <a href="../llms.txt">llms.txt</a>
         <a href="../" hreflang="en" lang="en">English</a>

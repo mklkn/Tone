@@ -11,8 +11,8 @@ Tone turns a spare rooted Android phone left at home (**Tone Server**, Android 1
 - **Two-way GSM calls over WebRTC (Opus FEC/DTX):** Multi-SIM (1–4 SIMs / eSIM), live call quality metrics (latency, packet loss, bitrate, route), Mute, Hold, DTMF, automatic Bluetooth / wired / USB headset routing.
 - **Silent 24/7 home server:** Mutes ringer, earpiece, and physical mic on the server device (hardware `DL_Mute`/`UL_Mute` on MediaTek; standard AOSP audio mute on other chipsets).
 - **SMS, 2FA/OTP & USSD:** Receive and send multi-SIM SMS, copy banking OTP codes in 1 tap from notifications or chat, run USSD queries, and sync contacts and call history with offline queuing.
-- **Customizable battery protection (default 60–80%):** Prevents battery swelling on permanently plugged-in phones via OEM kernel nodes (`sysfs`/`proc` or Magisk ACC), with automatic `µA`/`mA` and `+/-` polarity self-calibration.
-- **Adaptive Cross-Device Compatibility Wizards:** Probes server `audio_policy` (`TELEPHONY_TX`) and kernel charge nodes, lets users fix audio or charging symptoms in 1 tap with rollback, and exports PII-free JSON diagnostic reports.
+- **Customizable battery protection (default 60–80%):** Prevents battery swelling on permanently plugged-in phones via OEM kernel nodes (`sysfs`/`proc` or Magisk ACC), with 1-tap **Auto-detect** node benchmarking, keep-alive re-enforcement & 2-strike auto-rotation, and automatic `µA`/`mA` and `+/-` polarity self-calibration.
+- **Unified Diagnostics & Cross-Device Compatibility:** Single 2-tab **Connection & audio diagnostics** (`Link` | `Audio`) combining transport/TURN/latency/SIM/SMS health checks + test incoming SMS with `audio_policy` (`TELEPHONY_TX`) probing, 1-tap symptom fixes with rollback, and PII-free JSON reports.
 - **End-to-end encryption (`AES-256-GCM`) & multi-channel failover:** Blind, stateless relays never read plaintext SMS, OTP, contacts, or WebRTC SDP. One-time 5-minute QR pairing never embeds permanent keys.
 
 ## 4 Supported Transport Channels (with Auto-Priority Failover)
@@ -49,4 +49,5 @@ MIT License + Commons Clause v1.0 (**source-available** — free for personal us
 - [Cloudflare Relay Docs](https://github.com/mklkn/tone-remote-sim/blob/main/cf-relay/README.md)
 - [VPS Relay Docs](https://github.com/mklkn/tone-remote-sim/blob/main/vps-relay/README.md)
 - [Privacy Policy](https://github.com/mklkn/tone-remote-sim/blob/main/PRIVACY.md)
+- [Disclaimer](https://github.com/mklkn/tone-remote-sim/blob/main/DISCLAIMER.md)
 - [License](https://github.com/mklkn/tone-remote-sim/blob/main/LICENSE)
